@@ -44,7 +44,7 @@ interface FacetConfig {
 	readonly maxRetries?: number;
 	/** The host's words for a change of its system prompt. Absent: "System prompt updated: " and the sections' keys. */
 	readonly promptUpdateTitle?: (changes: readonly SectionChange[]) => string | undefined;
-	/** A Chromium CDP endpoint for T3's server preview panel. Absent: `preview.*` stays unsupported. */
+	/** The browser for T3's server preview panel: a CDP endpoint, or a connection the host owns (`source`). Absent: `preview.*` stays unsupported. */
 	readonly preview?: PreviewBrowserConfig;
 	readonly routes?: readonly HostRoute[];
 	/** Slash commands of the integrator's own (`HostCommand`). */
