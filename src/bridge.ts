@@ -14,6 +14,7 @@ import type { ConversationId, Extension, Harness, RegistryReader } from "@earend
 import type { SecretSink } from "./t3/secret-sink.ts";
 export type { SecretSink } from "./t3/secret-sink.ts";
 export type { HostRoute } from "./t3/host-route.ts";
+export type { PreviewBrowserConfig, PreviewBrowserSource } from "./t3/preview-config.ts";
 export type { HostCommand } from "./t3/host-command.ts";
 export type { ApprovalAsk, ApprovalDecision, ApprovalOption, ApprovalOutcome } from "./t3/approvals.ts";
 export type { SectionChange as PromptSectionChange } from "./t3/prompt-updates.ts";
@@ -147,7 +148,7 @@ type AttachT3Options = {
 	 * in the web app and the desktop app: on this host the provider is your agent. Absent: T3's Update is refused.
 	 */
 	readonly updates?: HostUpdates;
-	/** A Chromium CDP endpoint for T3's server preview panel. Absent: `preview.*` stays unsupported. */
+	/** The browser for T3's server preview panel: a CDP endpoint, or a connection the host owns (`source`). Absent: `preview.*` stays unsupported. */
 	readonly preview?: PreviewBrowserConfig;
 	/** HTTP routes of your own on the host's listener (an OAuth callback): public, so they check their callers. */
 	readonly routes?: readonly HostRoute[];

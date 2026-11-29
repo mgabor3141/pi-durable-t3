@@ -113,6 +113,7 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): P
 }
 
 function endpoint(config: PreviewBrowserConfig): string {
+	if (config.cdpUrl === undefined) throw new Error("The preview browser has neither a CDP endpoint nor a source.");
 	const url = new URL(config.cdpUrl);
 	if (config.token !== undefined && config.token !== "") url.searchParams.set("token", config.token);
 	return url.toString();
@@ -228,7 +229,11 @@ class PreviewTab {
 		const size = viewportSize(this.snapshot.viewport) ?? DEFAULT_VIEWPORT;
 		this.context = await withTimeout(this.#owner.context(), PAGE_OPEN_TIMEOUT_MS, "preview context");
 		if (this.#closed) throw new Error("The preview tab was closed while it was opening.");
-		this.page = await withTimeout(this.context.newPage(), PAGE_OPEN_TIMEOUT_MS, "preview page");
+		const page = await withTimeout(this.context.newPage(), PAGE_OPEN_TIMEOUT_MS, "preview page");
+		// A host-owned browser registers the page before anything loads in it (and may prepare it); a page it refuses is
+		// closed, and the tab gets none.
+		await this.#owner.adoptPage(page);
+		this.page = page;
 		this.page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
 		this.page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
 		this.cdp = await withTimeout(this.context.newCDPSession(this.page), PAGE_OPEN_TIMEOUT_MS, "preview CDP session");
@@ -670,8 +675,10 @@ export class PreviewSessions {
 	#sweepTimer: NodeJS.Timeout | undefined;
 	#browserIdleTimer: NodeJS.Timeout | undefined;
 	#recovering = false;
+	readonly #watched = new WeakSet<Browser>();
 
 	constructor(config: PreviewBrowserConfig, log: Logger) {
+		if (config.source === undefined && config.cdpUrl === undefined) throw new Error("The preview browser needs a CDP endpoint or a source.");
 		this.#config = config;
 		this.#log = log;
 		this.#sweepTimer = setInterval(() => void this.sweepIdleTabs(), TAB_SWEEP_MS);
@@ -693,19 +700,44 @@ export class PreviewSessions {
 	}
 
 	async browser(): Promise<Browser> {
+		const source = this.#config.source;
+		if (source !== undefined) {
+			const browser = await withTimeout(source.browser(), CONNECT_TIMEOUT_MS, "preview browser");
+			this.#watch(browser);
+			return browser;
+		}
 		if (this.#browser !== undefined && this.#browser.isConnected()) return this.#browser;
 		this.#browserOpening ??= chromium.connectOverCDP(endpoint(this.#config), { timeout: CONNECT_TIMEOUT_MS }).then((browser) => {
 			if (this.#browser === undefined) this.#browser = browser;
-			browser.on("disconnected", () => {
-				if (this.#browser === browser) this.#browser = undefined;
-				this.#context = undefined;
-				for (const tab of [...this.#tabs.values()]) void this.closeTab(tab, "browser disconnected");
-			});
+			this.#watch(browser);
 			return browser;
 		}).finally(() => {
 			this.#browserOpening = undefined;
 		});
 		return this.#browserOpening;
+	}
+
+	/** A browser that goes away takes every tab with it; the next open starts over. */
+	#watch(browser: Browser): void {
+		if (this.#watched.has(browser)) return;
+		this.#watched.add(browser);
+		browser.on("disconnected", () => {
+			if (this.#browser === browser) this.#browser = undefined;
+			this.#context = undefined;
+			for (const tab of [...this.#tabs.values()]) void this.closeTab(tab, "browser disconnected");
+		});
+	}
+
+	/** Hand a new page to the host that owns the browser, if one does. A page it cannot take is not used. */
+	async adoptPage(page: Page): Promise<void> {
+		const adopt = this.#config.source?.adoptPage;
+		if (adopt === undefined) return;
+		try {
+			await withTimeout(adopt.call(this.#config.source, page), PAGE_OPEN_TIMEOUT_MS, "preview page adoption");
+		} catch (error) {
+			await withTimeout(page.close(), CDP_TIMEOUT_MS, "preview page close").catch(() => undefined);
+			throw error;
+		}
 	}
 
 	/**
@@ -722,7 +754,9 @@ export class PreviewSessions {
 	}
 
 	async #openContext(): Promise<BrowserContext> {
-		const [context] = (await this.browser()).contexts();
+		const source = this.#config.source;
+		// A host-owned browser names its profile context itself (the same default context, as the host sees it).
+		const [context] = source === undefined ? (await this.browser()).contexts() : [await withTimeout(source.context(), PAGE_OPEN_TIMEOUT_MS, "preview profile context")];
 		if (context === undefined) throw new Error("The preview browser has no default context (is the endpoint a Chromium CDP endpoint?)");
 		this.#context = context;
 		context.on("close", () => {
@@ -767,11 +801,25 @@ export class PreviewSessions {
 	/** A crashed Chromium target is not recoverable: drop the context and its tabs so the next open starts clean. */
 	pageCrashed(tab: PreviewTab): void {
 		this.#log.warn("preview page crashed", { tabId: tab.tabId });
+		// A host-owned browser may be fine without that page: its tab goes, and the host decides about the rest.
+		if (this.#config.source !== undefined) void this.closeTab(tab, "page crashed").catch(() => undefined);
 		void this.#discardBrowser("page crashed");
 	}
 
 	async #discardBrowser(reason: string): Promise<void> {
 		if (this.#recovering) return;
+		// A host-owned browser is the host's to check and restart: one it restarts disconnects, and that closes every tab
+		// (`#watch`); one it finds healthy keeps the other tabs and the host's own pages.
+		const source = this.#config.source;
+		if (source !== undefined) {
+			this.#recovering = true;
+			try {
+				await withTimeout(source.restart?.(reason) ?? Promise.resolve(), PAGE_OPEN_TIMEOUT_MS, "preview browser restart").catch(() => undefined);
+			} finally {
+				this.#recovering = false;
+			}
+			return;
+		}
 		this.#recovering = true;
 		this.#clearBrowserIdle();
 		const browser = this.#browser;
@@ -852,6 +900,8 @@ export class PreviewSessions {
 		this.#browserIdleTimer = undefined;
 		if (this.#tabs.size > 0) return;
 		this.#context = undefined;
+		// A host-owned browser stays: the host decides when it is idle (it may serve other pages than the preview's).
+		if (this.#config.source !== undefined) return;
 		const browser = this.#browser;
 		this.#browser = undefined;
 		if (browser !== undefined) await withTimeout(browser.close(), CDP_TIMEOUT_MS, "preview browser close").catch(() => undefined);
@@ -961,6 +1011,8 @@ export class PreviewSessions {
 		await Promise.all([...this.#tabs.values()].map((tab) => this.closeTab(tab)));
 		this.#clearBrowserIdle();
 		this.#context = undefined;
+		// A host-owned browser and its profile context are the host's to close.
+		if (this.#config.source !== undefined) return;
 		const browser = this.#browser;
 		this.#browser = undefined;
 		await browser?.close().catch(() => undefined);
