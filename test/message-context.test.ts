@@ -10,7 +10,8 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
-import { DISPLAY_ONLY_RULE, messageContextData, type MessageContext, type MessageContextAnswer, type MessageContextRequest } from "../src/t3/message-context.ts";
+import { messageContextData, type MessageContext, type MessageContextAnswer, type MessageContextRequest } from "../src/t3/message-context.ts";
+import { MESSAGE_CONTEXT_TIMEOUT_MS } from "../src/t3/message-contexts.ts";
 import { report } from "../src/t3/reports.ts";
 import { conversation, createNamed, gated, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
 import { until } from "./wait.ts";
@@ -18,7 +19,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
 type Msg = { role: string; content: unknown };
 type Block = { type: string; text?: string; hidden?: boolean };
-const recalled = (text: string): MessageContextAnswer => ({ text, shownAs: { name: "memory_recall", input: { query: "q" } } });
+const recalled = (text: string): MessageContextAnswer => ({ text, shownAs: { name: "memory_recall", input: { memories: 1 } } });
 
 async function setup(messageContext: MessageContext) {
 	const noop = defineTool({ name: "noop", description: "Nothing.", parameters: { type: "object", properties: {} } as never, execute: async () => ({ output: [{ type: "text" as const, text: "done" }] }) });
@@ -56,18 +57,19 @@ it("the model gets the context with the message; T3 shows the message, then the 
 	const asked: MessageContextRequest[] = [];
 	const { bridge, send, lastUser, thread, harness, seen } = await setup(async (request) => {
 		asked.push(request);
-		return { text: "<memories>\n- The user prefers short answers.\n</memories>", shownAs: { name: "hindsight_recall", input: { query: request.text }, details: "1  score 0.83" }, data: { ids: ["m1"] } };
+		return { text: "<memories>\n- The user prefers short answers.\n</memories>", shownAs: { name: "hindsight_recall", input: { memories: 1 } }, data: { ids: ["m1"] } };
 	});
 	await send("what do I like?");
 	expect(asked.map((request) => [request.threadId, request.conversationId, request.text])).toEqual([["t", thread.head, "what do I like?"]]);
 	const blocks = lastUser();
-	expect(blocks.filter((block) => block.hidden === true)).toEqual([{ type: "text", hidden: true, text: expect.stringContaining("The user prefers short answers."), shownAs: { name: "hindsight_recall", input: { query: "what do I like?" }, details: "1  score 0.83" }, data: { ids: ["m1"] } }]);
+	expect(blocks.filter((block) => block.hidden === true)).toEqual([{ type: "text", hidden: true, text: expect.stringContaining("The user prefers short answers."), shownAs: { name: "hindsight_recall", input: { memories: 1 } }, data: { ids: ["m1"] } }]);
 	expect(blocks.some((block) => block.type === "text" && block.text === "what do I like?" && block.hidden !== true)).toBe(true);
 	const { projection } = await bridge.projection("t");
 	expect(projection.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["what do I like?"]);
 	const items = projection.turnItems.map((item) => item as unknown as { type: string; toolName?: string; input?: unknown; output?: string; status: string });
 	expect(items.map((item) => item.type)).toEqual(["user_message", "dynamic_tool", "assistant_message"]);
-	expect(items[1]).toMatchObject({ toolName: "hindsight_recall", input: { query: "what do I like?" }, output: `<memories>\n- The user prefers short answers.\n</memories>\n\n${DISPLAY_ONLY_RULE}\n1  score 0.83`, status: "completed" });
+	// The row is what the model was given, and nothing else.
+	expect(items[1]).toMatchObject({ toolName: "hindsight_recall", input: { memories: 1 }, output: "<memories>\n- The user prefers short answers.\n</memories>", status: "completed" });
 	// The integrator reads its data back from the transcript: the context is a context edit of the message's entry.
 	const entries = await (await conversation(harness, thread.head)).entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT);
 	expect(entries.items.flatMap((entry) => messageContextData(entry))).toEqual([{ ids: ["m1"] }]);
@@ -84,6 +86,18 @@ it("the model gets the context with the message; T3 shows the message, then the 
 	}
 	// A tool row no tool call made: another thread's report does not count it.
 	expect(report(projection).toolCalls).toBe(0);
+});
+
+it("a context stored with display-only details, as the bridge wrote them once, shows as its text alone", { timeout: 30_000 }, async () => {
+	const { bridge, send, thread, harness } = await setup(async () => undefined);
+	await send("what do I like?");
+	const head = await conversation(harness, thread.head);
+	const user = (await head.entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT)).items.find((entry) => entry.model?.[0]?.role === "user")!;
+	const block = { type: "text", text: "<memories>\n- Short answers.\n</memories>", hidden: true, shownAs: { name: "memory_recall", input: { query: "what do I like?" }, details: "1. score 0.83 · 2 sources" } };
+	await head.submit({ type: "write", entry: { kind: "app.message-context", edits: [{ target: user.id, action: "replace", messages: [{ ...user.model![0]!, content: [{ type: "text", text: "what do I like?" }, block] } as never] }] } }, BACKGROUND_CONTEXT);
+	await idle(harness, thread.head);
+	const rows = (await bridge.projection("t")).projection.turnItems.flatMap((item) => ((item as unknown as { type: string }).type === "dynamic_tool" ? [(item as unknown as { output: string }).output] : []));
+	expect(rows).toEqual(["<memories>\n- Short answers.\n</memories>"]);
 });
 
 it("a note and an automatic message (a child's report) get no context", { timeout: 30_000 }, async () => {
@@ -122,7 +136,7 @@ it("a context that fails, comes back empty or never comes: the message goes on w
 	mode = "hang";
 	const started = Date.now();
 	await send("third");
-	expect(Date.now() - started).toBeGreaterThanOrEqual(4_900);
+	expect(Date.now() - started).toBeGreaterThanOrEqual(MESSAGE_CONTEXT_TIMEOUT_MS - 100);
 	expect(lastUser().some((block) => block.hidden === true)).toBe(false);
 	expect(warnings).toHaveLength(3);
 });
@@ -160,7 +174,8 @@ it("the message is taken at once; the run's request waits for the context, which
 
 it("a steer gets its context before the request that includes it", { timeout: 30_000 }, async () => {
 	const asked: string[] = [];
-	const { bridge, thread, harness, model, seen } = await setup(async (request) => (asked.push(request.text), recalled(`context for ${request.text}`)));
+	const opens: boolean[] = [];
+	const { bridge, thread, harness, model, seen } = await setup(async (request) => (asked.push(request.text), opens.push(request.opensContext), recalled(`context for ${request.text}`)));
 	const first = gated("first answer");
 	let toolRound!: () => void;
 	const inTools = new Promise<void>((resolve) => (toolRound = resolve));
@@ -172,6 +187,7 @@ it("a steer gets its context before the request that includes it", { timeout: 30
 	first.release();
 	await idle(harness, thread.head);
 	expect(asked).toEqual(["start", "also this"]);
+	expect(opens, "the steer comes after the message that opened the context").toEqual([true, false]);
 	const users = seen.at(-1)!.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content));
 	expect(users).toHaveLength(2);
 	expect(users[0]).toContain("context for start");
@@ -199,6 +215,34 @@ it("a step taken back leaves the message without its context; the run that answe
 	expect(JSON.stringify(users[0])).toContain("context 2");
 	expect(JSON.stringify(users[0])).not.toContain("context 1");
 	expect((await rows()).filter((row) => row.startsWith("context"))).toEqual(["context 2"]);
+});
+
+it("a request says whether its message opens the model's context: none before it was given context since a thread's start or a compaction", { timeout: 30_000 }, async () => {
+	const asked: [string, boolean][] = [];
+	const found = new Set(["one", "four"]);
+	const { bridge, send, seen, model, thread, harness } = await setup(async (request) => (asked.push([request.text, request.opensContext]), found.has(request.text) ? recalled(`context for ${request.text}`) : undefined));
+	const long = "x".repeat(60_000);
+	for (const text of ["one", "two"]) {
+		model.respond(((context: { messages: unknown }) => (seen.push(context.messages as Msg[]), fauxAssistantMessage(text + long))) as never);
+		await bridge.sendMessage({ threadId: "t", commandId: `c-${text}`, messageId: `m-${text}`, text, mode: "start" });
+		await idle(harness, thread.head);
+	}
+	expect(asked).toEqual([["one", true], ["two", false]]);
+	model.respond(fauxAssistantMessage("## Goal\nsummarized"));
+	await bridge.sendMessage({ threadId: "t", commandId: "k", messageId: "mk", text: "/compact", mode: "start" });
+	await until("the compaction", async () => (await (await conversation(harness, thread.head)).entries({ order: "ascending" }, 200, undefined, BACKGROUND_CONTEXT)).items.some((entry) => entry.kind === "pi.compaction"));
+	await idle(harness, thread.head);
+	// The compaction kept "two" and its answer: the context the model has now starts with the summary, then those.
+	// What "one" was given is gone with it, so the next message asked about opens the context: not a child's report,
+	// which is not asked about, and again the one after a message nothing was found for.
+	const view = await (await conversation(harness, thread.head)).context(BACKGROUND_CONTEXT);
+	expect(view.entries[0]!.kind).toBe("pi.compaction");
+	expect(view.entries.slice(1).some((entry) => entry.model?.[0]?.role === "user"), "the compaction kept a message").toBe(true);
+	await send("A child finished.", { automatic: true });
+	await send("three");
+	await send("four");
+	await send("five");
+	expect(asked.slice(2)).toEqual([["three", true], ["four", true], ["five", false]]);
 });
 
 it("a compaction keeps the context of the messages it keeps, and the rows of those it summarized", { timeout: 30_000 }, async () => {

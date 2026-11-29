@@ -47,7 +47,7 @@ export type { Logger, RpcCall, RpcCallFailure, RpcCallStub, RpcLog } from "./t3/
 export type { TextGenerationModel, TitleThread, TitleThreadRequest } from "./t3/title-thread.ts";
 export type { ThreadOrigin } from "./threads.ts";
 export type { MessageContext, MessageContextAnswer, MessageContextRequest } from "./t3/message-context.ts";
-export { DISPLAY_ONLY_RULE, messageContextData } from "./t3/message-context.ts";
+export { messageContextData } from "./t3/message-context.ts";
 export type { HostUpdates } from "./t3/updates-config.ts";
 export type { RemoteAccess, RemoteAccessState } from "./t3/remote-access.ts";
 export type { NotifyUser, UserNotification } from "./t3/notify-user.ts";
@@ -223,10 +223,11 @@ export type T3Attachment = {
 	/**
 	 * Context for the model about each message that starts or steers a turn, such as memories recalled for it, as an
 	 * extension to install on the Harness's registry. The run that answers a message asks `messageContext` for it
-	 * before its next request (the message itself is taken at once), waits at most 5 seconds, and stores what it
-	 * resolves with as part of the message: hidden in T3's display and thread search, shown as the row it names, and
-	 * the same in every later request, so the prompt cache holds. Not called for notes or automatic messages (a
-	 * child's report). A rejection or a timeout is logged as a warning and the message goes on without it. Once.
+	 * before its next request (the message itself is taken at once), saying whether the message opens the model's
+	 * context, waits at most 10 seconds, and stores what it resolves with as part of the message: hidden in T3's
+	 * display and thread search, shown as the row it names, and the same in every later request, so the prompt cache
+	 * holds. Not called for notes or automatic messages (a child's report). A rejection or a timeout is logged as a
+	 * warning and the message goes on without it. Once.
 	 */
 	messageContext(messageContext: MessageContext): Extension;
 	/**

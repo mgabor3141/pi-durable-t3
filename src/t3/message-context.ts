@@ -10,6 +10,13 @@ export type MessageContextRequest = {
 	readonly conversationId: ConversationId;
 	/** The message as it was sent. */
 	readonly text: string;
+	/**
+	 * Whether no message before this one was given context since the model's context began: a thread's first message,
+	 * the first after a compaction (which took what earlier messages were given out of the context), or a later one
+	 * when those before it got none (nothing was found for them, or the wait ran out). An integrator that gives
+	 * context once a context (recalled memories) answers only these.
+	 */
+	readonly opensContext: boolean;
 	/** Aborted when the run stops waiting (`MESSAGE_CONTEXT_TIMEOUT_MS`), or is stopped. */
 	readonly signal: AbortSignal;
 };
@@ -20,20 +27,16 @@ export type MessageContextAnswer = {
 	readonly text: string;
 	/**
 	 * The row T3 shows right after the message, so the user sees what the model was given: a tool call named `name`
-	 * with `input` (what the context was looked up with), whose output is `text`. No tool ran; the agent did not
-	 * call it. `details`, when given, follow `text` in the row under `DISPLAY_ONLY_RULE`: for the user only, never
-	 * sent to the model.
+	 * with `input` (a few words on the context, such as how much there is; T3 opens a row only when it has an input),
+	 * whose output is `text`. No tool ran; the agent did not call it.
 	 */
-	readonly shownAs: { readonly name: string; readonly input: { readonly [key: string]: JsonValue }; readonly details?: string };
+	readonly shownAs: { readonly name: string; readonly input: { readonly [key: string]: JsonValue } };
 	/**
 	 * Kept with the stored block for the integrator to read back later (`messageContextData`), such as the ids of what
 	 * was injected. Never sent to the model or shown.
 	 */
 	readonly data?: JsonValue;
 };
-
-/** The line that separates a context row's model text from its display-only `details`. */
-export const DISPLAY_ONLY_RULE = "──── shown here only, not sent to the model ────";
 
 /** A message's stored context blocks, as the bridge writes them (a text block, hidden, with `shownAs`): in the
  * context edit that adds them to the message (`message-contexts.ts`), or, from before those, in the message itself. */

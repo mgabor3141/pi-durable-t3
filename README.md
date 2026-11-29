@@ -237,15 +237,15 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `t3.messageContext(hook)` (an extension to install on the Harness's registry): context for the model about each
   message that starts or steers a turn, such as memories recalled for it. The message itself is taken at once; the run
   that answers it asks the hook before its next request, so a slow recall delays the model's answer, not the sender,
-  and Stop ends the wait. The text becomes part of the message through a context edit (an `app.message-context`
-  entry), outside its text and thread search and the same in every later request, so the prompt cache holds. T3 shows
-  it as a tool row right after the message (`shownAs`: a name and the input it was looked
-  up with, the text as output), so the user sees what the model was given; no tool ran, and `thread_read`'s
-  tool-call count leaves it out. `shownAs.details` follow the text in the row under a "shown here only, not sent to
-  the model" rule (`DISPLAY_ONLY_RULE`). `data` is kept with the stored block, never sent or shown, and
-  `messageContextData(entry)` reads it back from the transcript, for example to know what is still in the model's
-  context. Not called for notes or a child's report; the run waits at most 5 seconds, and a failure
-  or timeout is logged while the message goes on without it.
+  and Stop ends the wait. The request says whether the message opens the model's context (`opensContext`: none before
+  it was given context since the thread's start or a compaction), for a hook that gives context once a context. The
+  text becomes part of the message through a context edit (an `app.message-context` entry), outside its text and
+  thread search and the same in every later request, so the prompt cache holds. T3 shows it as a tool row right after
+  the message (`shownAs`: a name and an input, the text as output), so the user sees what the model was given; no tool
+  ran, and `thread_read`'s tool-call count leaves it out. `data` is kept with the stored block, never sent or shown,
+  and `messageContextData(entry)` reads it back from the transcript, for example to know what is still in the model's
+  context. Not called for notes or a child's report; the run waits at most 10 seconds, and a failure or timeout is
+  logged while the message goes on without it.
 - `updates` (an `attachT3` option): your host's own versions and how it moves between them (`check`, `install`,
   `restart`, the `command` a person would run, and your host's `name`). T3 then shows the `pi` provider's version
   as "claw 680f25f, pi 1.6.0, t3 0.1.11" (your name and version, then what the host is built on), says when a newer

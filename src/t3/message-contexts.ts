@@ -3,8 +3,9 @@
 // run's next request waits for the context instead, where the thread shows as working and Stop ends the wait.
 //
 // A `beforeRequest` hook does it. For each of the user's messages no request has answered yet:
-// - it asks the integrator (at most `MESSAGE_CONTEXT_TIMEOUT_MS`) and keeps the answer as the run's memo, so a request
-//   sent again (a retry, a restart) carries the same bytes;
+// - it asks the integrator (at most `MESSAGE_CONTEXT_TIMEOUT_MS`), saying whether the message opens the model's
+//   context (none before it was given context since the thread's start or a compaction), and keeps the answer as the
+//   run's memo, so a request sent again (a retry, a restart) carries the same bytes;
 // - it puts the context block into that message for this request;
 // - it admits a write whose context edit replaces the message's entry with the same message and block, which
 //   pi-durable places at the run's next boundary. Every later request reads the edit, with the same bytes at the same
@@ -21,8 +22,11 @@ import type { ContentBlock } from "./model-types.ts";
 import { textOf } from "./thread-search.ts";
 import { messageOf } from "../host-errors.ts";
 
-/** How long a run's request waits for the integrator's context for a message before it goes on without it. */
-export const MESSAGE_CONTEXT_TIMEOUT_MS = 5_000;
+/**
+ * How long a run's request waits for the integrator's context for a message before it goes on without it. Hindsight's
+ * OpenClaw plugin gives its recall as long (`recallTimeoutMs`); a recall ranked by a decision model takes 4 to 5 seconds.
+ */
+export const MESSAGE_CONTEXT_TIMEOUT_MS = 10_000;
 /** The entry whose context edit adds a message's context to it. No model messages of its own. */
 const APP_MESSAGE_CONTEXT_ENTRY = "app.message-context";
 /** In a user entry's data: the message gets the integrator's context before a request answers it. */
@@ -48,7 +52,7 @@ function contextBlock(answer: MessageContextAnswer): ContentBlock {
 		type: "text",
 		text: answer.text,
 		hidden: true,
-		shownAs: { name: answer.shownAs.name, input: { ...answer.shownAs.input }, ...(answer.shownAs.details === undefined || answer.shownAs.details.trim() === "" ? {} : { details: answer.shownAs.details }) },
+		shownAs: { name: answer.shownAs.name, input: { ...answer.shownAs.input } },
 		...(answer.data === undefined ? {} : { data: answer.data }),
 	};
 }
@@ -61,6 +65,21 @@ function withContext<M extends { content: unknown }>(message: M, block: ContentB
 }
 
 const answered = (entry: DurableEntry): boolean => (entry.model ?? []).some((message) => message.role === "assistant" && sentTokens(message.usage) > 0);
+/** A user's message that gets the integrator's context before a request answers it. */
+const awaitsContext = (entry: DurableEntry): boolean => (entry.data as { [AWAITS_CONTEXT]?: unknown } | undefined)?.[AWAITS_CONTEXT] === true && entry.model?.[0]?.role === "user";
+
+/**
+ * The messages given context since the model's context began, by entry: those a context edit names, or whose edit is
+ * not placed yet (`pending`), after the context's head marker (a compaction's summary, which leads the context; what
+ * it kept of the turns before it follows, with lower ids), or anywhere in a context without one. A message with none
+ * of these before it opens the context (`MessageContextRequest.opensContext`).
+ */
+export function givenSinceContextBegan(view: { readonly head?: { readonly id: number } | undefined; readonly entries: readonly DurableEntry[] }, pending: ReadonlyMap<number, unknown>): number[] {
+	const began = view.head?.id ?? -1;
+	const given = new Set<number>(pending.keys());
+	for (const entry of view.entries) if (entry.kind === APP_MESSAGE_CONTEXT_ENTRY) for (const edit of entry.edits ?? []) given.add(edit.target as number);
+	return view.entries.map((entry) => entry.id as number).filter((id) => id > began && given.has(id));
+}
 
 /** The context blocks context edits gave to messages, by the message's entry: what `entries` hold of them. */
 export function contextEdits(entries: readonly { readonly kind: string; readonly edits?: readonly { readonly target: number; readonly messages?: readonly { readonly content?: unknown }[] }[] }[]): Map<number, ContentBlock[]> {
@@ -96,12 +115,12 @@ export class MessageContexts {
 	}
 
 	/** The integrator's answer for one message: at most `MESSAGE_CONTEXT_TIMEOUT_MS`; a failure is logged, not fatal. */
-	async #ask(threadId: string, conversationId: ConversationId, text: string, stopped: AbortSignal | undefined): Promise<MessageContextAnswer | undefined> {
+	async #ask(threadId: string, conversationId: ConversationId, text: string, opensContext: boolean, stopped: AbortSignal | undefined): Promise<MessageContextAnswer | undefined> {
 		const signal = stopped === undefined ? AbortSignal.timeout(MESSAGE_CONTEXT_TIMEOUT_MS) : AbortSignal.any([AbortSignal.timeout(MESSAGE_CONTEXT_TIMEOUT_MS), stopped]);
 		const late = () => new Error(`no answer within ${MESSAGE_CONTEXT_TIMEOUT_MS} ms`);
 		try {
 			const answer = await Promise.race([
-				this.#hook!({ threadId, conversationId, text, signal }),
+				this.#hook!({ threadId, conversationId, text, opensContext, signal }),
 				new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(late()), { once: true })),
 			]);
 			// An answer that settled as the wait ended (a hook resolving on its abort) is as late as none.
@@ -132,7 +151,7 @@ export class MessageContexts {
 						for (const entry of page.items) {
 							if (answered(entry)) break;
 							if (entry.kind === APP_MESSAGE_CONTEXT_ENTRY) for (const edit of entry.edits ?? []) placed.add(edit.target as number);
-							else if ((entry.data as { [AWAITS_CONTEXT]?: unknown } | undefined)?.[AWAITS_CONTEXT] === true && entry.model?.[0]?.role === "user" && !placed.has(entry.id as number)) waiting.unshift(entry);
+							else if (awaitsContext(entry) && !placed.has(entry.id as number)) waiting.unshift(entry);
 						}
 						for (const target of placed) this.#pending.delete(target);
 						if (waiting.length === 0) return undefined;
@@ -140,12 +159,20 @@ export class MessageContexts {
 						if (threadId === undefined) return undefined;
 						// A context shown for one of these was a run's that an undo took back: this run asks again.
 						if (waiting.map((entry) => this.#pending.delete(entry.id as number)).includes(true)) this.#host.changed(threadId);
+						const conversation = await this.#host.harness.conversation(api.conversationId, BACKGROUND_CONTEXT);
+						// A message opens the context when none before it was given context, or is asked about by this same
+						// request. Read once, and only when a message is asked about: a memo answers a request sent again.
+						let before: Promise<number[]> | undefined;
+						const opensContext = async (entry: DurableEntry): Promise<boolean> => {
+							before ??= (async () => [...(conversation === undefined ? [] : givenSinceContextBegan(await conversation.context(BACKGROUND_CONTEXT), this.#pending)), ...waiting.map((waits) => waits.id as number)])();
+							return !(await before).some((id) => id < (entry.id as number));
+						};
 						const blocks = await Promise.all(
 							waiting.map(async (entry) => {
 								const name = `t3.message-context:${entry.id}`;
 								let kept = await api.memo<JsonValue>(name, context);
 								if (kept === undefined) {
-									const answer = await this.#ask(threadId, api.conversationId, textOf(entry.model![0]!.content as string | ContentBlock[]), context.abortSignal);
+									const answer = await this.#ask(threadId, api.conversationId, textOf(entry.model![0]!.content as string | ContentBlock[]), await opensContext(entry), context.abortSignal);
 									// Stopped while it waited: nothing is kept, so the message's next run asks again.
 									if (context.abortSignal?.aborted === true) return undefined;
 									kept = await api.memo<JsonValue>(name, (answer === undefined ? NONE : contextBlock(answer)) as unknown as JsonValue, context);
@@ -163,7 +190,6 @@ export class MessageContexts {
 							const at = messages.findLastIndex((message) => message.role === "user" && message.timestamp === own.timestamp);
 							if (at < 0) continue;
 							messages = messages.map((message, position) => (position === at ? (withContext(message, block) as Message) : message));
-							const conversation = await this.#host.harness.conversation(api.conversationId, BACKGROUND_CONTEXT);
 							await conversation
 								?.submit(
 									{ type: "write", requestId: `message-context:${entry.id}`, entry: { kind: APP_MESSAGE_CONTEXT_ENTRY, edits: [{ target: entry.id, action: "replace", messages: [withContext(own, block) as Message] }] } },

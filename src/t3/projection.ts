@@ -34,7 +34,6 @@ import type { ShownApproval } from "./approvals.ts";
 import { BASELINE_CHECKPOINT_ID, type RolledBackRun } from "./undo.ts";
 import { type ImageAt, omittedImage } from "./image-data.ts";
 import { REQUEST_SECRET_TOOL } from "./secret-requests.ts";
-import { DISPLAY_ONLY_RULE } from "./message-context.ts";
 import { contextEdits as messageContextEdits } from "./message-contexts.ts";
 import { type SectionChange, systemPromptUpdates, updateDetails, updateTitle } from "./prompt-updates.ts";
 import { sentTokens, sizeAfterCompaction } from "./context-size.ts";
@@ -794,7 +793,7 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 				type: "dynamic_tool",
 				toolName: block.shownAs.name,
 				input: block.shownAs.input,
-				output: block.shownAs.details === undefined ? block.text : `${block.text}\n\n${DISPLAY_ONLY_RULE}\n${block.shownAs.details}`,
+				output: block.text,
 			} as Any);
 		});
 		messages.push({
