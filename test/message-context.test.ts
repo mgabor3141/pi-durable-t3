@@ -10,7 +10,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
-import { messageContextData, type MessageContext, type MessageContextAnswer, type MessageContextRequest } from "../src/t3/message-context.ts";
+import type { MessageContext, MessageContextAnswer, MessageContextRequest } from "../src/t3/message-context.ts";
 import { MESSAGE_CONTEXT_TIMEOUT_MS } from "../src/t3/message-contexts.ts";
 import { report } from "../src/t3/reports.ts";
 import { conversation, createNamed, gated, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
@@ -57,12 +57,12 @@ it("the model gets the context with the message; T3 shows the message, then the 
 	const asked: MessageContextRequest[] = [];
 	const { bridge, send, lastUser, thread, harness, seen } = await setup(async (request) => {
 		asked.push(request);
-		return { text: "<memories>\n- The user prefers short answers.\n</memories>", shownAs: { name: "hindsight_recall", input: { memories: 1 } }, data: { ids: ["m1"] } };
+		return { text: "<memories>\n- The user prefers short answers.\n</memories>", shownAs: { name: "hindsight_recall", input: { memories: 1 } } };
 	});
 	await send("what do I like?");
 	expect(asked.map((request) => [request.threadId, request.conversationId, request.text])).toEqual([["t", thread.head, "what do I like?"]]);
 	const blocks = lastUser();
-	expect(blocks.filter((block) => block.hidden === true)).toEqual([{ type: "text", hidden: true, text: expect.stringContaining("The user prefers short answers."), shownAs: { name: "hindsight_recall", input: { memories: 1 } }, data: { ids: ["m1"] } }]);
+	expect(blocks.filter((block) => block.hidden === true)).toEqual([{ type: "text", hidden: true, text: expect.stringContaining("The user prefers short answers."), shownAs: { name: "hindsight_recall", input: { memories: 1 } } }]);
 	expect(blocks.some((block) => block.type === "text" && block.text === "what do I like?" && block.hidden !== true)).toBe(true);
 	const { projection } = await bridge.projection("t");
 	expect(projection.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["what do I like?"]);
@@ -70,9 +70,8 @@ it("the model gets the context with the message; T3 shows the message, then the 
 	expect(items.map((item) => item.type)).toEqual(["user_message", "dynamic_tool", "assistant_message"]);
 	// The row is what the model was given, and nothing else.
 	expect(items[1]).toMatchObject({ toolName: "hindsight_recall", input: { memories: 1 }, output: "<memories>\n- The user prefers short answers.\n</memories>", status: "completed" });
-	// The integrator reads its data back from the transcript: the context is a context edit of the message's entry.
+	// The context is a context edit of the message's entry.
 	const entries = await (await conversation(harness, thread.head)).entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT);
-	expect(entries.items.flatMap((entry) => messageContextData(entry))).toEqual([{ ids: ["m1"] }]);
 	const user = entries.items.find((entry) => entry.model?.[0]?.role === "user")!;
 	expect(user.model![0]!.content, "the message's own entry is as it was sent").toBe("what do I like?");
 	expect(entries.items.filter((entry) => entry.kind === "app.message-context").map((entry) => entry.edits?.map((edit) => edit.target))).toEqual([[user.id]]);
@@ -217,10 +216,11 @@ it("a step taken back leaves the message without its context; the run that answe
 	expect((await rows()).filter((row) => row.startsWith("context"))).toEqual(["context 2"]);
 });
 
-it("a request says whether its message opens the model's context: none before it was given context since a thread's start or a compaction", { timeout: 30_000 }, async () => {
+it("a request says whether its message opens the model's context (nothing in it before the message was given context), and what summary the context begins with", { timeout: 30_000 }, async () => {
 	const asked: [string, boolean][] = [];
+	const summaries: (string | undefined)[] = [];
 	const found = new Set(["one", "four"]);
-	const { bridge, send, seen, model, thread, harness } = await setup(async (request) => (asked.push([request.text, request.opensContext]), found.has(request.text) ? recalled(`context for ${request.text}`) : undefined));
+	const { bridge, send, seen, model, thread, harness } = await setup(async (request) => (asked.push([request.text, request.opensContext]), summaries.push(request.summary), found.has(request.text) ? recalled(`context for ${request.text}`) : undefined));
 	const long = "x".repeat(60_000);
 	for (const text of ["one", "two"]) {
 		model.respond(((context: { messages: unknown }) => (seen.push(context.messages as Msg[]), fauxAssistantMessage(text + long))) as never);
@@ -243,10 +243,14 @@ it("a request says whether its message opens the model's context: none before it
 	await send("four");
 	await send("five");
 	expect(asked.slice(2)).toEqual([["three", true], ["four", true], ["five", false]]);
+	// Before the compaction the context began with no summary; after it, with the compaction's, as the model reads it.
+	expect(summaries.slice(0, 2)).toEqual([undefined, undefined]);
+	expect(summaries.slice(2).every((summary) => summary?.includes("## Goal\nsummarized"))).toBe(true);
 });
 
 it("a compaction keeps the context of the messages it keeps, and the rows of those it summarized", { timeout: 30_000 }, async () => {
-	const { bridge, send, seen, model, thread, harness } = await setup(async (request) => recalled(`context for ${request.text}`));
+	const opens: [string, boolean][] = [];
+	const { bridge, send, seen, model, thread, harness } = await setup(async (request) => (opens.push([request.text, request.opensContext]), recalled(`context for ${request.text}`)));
 	const long = "x".repeat(60_000);
 	for (const text of ["one", "two"]) {
 		model.respond(((context: { messages: unknown }) => (seen.push(context.messages as Msg[]), fauxAssistantMessage(text + long))) as never);
@@ -268,4 +272,7 @@ it("a compaction keeps the context of the messages it keeps, and the rows of tho
 	expect(JSON.stringify(request)).toContain("context for three");
 	const rows = (await bridge.projection("t")).projection.turnItems.flatMap((item) => ((item as unknown as { type: string }).type === "dynamic_tool" ? [(item as unknown as { output: string }).output] : []));
 	expect(rows).toEqual(["context for one", "context for two", "context for three"]);
+	// "two" came through the compaction with what it was given, so the context the model has still holds context:
+	// "three" does not open it (this hook answers every message all the same).
+	expect(opens).toEqual([["one", true], ["two", false], ["three", false]]);
 });

@@ -43,7 +43,7 @@ import type { TextGenerationModel } from "./title-thread.ts";
 import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, PROVIDER_INSTANCE_ID, SILENT_REPLY } from "./projection.ts";
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
 import { USER_ENTRY_KINDS } from "./runs.ts";
-import { SCHEDULED_MESSAGE_ID } from "./scheduled-tasks.ts";
+import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { messageOf } from "../host-errors.ts";
 import { undoTarget } from "./undo.ts";
 

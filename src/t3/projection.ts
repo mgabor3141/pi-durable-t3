@@ -24,7 +24,7 @@ import { PI_CAPABILITIES } from "./capabilities.ts";
 import { type ContentBlock, type ConversationView, type LiveDoc, type DurableMessage, type EntryRecord, modelSlug, type ModelRef, thinkingOf as thinkingLevelOf, thinkingOption } from "./model-types.ts";
 import { PRIORITY_OPTION } from "./priority.ts";
 import { textOf } from "./thread-search.ts";
-import { SCHEDULED_MESSAGE_ID } from "./scheduled-tasks.ts";
+import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { APP_CONTINUE_ENTRY, APP_UNREAD_STEER_ENTRY, attachmentsOf, contextFromText, contextOf, firstMessage, groupRuns, htmlRenderOf, isAbortedToolResult, isAssistantEntry, isCompactCommandEntry, isNoteEntry, isUserEntry, messageIdOf, type RunDraft, sentAs, stopReason, authorOf, unreadSteerOf } from "./runs.ts";
 import { exitCodeOf, notesOf, withoutExitLine } from "./result-notes.ts";
 import type { ThreadSummary } from "../threads.ts";

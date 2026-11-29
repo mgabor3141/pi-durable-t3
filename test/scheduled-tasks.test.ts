@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ScheduledTaskError, type ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt, parseTimeOfDay } from "../src/t3/schedule.ts";
-import { FRESH_SESSION_UNSUPPORTED, INTERRUPTED_BY_RESTART, MISSED_RUN, HELD_OCCURRENCE, SCHEDULED_MESSAGE_ID, ScheduledTasks, type ScheduledRunOutcome, type ScheduledTaskDispatch, FULL_ACCESS_ONLY, NO_PLAN_MODE, WORKTREES_UNSUPPORTED } from "../src/t3/scheduled-tasks.ts";
+import { scheduledTaskOf } from "../src/t3/scheduled-message.ts";
+import { FRESH_SESSION_UNSUPPORTED, INTERRUPTED_BY_RESTART, MISSED_RUN, HELD_OCCURRENCE, ScheduledTasks, type ScheduledRunOutcome, type ScheduledTaskDispatch, FULL_ACCESS_ONLY, NO_PLAN_MODE, WORKTREES_UNSUPPORTED } from "../src/t3/scheduled-tasks.ts";
 
 describe("schedule math (T3's Schedule.ts)", () => {
 	it("parses 24-hour times", () => {
@@ -204,7 +205,11 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(call.text).toBe("Summarize yesterday");
 		expect(call.commandId).toBe(`scheduled-task:${task.id}:${Date.parse("2026-07-01T12:01:00.000Z")}:scheduled`);
 		expect(call.messageId).toBe(`scheduled-task-message:${task.id}:${Date.parse("2026-07-01T12:01:00.000Z")}:scheduled`);
-		expect(SCHEDULED_MESSAGE_ID.exec(call.messageId)?.[1], "the projection reads the task back out of the message id").toBe(task.id);
+		// The projection, and an integrator (`scheduledTaskOf`), read the task back out of the message's id.
+		expect(scheduledTaskOf({ data: { messageId: call.messageId } })).toBe(task.id);
+		expect(scheduledTaskOf({ data: { messageId: "m-1", createdBy: "user" } }), "a person's message").toBeUndefined();
+		expect(scheduledTaskOf({}), "an entry without data").toBeUndefined();
+		expect(scheduledTaskOf(undefined)).toBeUndefined();
 		const after = tasks.list().tasks[0]!;
 		expect(after).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null, runCount: 1, lastRunAt: "2026-07-01T12:01:00.000Z", nextRunAt: "2026-07-01T12:02:00.000Z" });
 	});

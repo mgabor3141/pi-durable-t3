@@ -74,9 +74,6 @@ function resolveThreadMode(input: Pick<ScheduledTaskUpsertInput, "threadId" | "t
 	return stored === "new_thread" && input.threadId != null ? "continue" : stored;
 }
 
-/** The message id T3 mints for a fire; the projection reads the task id back out of it. */
-export const SCHEDULED_MESSAGE_ID = /^scheduled-task-message:(.+):(?:\d+:(?:scheduled|manual)|webhook:delivery:[^:]+)$/;
-
 const decodeTask = Schema.decodeUnknownSync(ScheduledTask);
 const encodeTask = Schema.encodeSync(ScheduledTask);
 

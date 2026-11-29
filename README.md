@@ -237,15 +237,15 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `t3.messageContext(hook)` (an extension to install on the Harness's registry): context for the model about each
   message that starts or steers a turn, such as memories recalled for it. The message itself is taken at once; the run
   that answers it asks the hook before its next request, so a slow recall delays the model's answer, not the sender,
-  and Stop ends the wait. The request says whether the message opens the model's context (`opensContext`: none before
-  it was given context since the thread's start or a compaction), for a hook that gives context once a context. The
-  text becomes part of the message through a context edit (an `app.message-context` entry), outside its text and
-  thread search and the same in every later request, so the prompt cache holds. T3 shows it as a tool row right after
-  the message (`shownAs`: a name and an input, the text as output), so the user sees what the model was given; no tool
-  ran, and `thread_read`'s tool-call count leaves it out. `data` is kept with the stored block, never sent or shown,
-  and `messageContextData(entry)` reads it back from the transcript, for example to know what is still in the model's
-  context. Not called for notes or a child's report; the run waits at most 10 seconds, and a failure or timeout is
-  logged while the message goes on without it.
+  and Stop ends the wait. The request says whether the message opens the model's context (`opensContext`: nothing in
+  the context before it was given context, as for a thread's first message and the first after a compaction), for a
+  hook that gives context once a context, and the summary the context begins with after a compaction (`summary`), for
+  one that looks context up by more than a short message. The text becomes part of the message through a context edit
+  (an `app.message-context` entry), outside its text and thread search and the same in every later request, so the
+  prompt cache holds. T3 shows it as a tool row right after the message (`shownAs`: a name and an input, the text as
+  output), so the user sees what the model was given; no tool ran, and `thread_read`'s tool-call count leaves it out.
+  Not called for notes or a child's report; the run waits at most 10 seconds, and a failure or timeout is logged while
+  the message goes on without it.
 - `updates` (an `attachT3` option): your host's own versions and how it moves between them (`check`, `install`,
   `restart`, the `command` a person would run, and your host's `name`). T3 then shows the `pi` provider's version
   as "claw 680f25f, pi 1.6.0, t3 0.1.11" (your name and version, then what the host is built on), says when a newer
@@ -259,6 +259,9 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   (`createdBy`: a person, an agent's `thread_prompt`, the host for a scheduled task; its parent; whether it is a side
   chat). For an integrator that treats its conversations differently by that, such as a longer prompt cache for the
   threads a person works in.
+- `scheduledTaskOf(entry)` (an export): the scheduled task that sent a message, read from the message's entry (its
+  schedule, a run started by hand, or a webhook delivery), or `undefined` for a message a person or an agent sent. For
+  an integrator that treats a turn a task started differently from one somebody asked for.
 - `maxRetries` (an `attachT3` option): your Harness's `settings.retry.maxRetries`. pi-durable sends a failed model
   request again after a growing wait and records each failure in the transcript; T3 shows the failures in a row as one
   row that counts ("Retrying provider (3/64)", then "Provider recovered" or the error "after 64/64 retries"), and

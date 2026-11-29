@@ -4,8 +4,8 @@
 //
 // A `beforeRequest` hook does it. For each of the user's messages no request has answered yet:
 // - it asks the integrator (at most `MESSAGE_CONTEXT_TIMEOUT_MS`), saying whether the message opens the model's
-//   context (none before it was given context since the thread's start or a compaction), and keeps the answer as the
-//   run's memo, so a request sent again (a retry, a restart) carries the same bytes;
+//   context (nothing in it before the message was given context) and what summary the context begins with, and keeps
+//   the answer as the run's memo, so a request sent again (a retry, a restart) carries the same bytes;
 // - it puts the context block into that message for this request;
 // - it admits a write whose context edit replaces the message's entry with the same message and block, which
 //   pi-durable places at the run's next boundary. Every later request reads the edit, with the same bytes at the same
@@ -53,7 +53,6 @@ function contextBlock(answer: MessageContextAnswer): ContentBlock {
 		text: answer.text,
 		hidden: true,
 		shownAs: { name: answer.shownAs.name, input: { ...answer.shownAs.input } },
-		...(answer.data === undefined ? {} : { data: answer.data }),
 	};
 }
 
@@ -68,17 +67,25 @@ const answered = (entry: DurableEntry): boolean => (entry.model ?? []).some((mes
 /** A user's message that gets the integrator's context before a request answers it. */
 const awaitsContext = (entry: DurableEntry): boolean => (entry.data as { [AWAITS_CONTEXT]?: unknown } | undefined)?.[AWAITS_CONTEXT] === true && entry.model?.[0]?.role === "user";
 
+/** The model's context as a request's hook reads it: what leads it (a compaction's summary) and its entries. */
+type ContextNow = { readonly head?: DurableEntry | undefined; readonly entries: readonly DurableEntry[] };
+
 /**
- * The messages given context since the model's context began, by entry: those a context edit names, or whose edit is
- * not placed yet (`pending`), after the context's head marker (a compaction's summary, which leads the context; what
- * it kept of the turns before it follows, with lower ids), or anywhere in a context without one. A message with none
- * of these before it opens the context (`MessageContextRequest.opensContext`).
+ * The messages in the model's context that were given context, by entry: those a context edit names, or whose edit
+ * is not placed yet (`pending`). A compaction takes them out with the turns it summarizes and leaves those it keeps.
+ * A message with none of these before it opens the context (`MessageContextRequest.opensContext`).
  */
-export function givenSinceContextBegan(view: { readonly head?: { readonly id: number } | undefined; readonly entries: readonly DurableEntry[] }, pending: ReadonlyMap<number, unknown>): number[] {
-	const began = view.head?.id ?? -1;
+export function givenInContext(view: ContextNow, pending: ReadonlyMap<number, unknown>): number[] {
 	const given = new Set<number>(pending.keys());
 	for (const entry of view.entries) if (entry.kind === APP_MESSAGE_CONTEXT_ENTRY) for (const edit of entry.edits ?? []) given.add(edit.target as number);
-	return view.entries.map((entry) => entry.id as number).filter((id) => id > began && given.has(id));
+	return view.entries.map((entry) => entry.id as number).filter((id) => given.has(id));
+}
+
+/** The summary a context begins with, as the model reads it (`MessageContextRequest.summary`): a compaction's. */
+export function summaryOf(view: ContextNow): string | undefined {
+	if (view.head?.kind !== "pi.compaction") return undefined;
+	const text = textOf(view.head.model?.[0]?.content as string | ContentBlock[] | undefined).trim();
+	return text === "" ? undefined : text;
 }
 
 /** The context blocks context edits gave to messages, by the message's entry: what `entries` hold of them. */
@@ -115,12 +122,12 @@ export class MessageContexts {
 	}
 
 	/** The integrator's answer for one message: at most `MESSAGE_CONTEXT_TIMEOUT_MS`; a failure is logged, not fatal. */
-	async #ask(threadId: string, conversationId: ConversationId, text: string, opensContext: boolean, stopped: AbortSignal | undefined): Promise<MessageContextAnswer | undefined> {
+	async #ask(threadId: string, conversationId: ConversationId, text: string, context: { readonly opensContext: boolean; readonly summary?: string }, stopped: AbortSignal | undefined): Promise<MessageContextAnswer | undefined> {
 		const signal = stopped === undefined ? AbortSignal.timeout(MESSAGE_CONTEXT_TIMEOUT_MS) : AbortSignal.any([AbortSignal.timeout(MESSAGE_CONTEXT_TIMEOUT_MS), stopped]);
 		const late = () => new Error(`no answer within ${MESSAGE_CONTEXT_TIMEOUT_MS} ms`);
 		try {
 			const answer = await Promise.race([
-				this.#hook!({ threadId, conversationId, text, opensContext, signal }),
+				this.#hook!({ threadId, conversationId, text, ...context, signal }),
 				new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(late()), { once: true })),
 			]);
 			// An answer that settled as the wait ended (a hook resolving on its abort) is as late as none.
@@ -160,19 +167,25 @@ export class MessageContexts {
 						// A context shown for one of these was a run's that an undo took back: this run asks again.
 						if (waiting.map((entry) => this.#pending.delete(entry.id as number)).includes(true)) this.#host.changed(threadId);
 						const conversation = await this.#host.harness.conversation(api.conversationId, BACKGROUND_CONTEXT);
-						// A message opens the context when none before it was given context, or is asked about by this same
-						// request. Read once, and only when a message is asked about: a memo answers a request sent again.
-						let before: Promise<number[]> | undefined;
-						const opensContext = async (entry: DurableEntry): Promise<boolean> => {
-							before ??= (async () => [...(conversation === undefined ? [] : givenSinceContextBegan(await conversation.context(BACKGROUND_CONTEXT), this.#pending)), ...waiting.map((waits) => waits.id as number)])();
-							return !(await before).some((id) => id < (entry.id as number));
+						// A message opens the context when nothing in it before the message was given context, or is asked
+						// about by this same request. The context is read once, and only when a message is asked about: a
+						// memo answers a request sent again.
+						let now: Promise<{ readonly before: readonly number[]; readonly summary?: string }> | undefined;
+						const contextOf = async (entry: DurableEntry): Promise<{ readonly opensContext: boolean; readonly summary?: string }> => {
+							now ??= (async () => {
+								const view = (await conversation?.context(BACKGROUND_CONTEXT)) as ContextNow | undefined;
+								const summary = view === undefined ? undefined : summaryOf(view);
+								return { before: [...(view === undefined ? [] : givenInContext(view, this.#pending)), ...waiting.map((waits) => waits.id as number)], ...(summary === undefined ? {} : { summary }) };
+							})();
+							const { before, summary } = await now;
+							return { opensContext: !before.some((id) => id < (entry.id as number)), ...(summary === undefined ? {} : { summary }) };
 						};
 						const blocks = await Promise.all(
 							waiting.map(async (entry) => {
 								const name = `t3.message-context:${entry.id}`;
 								let kept = await api.memo<JsonValue>(name, context);
 								if (kept === undefined) {
-									const answer = await this.#ask(threadId, api.conversationId, textOf(entry.model![0]!.content as string | ContentBlock[]), await opensContext(entry), context.abortSignal);
+									const answer = await this.#ask(threadId, api.conversationId, textOf(entry.model![0]!.content as string | ContentBlock[]), await contextOf(entry), context.abortSignal);
 									// Stopped while it waited: nothing is kept, so the message's next run asks again.
 									if (context.abortSignal?.aborted === true) return undefined;
 									kept = await api.memo<JsonValue>(name, (answer === undefined ? NONE : contextBlock(answer)) as unknown as JsonValue, context);

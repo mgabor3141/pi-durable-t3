@@ -41,8 +41,6 @@ export type ContentBlock =
 			hidden?: boolean;
 			/** A message's context (`messageContext`): shown as this tool row after the message. */
 			shownAs?: { name: string; input: Record<string, unknown> };
-			/** The integrator's own record of a message's context (`MessageContextAnswer.data`); never sent or shown. */
-			data?: unknown;
 	  }
 	| { type: "thinking"; thinking: string }
 	/** `data` is left in the store in what a thread view keeps (`image-data.ts`): `omitted` says where it is. */
