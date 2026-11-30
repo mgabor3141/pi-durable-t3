@@ -287,11 +287,11 @@ export function makeServerLayer(deps: {
 		return auth.verifySessionToken(cookie);
 	};
 
-	// A media request (WebSocket or `<img>`) authenticates like the `/ws` upgrade: a one-shot ticket, else the
-	// bearer/cookie session. T3's preview stream uses a ticket minted over authenticated HTTP.
+	// A media request (WebSocket or `<img>`) authenticates like the `/ws` upgrade: a ticket, else the bearer/cookie
+	// session. T3's preview stream uses a media ticket minted over authenticated HTTP, the same one for every socket.
 	const resolveMediaSession = (request: HttpServerRequest.HttpServerRequest): ReturnType<typeof resolveSession> => {
 		const url = new URL(request.url, "http://bridge");
-		const ticketHash = auth.consumeTicket(url.searchParams.get("wsTicket"));
+		const ticketHash = auth.consumeTicket(url.searchParams.get("wsTicket"), "media");
 		if (ticketHash !== undefined) {
 			const session = auth.sessionOfTokenHash(ticketHash);
 			return session;
@@ -401,7 +401,7 @@ export function makeServerLayer(deps: {
 				// A session for the upgrade: a one-shot ticket (a bearer client that cannot set WS headers), else the
 				// session credential (the same-origin web app upgrades directly, sending its cookie) — T3's
 				// `authenticateWebSocketUpgrade`, which accepts a cookie as well as a bearer/ticket.
-				const tokenHash = auth.consumeTicket(url.searchParams.get("wsTicket")) ?? resolveSession(request)?.hash;
+				const tokenHash = auth.consumeTicket(url.searchParams.get("wsTicket"), "rpc") ?? resolveSession(request)?.hash;
 				if (tokenHash === undefined) {
 					const presented = url.searchParams.has("wsTicket") || request.headers.authorization !== undefined || request.cookies[SESSION_COOKIE_NAME] !== undefined;
 					return yield* HttpServerResponse.schemaJson(EnvironmentAuthInvalidError)(

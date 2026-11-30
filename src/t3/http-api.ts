@@ -69,7 +69,7 @@ import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ProjectConflict, ProjectIdConflict } from "../registry.ts";
-import type { AuthStore, ClientMetadata, PairingRateLimit, StoredToken } from "./auth.ts";
+import type { AuthStore, ClientMetadata, PairingRateLimit, StoredToken, TicketUse } from "./auth.ts";
 import { type Bridge, CommandError } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
 import { InvalidThreadHistoryCursorError, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
@@ -255,10 +255,10 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 					return { access_token: issued.token, issued_token_type: AuthAccessTokenType, token_type: "Bearer" as const, expires_in: issued.expiresIn, scope: issued.scopes.join(" ") };
 				}),
 			)
-			// The bare path is what clients before ticket audiences call; `/:use` names the audience. Both mint the same
-			// one-shot ticket: this host's tickets are short-lived and serve either use.
-			.handle("webSocketTicket", () => issueTicket)
-			.handle("webSocketTicketFor", () => issueTicket)
+			// The bare path is what clients before ticket audiences call: its one-shot ticket serves either route. `/:use`
+			// names the route; a media ticket serves every media socket until it expires (`AuthStore.issueTicket`).
+			.handle("webSocketTicket", () => issueTicket(undefined))
+			.handle("webSocketTicketFor", ({ params }) => issueTicket(params.use))
 			.handle("pairingCredential", ({ payload }) =>
 				Effect.gen(function* () {
 					const principal = yield* requireScope(AuthAccessWriteScope);
@@ -294,11 +294,11 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handleRaw("revokeConnectDevice", () => unsupported("auth.revokeConnectDevice")),
 	);
 
-	const issueTicket = Effect.gen(function* () {
+	const issueTicket = (use: TicketUse | undefined) => Effect.gen(function* () {
 		const request = yield* HttpServerRequest.HttpServerRequest;
 		const token = deps.resolveSession(request);
 		if (token === undefined) return yield* internal("websocket_ticket_issuance_failed", new Error("the authenticated session went away"));
-		const { ticket, expiresAt } = auth.issueTicket(token.hash);
+		const { ticket, expiresAt } = auth.issueTicket(token.hash, use);
 		yield* noStore;
 		return { ticket: Redacted.make(ticket), expiresAt: DateTime.makeUnsafe(expiresAt) };
 	});

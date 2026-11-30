@@ -146,10 +146,16 @@ function parseAuthFile(file: string, text: string): AuthFile {
 	return data as unknown as AuthFile;
 }
 
+/** The route a WebSocket ticket was asked for (T3's `AuthWebSocketTicketUse`). */
+export type TicketUse = "rpc" | "media";
+const TICKET_TTL_MS = 60_000;
+/** T3's ticket lifetime: a media ticket is used again for as long as it lasts. */
+const MEDIA_TICKET_TTL_MS = 5 * 60_000;
+
 export class AuthStore {
 	readonly #file: string;
 	readonly #ttlMs: number;
-	readonly #tickets = new Map<string, { expiresAt: number; tokenHash: string }>();
+	readonly #tickets = new Map<string, { expiresAt: number; tokenHash: string; use: TicketUse | undefined }>();
 	/** Live WebSocket connections per session id (a session may hold more than one). */
 	readonly #connected = new Map<string, number>();
 	readonly #listeners = new Set<(change: AccessChange) => void>();
@@ -493,21 +499,30 @@ export class AuthStore {
 		return { session: { token, expiresIn: Math.floor(this.#ttlMs / 1000), scopes: session.scopes, session } };
 	}
 
-	/** A one-shot WebSocket ticket for the bearer token with this hash. */
-	issueTicket(tokenHash: string): { ticket: string; expiresAt: number } {
+	/**
+	 * A WebSocket ticket for the bearer token with this hash. A `media` ticket (T3's `/api/auth/websocket-ticket/media`)
+	 * serves the media routes until it expires, as T3's does: its client mints one and opens every preview stream
+	 * with it, each tab and each reconnect. Any other ticket opens one socket.
+	 */
+	issueTicket(tokenHash: string, use?: TicketUse): { ticket: string; expiresAt: number } {
 		const ticket = newSecret(24);
-		const expiresAt = Date.now() + 60_000;
-		this.#tickets.set(ticket, { expiresAt, tokenHash });
+		const expiresAt = Date.now() + (use === "media" ? MEDIA_TICKET_TTL_MS : TICKET_TTL_MS);
+		this.#tickets.set(ticket, { expiresAt, tokenHash, use });
 		return { ticket, expiresAt };
 	}
 
-	/** Consume a ticket; returns the hash of the token it was issued for, or undefined. */
-	consumeTicket(ticket: string | null): string | undefined {
+	/**
+	 * Use a ticket on a route (the RPC socket, or a media route); returns the hash of the token it was issued for, or
+	 * undefined. A ticket named for the other route is refused, as T3 refuses one; one named for neither serves both.
+	 */
+	consumeTicket(ticket: string | null, route: TicketUse): string | undefined {
 		if (ticket === null) return undefined;
+		const now = Date.now();
+		for (const [key, value] of this.#tickets) if (value.expiresAt <= now) this.#tickets.delete(key);
 		const entry = this.#tickets.get(ticket);
-		this.#tickets.delete(ticket);
-		for (const [key, value] of this.#tickets) if (value.expiresAt < Date.now()) this.#tickets.delete(key);
-		if (entry === undefined || entry.expiresAt <= Date.now()) return undefined;
+		if (entry === undefined) return undefined;
+		if (entry.use !== undefined && entry.use !== route) return undefined;
+		if (entry.use !== "media") this.#tickets.delete(ticket);
 		return this.isTokenActive(entry.tokenHash) ? entry.tokenHash : undefined;
 	}
 

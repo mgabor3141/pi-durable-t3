@@ -33,7 +33,7 @@ const mediaSession = (auth: AuthStore, resolveSession: (request: HttpServerReque
 	Effect.gen(function* () {
 		const request = yield* HttpServerRequest.HttpServerRequest;
 		const url = new URL(request.url, "http://bridge");
-		const ticketHash = auth.consumeTicket(url.searchParams.get("wsTicket"));
+		const ticketHash = auth.consumeTicket(url.searchParams.get("wsTicket"), "media");
 		const token = ticketHash === undefined ? resolveSession(request) : undefined;
 		const session = ticketHash === undefined
 			? token === undefined ? undefined : auth.sessionOfTokenHash(token.hash)
