@@ -20,7 +20,7 @@ mkdir -p "$here/node_modules/@t3tools"
 ln -sfn ../../vendor/contracts "$here/node_modules/@t3tools/contracts"
 ln -sfn ../../vendor/shared "$here/node_modules/@t3tools/shared"
 ln -sfn ../../vendor/t3-server "$here/node_modules/@t3tools/t3-server"
-if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/web/index.html" ]; then
+if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/socketHeartbeat.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/web/index.html" ]; then
   echo "setup:t3: already at $T3_TAG"
   exit 0
 fi
@@ -124,6 +124,10 @@ cp "$CACHE/apps/server/src/workspace/IgnorePatterns.ts" "$here/vendor/t3-server/
 # The input schema T3 advertises for an MCP tool (compacted JSON Schema), as-is.
 [ -f "$CACHE/apps/server/src/mcp/advertisedJsonSchema.ts" ] || { echo "setup:t3: apps/server/src/mcp/advertisedJsonSchema.ts missing"; exit 1; }
 cp "$CACHE/apps/server/src/mcp/advertisedJsonSchema.ts" "$here/vendor/t3-server/advertisedJsonSchema.ts"
+# The `/ws` heartbeat (0.1.12), as-is: a frame every 20 s, so a reverse proxy does not close a quiet socket. It imports
+# only Effect.
+[ -f "$CACHE/apps/server/src/socketHeartbeat.ts" ] || { echo "setup:t3: apps/server/src/socketHeartbeat.ts missing"; exit 1; }
+cp "$CACHE/apps/server/src/socketHeartbeat.ts" "$here/vendor/t3-server/socketHeartbeat.ts"
 # The page an MCP OAuth sign-in shows when it cannot continue, as-is.
 [ -f "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" ] || { echo "setup:t3: apps/server/src/auth/mcpOAuthHtml.ts missing"; exit 1; }
 cp "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" "$here/vendor/t3-server/mcpOAuthHtml.ts"

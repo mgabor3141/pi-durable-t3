@@ -38,6 +38,11 @@ describe("T3's page rules", () => {
 		expect(() => rejectViewportHeight('<div style="min-height: 50dvh">x</div>')).toThrow(HtmlPageError);
 		expect(() => rejectViewportHeight("<p>100vh is a unit</p><style>.a { height: 10px }</style>")).not.toThrow();
 		expect(() => rejectViewportHeight("<!-- 100vh --><style>.a{}</style>")).not.toThrow();
+		// T3 0.1.13: vb and vmax follow the frame height too, a negative size counts, a class name does not.
+		expect(() => rejectViewportHeight("<style>.a { block-size: 40vb }</style>")).toThrow(/viewport height unit \(40vb\)/);
+		expect(() => rejectViewportHeight("<style>.a { width: 100vmax }</style>")).toThrow(/\(100vmax\)/);
+		expect(() => rejectViewportHeight("<style>.a { margin-top: -50vh }</style>")).toThrow(/\(50vh\)/);
+		expect(() => rejectViewportHeight("<style>.h-100vmax { width: 100vmin }</style>")).not.toThrow();
 	});
 
 	it("inlines local images by absolute path, checking their bytes, and names the ones it could not read", async () => {
@@ -49,6 +54,9 @@ describe("T3's page rules", () => {
 		const dataUri = `data:image/png;base64,${PNG.toString("base64")}`;
 		expect(inlined.html).toBe(`<img src="${dataUri}"><div style="background: url(${dataUri})"></div><img src="${dir}/fake.png"><img src="${dir}/gone.png"><img src="https://example.com/x.png">`);
 		expect(inlined.missing).toEqual([`${dir}/fake.png`, `${dir}/gone.png`]);
+		// T3 0.1.13: a path in a comment is left as it is; one in a script or an attribute that holds "<!--" is not in one.
+		const commented = `<!-- <img src="${dir}/dot.png"> --><script>const s = "<!--"; const p = "${dir}/dot.png";</script><img alt="<!--" src="${dir}/dot.png">`;
+		expect((await inlineLocalImages(env, commented, BACKGROUND_CONTEXT)).html).toBe(`<!-- <img src="${dir}/dot.png"> --><script>const s = "<!--"; const p = "${dataUri}";</script><img alt="<!--" src="${dataUri}">`);
 	});
 
 	it("publishes without a browser: T3's bootstrap injected, title and height clamped, no heights; a missing image is refused", async () => {

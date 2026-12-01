@@ -52,15 +52,15 @@ describe("WorkspaceAssets", () => {
 		expect(await assets.resolve(token, "theme.ogg")).toMatchObject({ mimeType: "audio/ogg" });
 	});
 
-	it("checks what a link points at, not only the name asked for (T3 0.1.11)", async () => {
+	it("checks what a link points at, not only the name asked for (T3 0.1.11, 0.1.13)", async () => {
 		const { root, assets } = await fixture();
 		await writeFile(join(root, ".env"), "TOKEN=secret");
 		await mkdir(join(root, ".hidden"));
 		await writeFile(join(root, ".hidden", "style.css"), "h1 {}");
 		await writeFile(join(root, "movie.mov"), "not really a video");
 		await writeFile(join(root, "notes.css"), "h1 {}");
-		// A page's dependency that leads to a hidden file, or to a type a page does not load, is refused; one that leads
-		// out of the page's folder to a fair file is served.
+		// A page's dependency that leads to a hidden file, or to a type a page does not load, is refused, and since T3
+		// 0.1.13 so is one that leads out of the page's folder, to a fair file too; one that stays in it is served.
 		await symlink(join(root, ".env"), join(root, "docs", "env.css"));
 		await symlink(join(root, ".hidden", "style.css"), join(root, "docs", "hidden.css"));
 		await symlink(join(root, "movie.mov"), join(root, "docs", "clip.mp4"));
@@ -69,7 +69,12 @@ describe("WorkspaceAssets", () => {
 		expect(await assets.resolve(token, "env.css")).toBeNull();
 		expect(await assets.resolve(token, "hidden.css")).toBeNull();
 		expect(await assets.resolve(token, "clip.mp4")).toBeNull();
-		expect(await assets.resolve(token, "notes.css")).toMatchObject({ mimeType: "text/css" });
+		expect(await assets.resolve(token, "notes.css")).toBeNull();
+		await mkdir(join(root, "docs", "css"));
+		await writeFile(join(root, "docs", "css", "main.css"), "h1 {}");
+		await symlink(join(root, "docs", "css", "main.css"), join(root, "docs", "main.css"));
+		expect(await assets.resolve(token, "main.css")).toMatchObject({ mimeType: "text/css" });
+		expect(await assets.resolve(token, "index.html")).toMatchObject({ mimeType: "text/html" });
 		// A preview is minted only when the name asked for and the file it points at are both previewable.
 		await symlink(join(root, "photo.png"), join(root, "photo.txt"));
 		await expect(assets.issue(workspaceFile(join(root, "photo.txt")))).rejects.toMatchObject({ _tag: "AssetPreviewTypeValidationError" });

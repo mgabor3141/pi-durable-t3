@@ -32,6 +32,7 @@ import * as Mime from "effect/http/Mime";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM, splitLargeSocketFrames } from "@t3tools/shared/socketFrameParts";
+import { withSocketHeartbeat } from "@t3tools/t3-server/socketHeartbeat";
 import { WsRpcGroup } from "@t3tools/contracts";
 import { type AuthStore, PairingRateLimit } from "./auth.ts";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX, type Attachments } from "./attachments.ts";
@@ -63,10 +64,14 @@ const HTML_CONTENT_SECURITY_POLICY = "sandbox allow-scripts allow-forms allow-po
 /** T3's policy for an SVG asset: styles only, sandboxed. */
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
+/** T3's `XML_DOCUMENT_MIME_TYPE_PATTERN` (0.1.13): the types a browser renders as an XML document, SVG and XHTML among
+ * them, in which it may also run scripts. */
+const XML_DOCUMENT_MIME_TYPE = /(?:\/xml(?:$|-)|\+xml$)/i;
+
 /**
- * The type and headers an asset is served with (T3's `assetResponseHeaders` for an inline asset). HTML and SVG are
- * sandboxed as T3 sandboxes them; any other XML type, which a browser may also run scripts in (XHTML), gets nothing at
- * all. In the app these load in sandboxed frames anyway; the headers hold when an asset URL is opened in its own tab.
+ * The type and headers an asset is served with (T3's `assetResponseHeaders` for an inline asset). HTML is sandboxed as
+ * T3 sandboxes it, and since 0.1.13 every XML document type as SVG is. In the app these load in sandboxed frames
+ * anyway; the headers hold when an asset URL is opened in its own tab.
  */
 export function assetResponse(mimeType: string): { contentType: string; headers: Record<string, string> } {
 	const type = mimeType.split(";", 1)[0]!.trim().toLowerCase();
@@ -75,8 +80,7 @@ export function assetResponse(mimeType: string): { contentType: string; headers:
 		headers["content-security-policy"] = HTML_CONTENT_SECURITY_POLICY;
 		return { contentType: "text/html; charset=utf-8", headers };
 	}
-	if (type === "image/svg+xml") headers["content-security-policy"] = SVG_CONTENT_SECURITY_POLICY;
-	else if (/\/xml$|\+xml$/.test(type)) headers["content-security-policy"] = "default-src 'none'; sandbox";
+	if (XML_DOCUMENT_MIME_TYPE.test(type)) headers["content-security-policy"] = SVG_CONTENT_SECURITY_POLICY;
 	return { contentType: mimeType, headers };
 }
 
@@ -450,16 +454,17 @@ export function makeServerLayer(deps: {
 								log.info("token no longer active; closing WebSocket");
 							});
 							// T3 0.1.9: a client asks (`?frameParts`) for large frames in parts small enough to arrive on a slow link
-							// before its liveness timeout runs out; it joins them again. The RPC server upgrades the request itself, so
-							// its socket is wrapped through the request it reads (T3's `ws.ts`, with its `splitLargeSocketFrames`).
-							const framed = url.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM)
-								? httpEffect.pipe(
-										Effect.provideService(
-											HttpServerRequest.HttpServerRequest,
-											Object.create(request, { upgrade: { value: Effect.map(request.upgrade, splitLargeSocketFrames) } }) as HttpServerRequest.HttpServerRequest,
-										),
-									)
-								: httpEffect;
+							// before its liveness timeout runs out; it joins them again. Since 0.1.12 every socket also sends a heartbeat
+							// frame every 20 seconds (`withSocketHeartbeat`), as a reverse proxy closes one that is quiet for a minute.
+							// The RPC server upgrades the request itself, so its socket is wrapped through the request it reads (T3's
+							// `ws.ts`).
+							const splitFrames = url.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
+							const framed = httpEffect.pipe(
+								Effect.provideService(
+									HttpServerRequest.HttpServerRequest,
+									Object.create(request, { upgrade: { value: Effect.map(request.upgrade, (socket) => withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket)) } }) as HttpServerRequest.HttpServerRequest,
+								),
+							);
 							return yield* Effect.raceFirst(framed, revoked.pipe(Effect.as(HttpServerResponse.empty({ status: 401 }))));
 						}),
 					() => Effect.sync(() => {

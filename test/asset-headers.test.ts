@@ -16,10 +16,10 @@ it("sandboxes HTML as T3 does, and serves it as UTF-8", () => {
 	expect(assetResponse("TEXT/HTML; charset=latin1").headers["content-security-policy"]).toContain("sandbox");
 });
 
-it("gives SVG T3's style-only policy, and other XML none", () => {
-	expect(assetResponse("image/svg+xml").headers["content-security-policy"]).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
-	expect(assetResponse("application/xhtml+xml").headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
-	expect(assetResponse("text/xml").headers["content-security-policy"]).toBe("default-src 'none'; sandbox");
+it("gives SVG, and since T3 0.1.13 every XML document type, T3's style-only policy", () => {
+	for (const type of ["image/svg+xml", "application/xhtml+xml", "text/xml", "application/xml-dtd"]) {
+		expect(assetResponse(type).headers["content-security-policy"], type).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
+	}
 });
 
 it("leaves images, media and PDFs as they are", () => {

@@ -54,7 +54,8 @@ const isDependencyPath = (path: string): boolean =>
 	path.length > 0 && !path.includes("\0") && !path.split(/[\\/]/).some((segment) => segment === "" || segment.startsWith(".")) && SUBASSET_EXTENSIONS.has(extensionOf(path));
 
 type Claims =
-	| { readonly version: 1; readonly kind: "workspace-file"; readonly workspaceRoot: string; readonly baseRelativePath: string; readonly expiresAt: number }
+	// `entryFileName` (T3 0.1.13): the page that was opened; absent on a URL minted before it.
+	| { readonly version: 1; readonly kind: "workspace-file"; readonly workspaceRoot: string; readonly baseRelativePath: string; readonly entryFileName?: string; readonly expiresAt: number }
 	| { readonly version: 1; readonly kind: "workspace-file-exact"; readonly workspaceRoot: string; readonly relativePath: string; readonly expiresAt: number }
 	| { readonly version: 1; readonly kind: "media-file-exact"; readonly filePath: string; readonly expiresAt: number }
 	| { readonly version: 1; readonly kind: "tool-output-image"; readonly threadId: string; readonly itemId: string; readonly index: number; readonly expiresAt: number };
@@ -161,7 +162,7 @@ export class WorkspaceAssets {
 			fileName = basename(target.relativePath);
 			claims = image
 				? { version: 1, kind: "workspace-file-exact", workspaceRoot: target.root, relativePath: target.relativePath, expiresAt }
-				: { version: 1, kind: "workspace-file", workspaceRoot: target.root, baseRelativePath: dirname(target.relativePath) || ".", expiresAt };
+				: { version: 1, kind: "workspace-file", workspaceRoot: target.root, baseRelativePath: dirname(target.relativePath) || ".", entryFileName: basename(target.relativePath), expiresAt };
 		} else if (resource._tag === "media-file") {
 			const targetPath = await this.#mediaTarget(resource);
 			await this.#targetFile({ root: "", relativePath: "", absolutePath: targetPath.absolutePath }, resource);
@@ -243,11 +244,13 @@ export class WorkspaceAssets {
 		const file = await this.#canonical(join(root, relativePath));
 		if (file === null || !inside(root, file)) return null;
 		// What a link points at must pass the same test (T3 0.1.11), so `style.css -> ../.env` is refused: its path below
-		// the page's folder, or below the root when it leads out of that folder. The page's own folder may be hidden.
+		// the page's folder. Since 0.1.13 only the opened page itself may lead out of that folder (checked below the root
+		// then); the files it loads may not. The page's own folder may be hidden.
 		const base = await this.#canonical(join(root, claims.baseRelativePath));
 		const belowBase = base === null ? ".." : relative(base, file);
-		const dependency = belowBase.startsWith("..") || isAbsolute(belowBase) ? relative(root, file) : belowBase;
-		return isDependencyPath(dependency) ? file : null;
+		const outsideBase = belowBase.startsWith("..") || isAbsolute(belowBase);
+		if (outsideBase && requested !== claims.entryFileName) return null;
+		return isDependencyPath(outsideBase ? relative(root, file) : belowBase) ? file : null;
 	}
 }
 

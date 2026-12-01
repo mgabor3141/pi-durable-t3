@@ -43,8 +43,10 @@ export class HtmlPageError extends Error {}
 
 // Check only stylesheets and style attributes, even inside scripts; skip comments whole (T3's `CSS_SOURCE`).
 const CSS_SOURCE = /<!--[\s\S]*?(?:-->|$)|<style\b[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
-// The lookbehind skips base64 runs, such as an inlined image that happens to contain "1vh".
-const VIEWPORT_HEIGHT_UNIT = /(?<![\w.+/])(?:\d+(?:\.\d+)?|\.\d+)[sld]?vh(?![\w-])/i;
+// Since 0.1.13 vb and vmax too, which follow the frame height; vmin stays, as the frame width caps it. The lookbehind
+// skips base64 runs, such as an inlined image that happens to contain "1vh", and identifiers such as the class
+// `.h-100vmax`, while a negative `-50vh` still counts.
+const VIEWPORT_HEIGHT_UNIT = /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;
 
 /** T3's refusal of viewport-height units: the frame grows to fit the page, so a page that follows the frame never stops. */
 export function rejectViewportHeight(html: string): void {
@@ -74,6 +76,13 @@ const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES).join("|");
 const LOCAL_IMAGE_PATTERN = new RegExp(
 	String.raw`(["'\x60])(/(?!/)(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))\1` + String.raw`|url\(\s*(/(?!/)[^\s"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))\s*\)`,
 	"gid",
+);
+// T3's `HTML_TAG_END` and `HTML_COMMENT_CONTEXT` (0.1.13): a comment, and what can hold `<!--` without starting one (raw
+// text elements, tags with their quoted attributes), so only a real comment is blanked.
+const HTML_TAG_END = String.raw`(?:[^"'<>]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)`;
+const HTML_COMMENT_CONTEXT = new RegExp(
+	String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])${HTML_TAG_END}[\s\S]*?(?:</\1(?=[\s/>])${HTML_TAG_END}|$)|<plaintext(?=[\s/>])[\s\S]*$|<[a-z!/]${HTML_TAG_END}`,
+	"gi",
 );
 
 const dataUriPrefix = (path: string) => `data:${IMAGE_MIME_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"};base64,`;
@@ -156,7 +165,10 @@ export async function pageSource(env: ExecutionEnv, input: { readonly html?: str
 /** T3's `inlineLocalImages`: every local image the page names by absolute path, as a data URI. `missing`: paths that are
  * not readable image files. */
 export async function inlineLocalImages(env: ExecutionEnv, html: string, context: Context): Promise<{ html: string; missing: string[] }> {
-	const references = [...html.matchAll(LOCAL_IMAGE_PATTERN)].flatMap((match) => {
+	// T3 0.1.13: a path in an HTML comment is not inlined. Comments are blanked in place, so the offsets stay the page's;
+	// raw text (scripts, styles) and quoted attributes are kept.
+	const searched = html.replace(HTML_COMMENT_CONTEXT, (source) => (source.startsWith("<!--") ? source.replace(/[^\r\n]/g, " ") : source));
+	const references = [...searched.matchAll(LOCAL_IMAGE_PATTERN)].flatMap((match) => {
 		const span = match.indices?.[2] ?? match.indices?.[3];
 		return span === undefined ? [] : [{ start: span[0], end: span[1], path: html.slice(span[0], span[1]) }];
 	});

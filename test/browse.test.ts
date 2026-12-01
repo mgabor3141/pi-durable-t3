@@ -4,7 +4,7 @@
 // project's `cwd` (refused without one); `~` expands; a Windows path is refused on a non-Windows server. These are
 // T3's semantics, copied, not forked. An unreadable directory answers an empty list (a hard failure would kill the
 // picker). Temp roots only.
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -48,6 +48,24 @@ describe("browseFilesystem (the picker's directory listing)", () => {
 		expect(listed.entries.every((entry) => entry.fullPath.startsWith(`${base}/`))).toBe(true);
 		expect(names((await browseFilesystem({ partialPath: `${base}/Alph`, env: env(), platform: "linux" })).entries)).toEqual(["alpha"]);
 		expect(names((await browseFilesystem({ partialPath: `${base}/h`, env: env(), platform: "linux" })).entries)).not.toContain(".hidden");
+	});
+
+	it("a link to a folder is listed under its own name; a link to a file or to nothing is not (T3 0.1.12)", async () => {
+		const links = await mkdtemp(join(tmpdir(), "pi-durable-t3-browse-links-"));
+		try {
+			await mkdir(join(links, "real"));
+			await writeFile(join(links, "file.txt"), "x");
+			await symlink(join(links, "real"), join(links, "to-folder"));
+			await symlink(join(links, "file.txt"), join(links, "to-file"));
+			await symlink(join(links, "gone"), join(links, "dangling"));
+			const listed = await browseFilesystem({ partialPath: `${links}/`, env: env(), platform: "linux" });
+			expect(listed.entries).toEqual([
+				{ name: "real", fullPath: join(links, "real") },
+				{ name: "to-folder", fullPath: join(links, "to-folder") },
+			]);
+		} finally {
+			await rm(links, { recursive: true, force: true });
+		}
 	});
 
 	it("an explicit-relative path resolves against the current project's cwd; without one it is refused (current_project_required)", async () => {

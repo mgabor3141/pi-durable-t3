@@ -296,6 +296,13 @@ describe("listEntries", () => {
 		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
 		expect(entries.some((entry) => entry.path === ".git")).toBe(false);
 		expect(((await failure(files.list({ cwd: root, directoryPath: ".git" }))) as EntriesError).failure).toBe("directory_list_failed");
+		// A name that starts with ":" is a name, not pathspec magic, and does not cost its neighbours their marks (T3 0.1.12).
+		await writeFile(join(root, ".gitignore"), "*.log\n");
+		await writeFile(join(root, ":!odd"), "x");
+		await writeFile(join(root, ":x.log"), "x");
+		const odd = (await files.list({ cwd: root, directoryPath: "" })).entries;
+		expect(odd.filter((entry) => entry.ignored === true).map((entry) => entry.path).toSorted()).toEqual([":x.log", "ignored.log"]);
+		expect(odd.find((entry) => entry.path === ":!odd")).toEqual({ path: ":!odd", kind: "file" });
 	});
 
 	it("lists a symlink that stays inside the root under its target's kind, but not one to a folder it is inside", async () => {

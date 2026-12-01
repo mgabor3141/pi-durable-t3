@@ -149,12 +149,27 @@ it("every method is gated by T3's scope table, before the handler or the refusal
 	const reader = await narrowToken(full, [AuthOrchestrationReadScope]);
 	const ws = await connectWs(PORT, reader);
 	try {
-		exitValue(await ws.call("server.probe", {}), "probe as reader");
+		// The probe answers the host's clock (T3 0.1.12), which the client's timers follow.
+		const probed = exitValue(await ws.call("server.probe", {}), "probe as reader") as { serverTime?: string };
+		expect(Math.abs(Date.parse(probed.serverTime!) - Date.now())).toBeLessThan(5_000);
 		const dispatch = { type: "thread.create", commandId: "c-scope", threadId: "t-scope", projectId: "p-alpha", title: "x", modelSelection: { instanceId: "pi", model: "default" }, runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null, createdBy: "user", creationSource: "web" };
 		expect(exitError(await ws.call("orchestration.dispatchCommand", dispatch), "dispatch as reader")).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission: AuthOrchestrationOperateScope });
 		expect(exitError(await ws.call("subscribeAuthAccess", {}), "access stream as reader")).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission: AuthAccessReadScope });
 		// A method this host refuses anyway is still answered by the scope check first, as T3 answers it.
 		expect(exitError(await ws.call("terminal.open", { threadId: "t", terminalId: "x", cwd: project }), "terminal as reader")).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission: AuthTerminalOperateScope });
+	} finally {
+		ws.close();
+	}
+}, 60_000);
+
+it("a quiet socket hears a heartbeat every 20 seconds, so a reverse proxy keeps it open (T3 0.1.12)", async () => {
+	const ws = await connectWs(PORT, await pair(PORT, pairCode(root)));
+	try {
+		const pongs = () => ws.frames().filter((frame) => frame._tag === "Pong").length;
+		expect(pongs()).toBe(0);
+		await new Promise((resolve) => setTimeout(resolve, 21_000));
+		expect(pongs()).toBe(1);
+		expect(ws.isClosed()).toBe(false);
 	} finally {
 		ws.close();
 	}

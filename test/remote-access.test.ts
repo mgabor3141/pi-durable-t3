@@ -42,6 +42,8 @@ it("advertises the integrator's URL and SSH host, and pushes a snapshot when the
 			const snapshots = () => ws.chunks(stream).flatMap((frame) => (frame.values ?? []) as { type: string; config?: Config }[]).filter((event) => event.type === "snapshot");
 			for (let i = 0; i < 60 && snapshots().length === 0; i++) await sleep(50);
 			expect(snapshots()).toHaveLength(1);
+			// The config carries the host's clock (T3 0.1.12), for the client's timers.
+			expect(Math.abs(Date.parse((snapshots()[0]!.config as { serverTime?: string }).serverTime!) - Date.now())).toBeLessThan(5_000);
 			expect(listeners.size).toBe(1);
 
 			change({ httpBaseUrl: "https://claw.tail1234.ts.net/", ssh: { host: "claw.tail1234.ts.net", username: "agent" } });

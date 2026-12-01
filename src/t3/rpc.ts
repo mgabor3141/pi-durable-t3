@@ -151,6 +151,8 @@ function serverConfig(deps: RpcDeps): ServerConfig {
 		// (`availableScratchWorkspaceRoot`), and the same config answers `projects.ensureScratch` for it (rpc.ts). A host
 		// with no scratch dir advertises nothing, and the client offers no such thread.
 		...(deps.bridge.scratchRoot === undefined ? {} : { scratchWorkspaceRoot: deps.bridge.scratchRoot }),
+		// T3 0.1.12: the host's clock, which the client's timers (snoozes, "5m ago") follow when the two disagree.
+		serverTime: new Date().toISOString(),
 	};
 }
 
@@ -270,7 +272,8 @@ export function makeRpcLayer(deps: RpcDeps) {
 		);
 
 	const handlers: WsHandlers = {
-		"server.probe": () => Effect.succeed({}),
+		// T3 0.1.12's probe answers the host's clock, as the config does.
+		"server.probe": () => Effect.sync(() => ({ serverTime: new Date().toISOString() })),
 		"server.getConfig": () => readConfigEffect(deps),
 		// Settings → Providers' Refresh asks `refreshModels` (T3 then drops its model caches): download the lists anew.
 		// A model picker that opens asks `modelCatalogOnly` (T3 0.1.9): the lists are downloaded if the last download

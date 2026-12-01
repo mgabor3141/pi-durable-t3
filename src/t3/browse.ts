@@ -104,14 +104,45 @@ export async function browseFilesystem(input: {
 	const showHidden = endsWithSeparator || prefix.startsWith(".");
 	const lowerPrefix = prefix.toLowerCase();
 	const entries: BrowseEntry[] = [];
+	const links: BrowseEntry[] = [];
 	for (const info of listed.value) {
-		if (info.kind !== "directory") continue;
+		if (info.kind !== "directory" && info.kind !== "symlink") continue;
 		if (!info.name.toLowerCase().startsWith(lowerPrefix)) continue;
 		if (!showHidden && info.name.startsWith(".")) continue;
-		entries.push({ name: info.name, fullPath: info.path });
+		(info.kind === "directory" ? entries : links).push({ name: info.name, fullPath: info.path });
+	}
+	// T3 0.1.12: a link to a folder is listed as one, under its own name. Each target is asked of the environment with
+	// a second to answer, two at a time; one that does not answer, or is not a folder, is left out.
+	for (let next = 0; next < links.length; next += SYMLINK_TARGET_CONCURRENCY) {
+		const batch = links.slice(next, next + SYMLINK_TARGET_CONCURRENCY);
+		const folders = await Promise.all(batch.map((link) => linksToFolder(input.env, link.fullPath, context)));
+		for (const [index, link] of batch.entries()) if (folders[index] === true) entries.push(link);
 	}
 	entries.sort((left, right) => left.name.localeCompare(right.name));
 	return { parentPath, entries };
+}
+
+/** T3's `SYMLINK_TARGET_STAT_TIMEOUT` and `MAX_PENDING_SYMLINK_TARGET_STATS`. */
+const SYMLINK_TARGET_TIMEOUT_MS = 1_000;
+const SYMLINK_TARGET_CONCURRENCY = 2;
+
+/** Whether a symbolic link leads to a folder, as the environment resolves it; `false` when it does not say in time. */
+async function linksToFolder(env: ExecutionEnv, path: string, context: Context): Promise<boolean> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), SYMLINK_TARGET_TIMEOUT_MS);
+	});
+	const target = (async () => {
+		const real = await env.canonicalPath(path, context);
+		if (!real.ok) return false;
+		const info = await env.fileInfo(real.value, context);
+		return info.ok && info.value.kind === "directory";
+	})().catch(() => false);
+	try {
+		return await Promise.race([target, late]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 // ---- file metadata (T3's `filesystem.getMetadata`) ----------------------------------------------------------------
@@ -121,7 +152,8 @@ function fileHeaderMimeType(bytes: Uint8Array): string | undefined {
 	const startsWith = (signature: readonly number[], offset = 0) => signature.every((byte, index) => bytes[offset + index] === byte);
 	if (startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
 	if (startsWith([0xff, 0xd8, 0xff])) return "image/jpeg";
-	if (startsWith([0x50, 0x4b, 0x03, 0x04])) return "application/zip";
+	// An empty archive is its end record alone (0.1.13).
+	if (startsWith([0x50, 0x4b, 0x03, 0x04]) || startsWith([0x50, 0x4b, 0x05, 0x06])) return "application/zip";
 	if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
 	const header = new TextDecoder().decode(bytes);
 	if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) return "image/gif";

@@ -232,8 +232,10 @@ async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly strin
 	for (let offset = 0; offset < paths.length; offset += chunkSize) {
 		const chunk = paths.slice(offset, offset + chunkSize);
 		let output = "";
+		// `./` keeps a name that starts with `:` from being read as pathspec magic (T3 0.1.12; `check-ignore` refuses
+		// `--literal-pathspecs`), and is taken off what git answers.
 		const run = await env.exec(
-			["git", "-c", "core.fsmonitor=false", "check-ignore", "--", ...chunk],
+			["git", "-c", "core.fsmonitor=false", "check-ignore", "--", ...chunk.map((path) => `./${path}`)],
 			{
 				cwd: root,
 				onOutput: (text, _context, info) => {
@@ -243,7 +245,7 @@ async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly strin
 			context,
 		);
 		if (!run.ok || (run.value.exitCode !== 0 && run.value.exitCode !== 1)) break;
-		for (const ignoredPath of output.split("\n")) if (ignoredPath !== "") ignored.add(toPosix(ignoredPath));
+		for (const ignoredPath of output.split("\n")) if (ignoredPath !== "") ignored.add(toPosix(ignoredPath).replace(/^\.\//, ""));
 	}
 	return ignored;
 }
