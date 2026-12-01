@@ -11,8 +11,8 @@ Turns are durable: kill the host mid-turn, start it again, and the turn finishes
 
 ## Install
 
-Installing from git builds the package on your machine (it fetches T3's web app, then bundles), so pnpm 10 needs
-it allowlisted first, in your `pnpm-workspace.yaml` (or `package.json`'s `pnpm` field):
+Installing from git builds the package on your machine (it fetches T3's web app with curl 7.71 or newer, then
+bundles), so pnpm 10 needs it allowlisted first, in your `pnpm-workspace.yaml` (or `package.json`'s `pnpm` field):
 
 ```yaml
 onlyBuiltDependencies:

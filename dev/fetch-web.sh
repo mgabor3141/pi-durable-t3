@@ -15,11 +15,14 @@ RELEASE="$T3_URL/releases/download/$T3_TAG"
 ARCHIVE_PATH="$here/.t3-cache/$ARCHIVE"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-SUMS="$(curl -fsSL "$RELEASE/SHA256SUMS")" || { echo "setup:t3: cannot fetch $RELEASE/SHA256SUMS (offline, or no release $T3_TAG?)"; exit 1; }
-SUM="$(awk -v f="$ARCHIVE" '$2 == f { print $1 }' <<<"$SUMS")"
+# GitHub's release downloads fail now and then with a status of their own (618), which the next try passes: every
+# error is tried again a few times. Into files, which curl empties before it tries again.
+retry=(--retry 4 --retry-delay 3 --retry-all-errors)
+curl -fsSL "${retry[@]}" -o "$staging/SHA256SUMS" "$RELEASE/SHA256SUMS" || { echo "setup:t3: cannot fetch $RELEASE/SHA256SUMS (offline, or no release $T3_TAG?)"; exit 1; }
+SUM="$(awk -v f="$ARCHIVE" '$2 == f { print $1 }' "$staging/SHA256SUMS")"
 [ -n "$SUM" ] || { echo "setup:t3: $ARCHIVE is not in the release's SHA256SUMS"; exit 1; }
 if ! echo "$SUM  $ARCHIVE_PATH" | sha256sum -c --status 2>/dev/null; then
-  curl -fL --progress-bar -o "$staging/$ARCHIVE" "$RELEASE/$ARCHIVE"
+  curl -fL "${retry[@]}" --progress-bar -o "$staging/$ARCHIVE" "$RELEASE/$ARCHIVE"
   echo "$SUM  $staging/$ARCHIVE" | sha256sum -c --status || { echo "setup:t3: checksum mismatch for $ARCHIVE"; exit 1; }
   # Verified: only now drop archives of other tags, and install the new one.
   find "$here/.t3-cache" -maxdepth 1 -name 't3-*.tar.gz' -delete
