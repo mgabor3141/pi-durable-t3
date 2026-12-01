@@ -167,7 +167,8 @@ export type Thread = ThreadRecord & { summary?: ThreadSummary };
 /** Whose a conversation is, for an integrator that treats threads differently by where they came from. */
 export type ThreadOrigin = {
 	readonly threadId: string;
-	/** Who started the thread: a person (`user`), an agent's `thread_prompt` (`agent`), or the host, as a scheduled task does (`system`). */
+	/** Who started the thread: a person (`user`) or an agent (`agent`: `thread_prompt`, T3's tools). A scheduled task starts
+	 * its threads as whoever created the task, as T3's does. */
 	readonly createdBy: Actor;
 	readonly creationSource: CreationSource;
 	readonly parentThreadId: string | null;
