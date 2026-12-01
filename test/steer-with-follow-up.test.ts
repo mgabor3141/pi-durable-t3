@@ -108,10 +108,15 @@ it("a queued message promoted to a steer leaves the queue and waits in the run, 
 	expect(row(done, "m2")).toEqual({ id: "ti-mm2", status: "completed", intent: "promoted_queued_to_steer", run: "m1" });
 });
 
-it("a steer waiting when the run is stopped is cancelled where it waited, with T3's notice that it may not have been delivered", { timeout: 60_000 }, async () => {
+// Unlike T3, which cancels it with a notice to send it again ("Steer delivery not confirmed"): a person's steer that
+// waited when Stop came is written to the transcript once the run has ended, after it, as pi places a message. It is a
+// run of its own that nothing answered, and the model reads it with whatever runs next.
+it("a person's steer waiting when the run is stopped is written to the transcript, a message of its own after the stopped run", { timeout: 60_000 }, async () => {
 	const { f, bridge, send, until } = await setup();
 	const held = gated("never finished");
-	f.model.respond(held.step, fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the next one"));
+	const asked: string[] = [];
+	const answer = (text: string) => (context: { messages: unknown[] }) => (asked.push(JSON.stringify(context.messages)), fauxAssistantMessage(text));
+	f.model.respond(held.step, answer("to the queued one"), answer("to the next one"));
 	await send("m1", "go", "start");
 	await until((projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined));
 	await send("m2", "a steer", "steer");
@@ -119,28 +124,48 @@ it("a steer waiting when the run is stopped is cancelled where it waited, with T
 	await until((projection) => (row(projection, "m2")?.status === "pending" ? true : undefined));
 	await bridge.interrupt("t");
 	held.release();
-	const stopped = await until((projection) => (row(projection, "m2")?.status === "cancelled" && !projection.runs.some((run) => run.status === "running") ? projection : undefined));
-	expect(row(stopped, "m2"), "the same row, in the stopped run").toEqual({ id: "ti-mm2", status: "cancelled", intent: "steer", run: "m1" });
-	const notices = stopped.turnItems.filter((item) => item.type === "system_notice");
-	expect(notices).toEqual([
-		expect.objectContaining({
-			status: "completed",
-			runId: stopped.runs.find((run) => run.userMessageId === "m1")!.id,
-			title: "Steer delivery not confirmed",
-			message: 'The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "a steer"',
-		}),
-	]);
-	expect(queuedRuns(stopped), "not queued; the queued message stays queued, held").toEqual(["m3"]);
-	expect(stopped.runs.find((run) => run.userMessageId === "m3")).toMatchObject({ queueHeld: true });
-
-	// The next message goes on with the queue; the dropped steer never reaches the model.
-	await send("m4", "next", "start");
-	const done = await until((projection) => (projection.runs.length === 3 && settled(projection) ? projection : undefined));
-	expect(done.runs.map((run) => [String(run.userMessageId), run.status])).toEqual([["m1", "interrupted"], ["m3", "completed"], ["m4", "completed"]]);
+	const stopped = await until((projection) => (row(projection, "m2")?.run === "m2" && !projection.runs.some((run) => run.status === "running") ? projection : undefined));
+	expect(row(stopped, "m2"), "the same row, the message of a run of its own").toEqual({ id: "ti-mm2", status: "completed", intent: "turn_start", run: "m2" });
+	expect(stopped.turnItems.some((item) => item.type === "system_notice"), "no notice to send it again").toBe(false);
+	expect(stopped.runs.map((run) => [String(run.userMessageId), run.status])).toEqual([["m1", "interrupted"], ["m2", "interrupted"], ["m3", "queued"]]);
+	expect(stopped.runs.find((run) => run.userMessageId === "m3"), "the queued message stays queued, held").toMatchObject({ queueHeld: true });
+	// T3 offers "Edit from here" on a run's first message when the run before it has a checkpoint to go back to.
+	const first = stopped.runs.find((run) => run.userMessageId === "m1")!;
+	expect(stopped.checkpoints.find((checkpoint) => checkpoint.id === first.checkpointId)).toMatchObject({ status: "ready" });
 	const head = (await f.threads.thread("t"))!.head;
 	const context = await (await conversation(f.harness, head)).context(BACKGROUND_CONTEXT);
-	expect(JSON.stringify(context.messages)).not.toContain("a steer");
-	expect(row(done, "m2")?.status).toBe("cancelled");
+	expect(context.messages.at(-1)?.role, "in the model's context from the Stop on").toBe("user");
+	expect(JSON.stringify(context.messages.at(-1))).toContain("a steer");
+
+	// The next message goes on with the queue, whose run reads the steer first.
+	await send("m4", "next", "start");
+	const done = await until((projection) => (projection.runs.length === 4 && settled(projection) ? projection : undefined));
+	expect(done.runs.map((run) => [String(run.userMessageId), run.status])).toEqual([["m1", "interrupted"], ["m2", "interrupted"], ["m3", "completed"], ["m4", "completed"]]);
+	expect(asked[0]).toMatch(/a steer.*queued/s);
+	expect(row(done, "m2")).toEqual({ id: "ti-mm2", status: "completed", intent: "turn_start", run: "m2" });
+});
+
+// What T3's "Edit from here" does with such a steer: a rollback to the stopped run's checkpoint, after which T3 puts
+// the message's text in the composer.
+it("Edit from here on a steer written at Stop takes it back out of the model's context", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, until } = await setup();
+	const held = gated("never finished");
+	f.model.respond(held.step);
+	await send("m1", "go", "start");
+	await until((projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined));
+	await send("m2", "a steer", "steer");
+	await until((projection) => (row(projection, "m2")?.status === "pending" ? true : undefined));
+	await bridge.interrupt("t");
+	held.release();
+	const stopped = await until((projection) => (row(projection, "m2")?.run === "m2" && settled(projection) ? projection : undefined));
+	const [first, steered] = stopped.runs;
+	await bridge.rollback({ threadId: "t", commandId: "edit-m2", checkpointId: first!.checkpointId!, restoreFiles: false });
+	const undone = await until((projection) => (projection.runs.find((run) => run.id === steered!.id)?.status === "rolled_back" ? projection : undefined));
+	expect(undone.runs.find((run) => run.id === first!.id)?.status).toBe("interrupted");
+	const head = (await f.threads.thread("t"))!.head;
+	const context = JSON.stringify((await (await conversation(f.harness, head)).context(BACKGROUND_CONTEXT)).messages);
+	expect(context).toContain("go");
+	expect(context).not.toContain("a steer");
 });
 
 // Unlike T3, which cancels it too: an agent's message steered into a stopped turn (here a child's report) is kept, held
@@ -156,7 +181,6 @@ it("an agent's steer waiting when the run is stopped is kept, held, and reaches 
 	await bridge.interrupt("t");
 	held.release();
 	const stopped = await until((projection) => (queuedRuns(projection).includes("n-x") && !projection.runs.some((run) => run.status === "running") ? projection : undefined));
-	expect(stopped.turnItems.some((item) => item.type === "system_notice"), "no unread-steer notice").toBe(false);
 	expect(stopped.runs.find((run) => run.userMessageId === "n-x")).toMatchObject({ status: "queued", queueHeld: true });
 
 	await send("m2", "next", "start");

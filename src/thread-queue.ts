@@ -2,14 +2,14 @@
 // them (remove, edit, send now, promote to a steer), Stop, and "send now" ahead of the queue. Every message is
 // submitted with `onAbort: "keep"` (`Threads.draft`), so Stop's abort leaves the queue where it is.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId, type Tx, UserEntry, type UserInput } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { hostError } from "./host-errors.ts";
 import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import type { Thread } from "./thread-records.ts";
 import type { ContentBlock } from "./t3/model-types.ts";
 import { readQueuedInputs, withQueuedText } from "./t3/queued.ts";
-import { APP_UNREAD_STEER_ENTRY, authorOf } from "./t3/runs.ts";
+import { authorOf } from "./t3/runs.ts";
 import { queuedCommand, takeCommands, type TakenCommand } from "./t3/queued-commands.ts";
 import type { MessageInput } from "./threads.ts";
 
@@ -232,12 +232,13 @@ export class ThreadQueue {
 	 * its queued submission, and nothing starts it until the next message or Resume (T3's held queue).
 	 *
 	 * `stop`: a Stop someone asked for. A person's steer that was waiting when Stop came and that the stopped run had not
-	 * read when it ended is cancelled, as T3 0.1.11 cancels one (`requeueUnreadSteers`): it leaves the queue, its
-	 * submission unanswered, and an entry where the run ended shows it cancelled with a notice that it may not have been
-	 * delivered. In one commit, once the run has ended, so a host that dies before then keeps the steer queued, held. A
-	 * message sent while the run stops is kept, held first, as T3 queues it to run next. Unlike T3, an agent's message
-	 * (another thread's, a child's report) is kept too: its sender cannot send it again, and a report's text is nowhere
-	 * else. A restart or a provider's limit keeps every steer: it steers the run that follows.
+	 * read when it ended is written to the transcript after the stopped run, as pi places a message, its submission
+	 * unanswered: a run of its own that nothing answered, which the model reads with whatever runs next and T3's "Edit
+	 * from here" takes back into the composer. T3 0.1.11 cancels such a steer instead, with a notice to send it again
+	 * (`requeueUnreadSteers`). In one commit, once the run has ended, so a host that dies before then keeps the steer
+	 * queued, held. A message sent while the run stops is kept, held first, as T3 queues it to run next. Unlike T3, an
+	 * agent's message (another thread's, a child's report) is kept too: its sender cannot send it again, and a report's
+	 * text is nowhere else. A restart or a provider's limit keeps every steer: it steers the run that follows.
 	 */
 	async abort(input: { threadId: string; conversationId: number }, stop = false): Promise<void> {
 		const conversationId = input.conversationId as ConversationId;
@@ -259,12 +260,18 @@ export class ThreadQueue {
 			if ((await tx.doc(LiveDoc, conversationId)).run !== undefined) return;
 			const inbox = await tx.doc(InboxDoc, conversationId);
 			const steers = readQueuedInputs(inbox.items).filter((item) => item.mode === "steer" && dropped.has(item.submissionId));
-			const cancelledAt = Date.now();
+			// Each as a boundary places an input (pi-durable's `appendInput`), all at one time, as one boundary places them.
+			const timestamp = Date.now();
 			for (const steer of steers) {
-				tx.settleSubmission(steer.submissionId as unknown as SubmissionId, { status: "unanswered", reason: "aborted" });
-				inbox.items.splice(inbox.items.findIndex((item) => item.id === (steer.submissionId as unknown as SubmissionId)), 1);
-				const data = { ...(steer.entry?.data === undefined ? {} : copy(steer.entry.data)), messageId: steer.messageId, text: steer.text, cancelledAt };
-				await tx.appendEntry(conversationId, { kind: APP_UNREAD_STEER_ENTRY, data: data as JsonValue });
+				const id = steer.submissionId as unknown as SubmissionId;
+				const message = { role: "user" as const, content: steer.content as UserInput, timestamp };
+				const entry =
+					steer.entry === undefined
+						? await tx.appendEntry(UserEntry, conversationId, { model: [message] })
+						: await tx.appendEntry(conversationId, { kind: steer.entry.kind, ...(steer.entry.data === undefined ? {} : { data: steer.entry.data as JsonValue }), model: [message] });
+				tx.placeSubmission(id, entry.id);
+				tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
+				inbox.items.splice(inbox.items.findIndex((item) => item.id === id), 1);
 			}
 		}, BACKGROUND_CONTEXT);
 	}
