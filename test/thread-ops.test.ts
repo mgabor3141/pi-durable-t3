@@ -4,7 +4,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	OrchestratorMcpFailure,
 	OrchestratorMcpThreadInterruptResult,
@@ -20,8 +20,10 @@ import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { ScheduledTasks, scheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
-import { ThreadOps } from "../src/t3/thread-ops.ts";
+import { ThreadOps, withoutWebhookSigningSecret } from "../src/t3/thread-ops.ts";
+import { dispatchCommand, QUEUED_MODEL_UNSUPPORTED } from "../src/t3/dispatch.ts";
 import { createNamed, gated, makeThreads, bridgeConfig } from "./threads-harness.ts";
+import { until } from "./wait.ts";
 
 const log: Logger = { info: () => {}, warn: () => {} };
 // biome-ignore lint/suspicious/noExplicitAny: a schema of any shape
@@ -176,12 +178,14 @@ it("answers a retried steer whose turn has ended, and queues an auto send behind
 	const { f, ops, bridge } = await setup();
 	const caller = client;
 	const first = gated("first answer");
-	f.model.respond(first.step, fauxAssistantMessage("to the steers"), fauxAssistantMessage("to the person"), fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the auto one"));
+	f.model.respond(first.step, fauxAssistantMessage("to the steers"), fauxAssistantMessage("to the person"), fauxAssistantMessage("to the other agent"), fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the auto one"));
 	const started = await ops.send(caller, { threadId: tid("b"), message: "long task" });
 	const steered = await ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k1" });
 	expect(steered).toMatchObject({ runId: started.runId, delivery: "steered" });
-	// A person's queued message lets an agent's auto send steer; an agent's makes it queue.
+	// A person's queued message lets an agent's auto send steer, and since T3 0.1.12 so does another agent's; the
+	// sender's own makes it queue.
 	await bridge.sendMessage({ threadId: "b", commandId: "person-1", messageId: "person-1", text: "a person's", mode: "queue" });
+	await bridge.sendMessage({ threadId: "b", commandId: "agent-1", messageId: "agent-1", text: "another agent's", mode: "queue", provenance: { createdBy: "agent", creationSource: "mcp", senderThreadId: "a" } });
 	expect(await ops.send(caller, { threadId: tid("b"), message: "steer on", clientRequestId: "k2" })).toMatchObject({ runId: started.runId, delivery: "steered" });
 	const queued = await ops.send(caller, { threadId: tid("b"), message: "after this", mode: "queue", clientRequestId: "k3" });
 	expect(queued).toMatchObject({ delivery: "queued" });
@@ -189,13 +193,80 @@ it("answers a retried steer whose turn has ended, and queues an auto send behind
 	expect(auto, "behind the agent's queued message, not into the turn").toMatchObject({ delivery: "queued" });
 	expect(auto.runId).not.toBe(started.runId);
 	first.release();
-	const ended = await bridge.waitFor("b", (projection) => (projection.runs.length === 4 && projection.runs.every((run) => run.status === "completed") ? projection : undefined), 10_000);
-	expect(ended?.runs.map((run) => String(run.userMessageId))).toEqual([started.messageId, "person-1", queued.messageId, auto.messageId]);
+	const ended = await bridge.waitFor("b", (projection) => (projection.runs.length === 5 && projection.runs.every((run) => run.status === "completed") ? projection : undefined), 10_000);
+	expect(ended?.runs.map((run) => String(run.userMessageId))).toEqual([started.messageId, "person-1", "agent-1", queued.messageId, auto.messageId]);
 
 	expect(await ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k1" }), "the retry, after its turn ended").toMatchObject({ messageId: steered.messageId, runId: started.runId });
 	expect(await failureOf(() => ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k5" })), "a new steer").toBe("thread_not_sendable");
 	const messages = (await bridge.projection("b")).projection.messages.filter((message) => message.text === "and this");
 	expect(messages, "sent once").toHaveLength(1);
+});
+
+it("interrupting a queued run cancels it, as Remove does (T3 0.1.12); a send that asks for structured output is refused", { timeout: 60_000 }, async () => {
+	const { f, ops, bridge } = await setup();
+	const first = gated("first");
+	f.model.respond(first.step, fauxAssistantMessage("second"));
+	const started = await ops.send(client, { threadId: tid("b"), message: "long" });
+	const queued = await ops.send(client, { threadId: tid("b"), message: "later", mode: "queue" });
+	expect(queued).toMatchObject({ delivery: "queued" });
+	const interrupted = await ops.interrupt(client, { threadId: tid("b"), runId: queued.runId });
+	encodes(OrchestratorMcpThreadInterruptResult, interrupted);
+	expect(interrupted).toMatchObject({ runId: queued.runId, status: "interrupt_requested" });
+	const { projection } = await bridge.projection("b");
+	expect(projection.runs.some((run) => run.id === queued.runId && run.status === "queued"), "no longer queued").toBe(false);
+	expect(projection.runs.find((run) => run.id === started.runId)?.status, "the running turn goes on").toBe("running");
+	await expect(ops.send(client, { threadId: tid("b"), message: "a result", outputSchema: { type: "object" } })).rejects.toThrow("outputSchema is not supported by pi-durable-t3");
+	first.release();
+	expect(await ops.wait(client, { threadId: tid("b"), timeoutMs: 10_000 })).toMatchObject({ runId: started.runId, status: "completed" });
+});
+
+it("a thread's agent that settles its thread mid-turn leaves it active when a steer is read after it asked (T3 0.1.12)", { timeout: 60_000 }, async () => {
+	const { f, ops, bridge } = await setup();
+	const self = { threadId: "b" };
+	// Without a steer: settled when the turn completes.
+	const plain = gated("done");
+	f.model.respond(plain.step);
+	await ops.send(client, { threadId: tid("b"), message: "work" });
+	expect(await ops.organize(self, { action: "settle" })).toEqual({ settlesWhenTurnEnds: true });
+	plain.release();
+	await until("the settle", () => bridge.threadRecord("b")!.settledOverride === "settled");
+	// With one read after the request: left active.
+	const steered = gated("done");
+	f.model.respond(steered.step, fauxAssistantMessage("and the steer"));
+	await ops.send(client, { threadId: tid("b"), message: "more work" });
+	await until("the run", () => bridge.threadShell("b").status === "running");
+	expect(await ops.organize(self, { action: "settle" })).toEqual({ settlesWhenTurnEnds: true });
+	await ops.send(client, { threadId: tid("b"), message: "one more thing", mode: "steer" });
+	steered.release();
+	expect(await ops.wait(client, { threadId: tid("b"), timeoutMs: 10_000 })).toMatchObject({ status: "completed" });
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	expect(bridge.threadRecord("b")!.settledOverride).not.toBe("settled");
+});
+
+it("a queued message follows the thread's model: an edit with the thread's selection works, another model or level is refused and changes nothing (T3 0.1.12)", { timeout: 60_000 }, async () => {
+	const { f, ops, bridge } = await setup();
+	const first = gated("first");
+	f.model.respond(first.step, fauxAssistantMessage("second"));
+	await ops.send(client, { threadId: tid("b"), message: "long" });
+	const queued = await ops.send(client, { threadId: tid("b"), message: "later", mode: "queue" });
+	const { projection } = await bridge.projection("b");
+	// Marked as following the thread's selection, so T3's edit composer sends a model only when the user picks one.
+	expect(projection.messages.find((message) => message.id === queued.messageId)).toMatchObject({ followsThreadSelection: true });
+	const current = projection.thread.modelSelection;
+	const edit = (text: string, modelSelection?: unknown) =>
+		dispatchCommand(bridge, { type: "queued-run.edit", commandId: `edit-${text}`, threadId: "b", runId: queued.runId, text, attachments: [], ...(modelSelection === undefined ? {} : { modelSelection }) } as never, { createdBy: "user", creationSource: "web" }, log);
+	for (const other of [{ ...current, model: "elsewhere/other" }, { ...current, options: [{ id: "thinking", value: "high" }] }]) {
+		await expect(edit("refused", other)).rejects.toThrow(QUEUED_MODEL_UNSUPPORTED);
+	}
+	const refused = (await bridge.projection("b")).projection;
+	expect(refused.messages.find((message) => message.id === queued.messageId)?.text).toBe("later");
+	expect(refused.thread.modelSelection).toEqual(current);
+	await edit("edited", { ...current, options: [...(current.options ?? [])].reverse() });
+	await edit("edited again");
+	const after = (await bridge.projection("b")).projection;
+	expect(after.messages.find((message) => message.id === queued.messageId)?.text).toBe("edited again");
+	expect(after.thread.modelSelection).toEqual(current);
+	first.release();
 });
 
 it("a retried restart answers restarted while its own run still runs", { timeout: 60_000 }, async () => {
@@ -217,7 +288,7 @@ it("refuses create_threads: it acts as the calling thread, and a client has none
 	expect(await failureOf(() => ops.create(client, { threads: [{ prompt: "x" }] }))).toBe("thread_credential_required");
 });
 
-it("pages a thread as T3 0.1.11 reads it: forward for a client, back with beforePosition, cut to fit the result", { timeout: 60_000 }, async () => {
+it("pages a thread as T3 0.1.12 reads it: newest first for a client too, back with beforePosition, forward with afterPosition, cut to fit the result", { timeout: 60_000 }, async () => {
 	const { f, ops } = await setup();
 	for (const n of [1, 2, 3]) {
 		f.model.respond(fauxAssistantMessage(`reply ${n}`));
@@ -225,9 +296,13 @@ it("pages a thread as T3 0.1.11 reads it: forward for a client, back with before
 		await ops.wait(client, { threadId: tid("b") });
 	}
 	const texts = (read: { items: readonly { text: string | null }[] }) => read.items.map((item) => item.text);
-	// A client's cursorless read goes forward from the start; `earlierPosition` is null at the start.
-	const first = await ops.read(client, { threadId: tid("b"), limit: 2 });
-	encodes(OrchestratorMcpThreadReadResult, first);
+	// A cursorless read is the newest page, a client's too (T3 0.1.12), and says where to page back from.
+	const newest = await ops.read(client, { threadId: tid("b"), limit: 2 });
+	encodes(OrchestratorMcpThreadReadResult, newest);
+	expect(texts(newest)).toEqual(["message 3", "reply 3"]);
+	expect(newest).toMatchObject({ hasMore: false, earlierPosition: newest.items[0]!.position });
+	// From the start with `afterPosition: -1`; `earlierPosition` is null at the start.
+	const first = await ops.read(client, { threadId: tid("b"), afterPosition: -1, limit: 2 });
 	expect(texts(first)).toEqual(["message 1", "reply 1"]);
 	expect(first).toMatchObject({ hasMore: true, earlierPosition: null });
 	// Back from the end: the newest page before the position, in order, and where to page back from.
@@ -239,7 +314,7 @@ it("pages a thread as T3 0.1.11 reads it: forward for a client, back with before
 	const oldest = await ops.read(client, { threadId: tid("b"), beforePosition: older.earlierPosition!, limit: 2 });
 	expect(texts(oldest)).toEqual(["message 1", "reply 1"]);
 	expect(oldest.earlierPosition).toBeNull();
-	// From the start with `afterPosition: -1`, then on from `nextPosition`.
+	// On from `nextPosition`.
 	const next = await ops.read(client, { threadId: tid("b"), afterPosition: first.nextPosition!, limit: 2 });
 	expect(texts(next)).toEqual(["message 2", "reply 2"]);
 	expect(next.earlierPosition).toBe(next.items[0]!.position);
@@ -267,6 +342,25 @@ it("pages a thread as T3 0.1.11 reads it: forward for a client, back with before
 	expect(Buffer.byteLength(JSON.stringify(alone))).toBeLessThanOrEqual(30_000);
 	expect(alone.items[0]).toMatchObject({ textTruncated: true });
 	expect(alone.items[0]!.text!.length).toBeGreaterThan(10_000);
+});
+
+it("withholds a webhook URL's token and a webhook's signing secret from a read (T3 0.1.12)", { timeout: 60_000 }, async () => {
+	const { f, ops } = await setup();
+	f.model.respond(fauxAssistantMessage("Done: https://host.example/api/hooks/task-1/AbC_123-xyz is the URL."));
+	await ops.send(client, { threadId: tid("b"), message: "the hook is /api/hooks/task-1/secretToken9" });
+	await ops.wait(client, { threadId: tid("b") });
+	const read = await ops.read(client, { threadId: tid("b") });
+	expect(read.items.map((item) => item.text)).toEqual(["the hook is /api/hooks/task-1/[withheld]", "Done: https://host.example/api/hooks/task-1/[withheld] is the URL."]);
+	// A tool call's signing secret, in the activity a read shows.
+	f.model.respond(fauxAssistantMessage([fauxToolCall("schedule_task", { title: "Hook", schedule: { type: "webhook", signature: { header: "x-sig", secret: "s3cretSigning" } } }, { id: "call-hook" })], { stopReason: "toolUse" }), fauxAssistantMessage("scheduled"));
+	await ops.send(client, { threadId: tid("b"), message: "schedule it" });
+	await ops.wait(client, { threadId: tid("b") });
+	const activity = await ops.read(client, { threadId: tid("b"), view: "activity", limit: 50, maxCharsPerItem: 5_000 });
+	const call = activity.items.find((item) => item.type === "dynamic_tool" && item.text?.includes("schedule_task"));
+	expect(call?.text).toContain('"secret": "[withheld]"');
+	expect(JSON.stringify(activity)).not.toContain("s3cretSigning");
+	expect(withoutWebhookSigningSecret({ title: "t", schedule: { type: "webhook", signature: { secret: "s3cret", header: "x-sig" } } })).toEqual({ title: "t", schedule: { type: "webhook", signature: { secret: "[withheld]", header: "x-sig" } } });
+	expect(withoutWebhookSigningSecret({ schedule: { type: "interval" } })).toEqual({ schedule: { type: "interval" } });
 });
 
 it("names a project that does not exist", async () => {

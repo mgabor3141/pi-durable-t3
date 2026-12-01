@@ -20,7 +20,7 @@ mkdir -p "$here/node_modules/@t3tools"
 ln -sfn ../../vendor/contracts "$here/node_modules/@t3tools/contracts"
 ln -sfn ../../vendor/shared "$here/node_modules/@t3tools/shared"
 ln -sfn ../../vendor/t3-server "$here/node_modules/@t3tools/t3-server"
-if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/web/index.html" ]; then
+if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/web/index.html" ]; then
   echo "setup:t3: already at $T3_TAG"
   exit 0
 fi
@@ -128,8 +128,9 @@ cp "$CACHE/apps/server/src/mcp/advertisedJsonSchema.ts" "$here/vendor/t3-server/
 [ -f "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" ] || { echo "setup:t3: apps/server/src/auth/mcpOAuthHtml.ts missing"; exit 1; }
 cp "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" "$here/vendor/t3-server/mcpOAuthHtml.ts"
 # A webhook's prompt placeholders and filters (scheduled tasks), as-is: what a request's `{{body.path}}` resolves to, how
-# request text is framed as untrusted in the prompt, and which credentials are redacted.
-for file in webhookTemplate.ts webhookFilter.ts; do
+# request text is framed as untrusted in the prompt, and which credentials are redacted; and (0.1.12) a webhook URL with
+# its token withheld, as thread reads and search show one.
+for file in webhookTemplate.ts webhookFilter.ts webhookUrlToken.ts; do
   [ -f "$CACHE/apps/server/src/scheduledTasks/$file" ] || { echo "setup:t3: apps/server/src/scheduledTasks/$file missing"; exit 1; }
   cp "$CACHE/apps/server/src/scheduledTasks/$file" "$here/vendor/t3-server/$file"
 done

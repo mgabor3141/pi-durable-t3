@@ -122,6 +122,11 @@ it("Bring back gives the main thread's next message the side chat's conversation
 
 	await send("main", "Thanks", "Sure.");
 	expect(lastUser().some((block) => block.hidden === true)).toBe(false);
+
+	// Nothing is brought back into a thread put away (T3 0.1.12).
+	await bridge.sidebar.archive("main");
+	await expect(bridge.mergeBack({ sourceThreadId: "other", targetThreadId: "main", sourcePoint: { type: "latest_stable" } })).rejects.toThrow("Thread main is archived or deleted.");
+	expect(bridge.threadRecord("main")!.pendingContext).toBeUndefined();
 });
 
 it("a side chat that never got a message is deleted only if still unused; deleting the main thread deletes its side chats", { timeout: 30_000 }, async () => {

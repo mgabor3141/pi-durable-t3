@@ -1423,6 +1423,9 @@ function projectQueued(b: Build): void {
 			role: "user",
 			text: item.text,
 			attachments: [...item.attachments],
+			// It runs on the thread's model when it starts (T3 0.1.12's flag), so T3's edit composer sends a model only when
+			// the user picks one.
+			followsThreadSelection: true,
 			streaming: false,
 			createdAt: time(requestedAt),
 			updatedAt: time(requestedAt),

@@ -15,8 +15,6 @@ export const IDLE_COMPACTION_LEAD_MS = 2 * 60_000;
 type IdleThread = {
 	/** A fork's conversation waits to be brought back with the next message (T3's pending merge-back). */
 	readonly mergeBackPending: boolean;
-	/** Children that still work report into the thread's next turn; a compaction would swallow their place. */
-	readonly childrenWorking: boolean;
 };
 
 /** When a thread is compacted, or why it is not (for the log and the tests). */
@@ -45,7 +43,6 @@ function idleCompactionWindow(
 	if (message === undefined || message.text.trim().toLowerCase().startsWith("/compact")) return { skip: "the latest run is a compaction" };
 	if (projection.runtimeRequests.some((request) => request.status === "pending")) return { skip: "a request waits for an answer" };
 	if (thread.mergeBackPending) return { skip: "a fork waits to be brought back" };
-	if (thread.childrenWorking) return { skip: "child threads still work" };
 	const usage = projection.providerTurns.findLast((turn) => turn.runAttemptId === latest.activeAttemptId)?.tokenUsage;
 	if ((usage?.usedTokens ?? 0) < limits.minTokens) return { skip: `the context is under ${limits.minTokens} tokens` };
 	// A request served wholly from the cache writes no entry and reports no lifetime: unknown, so left alone.
@@ -82,8 +79,8 @@ export class IdleCompaction {
 		const thread = this.#bridge.thread(threadId);
 		if (thread === undefined) return { skip: "the thread is gone" };
 		const { projection } = await this.#bridge.projection(threadId);
-		const childrenWorking = this.#bridge.threads().some((child) => child.deletedAt === null && child.lineage.parentThreadId === threadId && child.spawn !== undefined && child.spawn.outcome === undefined);
-		return idleCompactionWindow(projection, { mergeBackPending: thread.pendingContext?.type === "merge_back", childrenWorking }, Date.now(), IdleCompaction.limits);
+		// Child threads that still work do not hold it back (T3 0.1.12): a child's report comes as a message of its own.
+		return idleCompactionWindow(projection, { mergeBackPending: thread.pendingContext?.type === "merge_back" }, Date.now(), IdleCompaction.limits);
 	}
 
 	/**

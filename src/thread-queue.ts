@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { hostError } from "./host-errors.ts";
 import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import type { Thread } from "./thread-records.ts";
@@ -174,26 +175,40 @@ export class ThreadQueue {
 		}, BACKGROUND_CONTEXT);
 	}
 
-	/** Promote a queued follow-up to a steer: the next boundary places it in the active run. */
+	/** Promote a queued follow-up to a steer: the next boundary places it in the active run. A slash command is moved
+	 * to the front of the queue instead, as T3 0.1.12 moves it (a steered command would take the place of the turn's
+	 * task): it stays a queued message, and the run that works ends before it is taken up. A `/compact` or `/reload`
+	 * that nothing will take off the front of the queue any more (no run, a run whose end has asked its hooks already,
+	 * or a compaction under way, whose summary places the next queued message) is answered now, as before 0.1.12: moved
+	 * first, it would be placed as a prompt. */
 	async promoteQueued(threadId: string, runId: string): Promise<void> {
 		const { conversationId } = await this.#queueTarget(threadId);
 		const submissionId = this.#queuedSubmission(runId);
 		const command = await this.#threads.harness.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, conversationId);
 			const inbox = await tx.doc(InboxDoc, conversationId);
 			const item = inbox.items.find((candidate) => candidate.id === submissionId);
 			if (item === undefined || item.mode === "write") throw hostError("unknown_queued_message", `queued message ${runId} is no longer queued`);
-			// A queued command sent now is answered now, beside the run, as one typed without queueing is.
 			const [input] = readQueuedInputs([item]);
 			const queued = input === undefined ? undefined : queuedCommand(input.text);
-			if (input === undefined || queued === undefined) {
-				item.mode = "steer";
-				// The record the projection labels it by (`SentAs`): a steer now, one that was queued first.
-				if (item.entry !== undefined) item.entry = { ...item.entry, data: { ...((item.entry.data as Record<string, never> | undefined) ?? {}), whenBusy: "steer", promoted: true } };
-				return;
+			if (input !== undefined && queued !== undefined && (live.run === undefined || live.run.afterRun !== undefined || (live.compactions?.length ?? 0) > 0)) {
+				tx.settleSubmission(item.id, { status: "unanswered", reason: "started" });
+				inbox.items.splice(inbox.items.indexOf(item), 1);
+				return { ...queued, messageId: input.messageId };
 			}
-			tx.settleSubmission(item.id, { status: "unanswered", reason: "started" });
-			inbox.items.splice(inbox.items.indexOf(item), 1);
-			return { ...queued, messageId: input.messageId };
+			if (input !== undefined && isSlashCommand(input)) {
+				// First of the queued messages; writes and steers keep their places, which no follow-up passes. With no other
+				// follow-up it stays where it is.
+				const at = inbox.items.indexOf(item);
+				inbox.items.splice(at, 1);
+				const first = inbox.items.findIndex((candidate) => candidate.mode === "followUp");
+				inbox.items.splice(first < 0 ? at : first, 0, item);
+				return undefined;
+			}
+			item.mode = "steer";
+			// The record the projection labels it by (`SentAs`): a steer now, one that was queued first.
+			if (item.entry !== undefined) item.entry = { ...item.entry, data: { ...((item.entry.data as Record<string, never> | undefined) ?? {}), whenBusy: "steer", promoted: true } };
+			return undefined;
 		}, BACKGROUND_CONTEXT);
 		if (command !== undefined) await this.#answer(threadId, command);
 	}

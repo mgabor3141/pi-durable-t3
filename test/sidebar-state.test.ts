@@ -11,7 +11,8 @@ import { ServerSettingsStore } from "../src/settings.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { autoSettleAt, isSnoozed } from "../src/t3/sidebar.ts";
 import type { Logger } from "../src/t3/logging.ts";
-import { createNamed, makeThreads, bridgeConfig, gated } from "./threads-harness.ts";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { conversation, createNamed, makeThreads, bridgeConfig, gated } from "./threads-harness.ts";
 
 const log: Logger = { info: () => {}, warn: () => {} };
 const iso = (value: DateTime.Utc | null | undefined): string | null => (value == null ? null : DateTime.formatIso(value));
@@ -333,4 +334,69 @@ it("a subagent thread settles with its parent, not on its own days, whatever the
 	}
 	expect(bridge.threadShell("child").settledOverride).toBe("settled");
 	expect(DateTime.toEpochMillis(bridge.threadShell("child").settledAt!)).toBeGreaterThanOrEqual(before);
+});
+
+it("a subagent whose own work is done settles while its parent stays active, once the parent holds its reports (T3 0.1.13)", { timeout: 30_000 }, async () => {
+	const f = await fixture();
+	await f.create({ threadId: "parent", projectId: "p" });
+	const child = await f.threads.create({ threadId: "child", projectId: "p", lineage: { parentThreadId: "parent", relationshipToParent: "subagent", rootThreadId: "parent" }, spawn: { parentRunId: "r", prompt: "work" } });
+	await (await conversation(f.harness, child.head)).configure({ model: f.model.modelRef }, BACKGROUND_CONTEXT);
+	const bridge = f.bridge();
+	bridge.start();
+	await bridge.loaded();
+	await dispatch(bridge, { type: "thread.pin", threadId: "parent", orderKey: "a0" });
+	// Working: it stays.
+	const working = gated("done");
+	f.model.respond(working.step);
+	await bridge.sendMessage({ threadId: "child", commandId: "c1", messageId: "m1", text: "work", mode: "start" });
+	await until("the child's run", () => bridge.threadShell("child").status === "running");
+	await bridge.sidebar.sweep();
+	expect(bridge.threadShell("child").settledOverride).toBeNull();
+	// Done, with a report its parent has not got yet: it stays.
+	await bridge.updateThreadRecord("child", (record) => {
+		record.notify = [{ id: "owed", threadId: "parent", messageId: "m1", createdAt: Date.now() }];
+	});
+	working.release();
+	await until("the child's run to end", () => bridge.threadShell("child").status === "completed");
+	await bridge.sidebar.sweep();
+	expect(bridge.threadShell("child").settledOverride).toBeNull();
+	// The parent holds it, but a child of its own still owes it a report: it waits for that.
+	await bridge.updateThreadRecord("child", (record) => {
+		record.notify = [];
+	});
+	await f.threads.create({ threadId: "grandchild", projectId: "p", lineage: { parentThreadId: "child", relationshipToParent: "subagent", rootThreadId: "parent" }, spawn: { parentRunId: "r2", prompt: "more", outcome: { status: "completed", result: "done", completedAt: Date.now() } } });
+	await bridge.updateThreadRecord("grandchild", (record) => {
+		record.notify = [{ id: "owed-down", threadId: "child", messageId: "g1", createdAt: Date.now() }];
+	});
+	await bridge.sidebar.sweep();
+	expect(bridge.threadShell("child").settledOverride).toBeNull();
+	// Nothing is owed any more: the child settles, as of now, though its parent is pinned.
+	await bridge.updateThreadRecord("grandchild", (record) => {
+		record.notify = [];
+	});
+	const before = Date.now();
+	await bridge.sidebar.sweep();
+	expect(bridge.threadShell("child").settledOverride).toBe("settled");
+	expect(DateTime.toEpochMillis(bridge.threadShell("child").settledAt!)).toBeGreaterThanOrEqual(before);
+	expect(bridge.threadShell("parent").settledOverride).toBeNull();
+});
+
+it("automatic settlement waits for a queued message that may still start, within two minutes of the run before it (T3 0.1.12)", { timeout: 30_000 }, async () => {
+	const f = await fixture();
+	await f.create({ threadId: "t", projectId: "p" });
+	const bridge = f.bridge();
+	bridge.start();
+	await bridge.loaded();
+	const working = gated("first");
+	f.model.respond(working.step, fauxAssistantMessage("second"));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "one", mode: "start" });
+	await until("the run", () => bridge.threadShell("t").status === "running");
+	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "two", mode: "queue" });
+	// A Stop holds the queue: the run ended a moment ago, and the queued message waits.
+	await bridge.interrupt("t", { by: "user" });
+	working.release();
+	await until("the stop", () => bridge.threadShell("t").status === "interrupted");
+	const snapshot = DateTime.toEpochMillis(bridge.threadShell("t").updatedAt);
+	await expect(bridge.sidebar.autoSettle("t", snapshot, undefined)).rejects.toThrow("Thread t has a queued run that may still start.");
+	expect(bridge.threadShell("t").settledOverride).toBeNull();
 });

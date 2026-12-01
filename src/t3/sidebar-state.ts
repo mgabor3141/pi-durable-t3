@@ -1,15 +1,22 @@
 // Sidebar state (T3's server keeps it on the thread row): settled, archived, snoozed, pinned, tagged, visited; and
 // T3's settlement sweep (`ThreadSettlementService`: every minute, and when the settings change).
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { DateTime } from "effect";
 import { messageOf } from "../host-errors.ts";
-import type { ThreadRecord } from "../threads.ts";
+import type { Thread, ThreadRecord } from "../threads.ts";
 import type { BridgeCore } from "./bridge-core.ts";
 import { CommandError } from "./errors.ts";
+import { awaitsChildren } from "./reports.ts";
 import { autoSettleAt, autoSettleDays, recordThreadOpen } from "./sidebar.ts";
 import type { ThreadTitles } from "./thread-titles.ts";
 
 /** How often T3 sweeps for threads to settle. */
 const SETTLE_SWEEP_MS = 60_000;
+
+/** T3's `QUEUED_TURN_START_GRACE_MS`. */
+const QUEUED_TURN_START_GRACE_MS = 2 * 60_000;
+/** Run statuses that end a run (T3's settlement store: a subagent's own run that has ended). */
+const OWN_RUN_ENDED = new Set(["completed", "interrupted", "failed", "cancelled", "rolled_back"]);
 
 type Core = Pick<BridgeCore, "config" | "log" | "store" | "closed" | "thread" | "threads" | "acquire" | "view" | "shell" | "republish" | "hasThread" | "projection" | "children">;
 
@@ -269,7 +276,23 @@ export class SidebarState {
 		if (shell.settledOverride !== null || DateTime.toEpochMillis(shell.updatedAt) > snapshotAt) {
 			throw new CommandError(`Thread ${threadId} changed before automatic settlement.`);
 		}
+		// T3 0.1.12: not while a queued message may still start, within two minutes of the run before it
+		// (`QUEUED_TURN_START_GRACE_MS`).
+		const { runs } = (await this.#bridge.projection(threadId)).projection;
+		const endedAt = latestExecutedRun(runs)?.completedAt;
+		if (endedAt != null && runs.some((run) => run.status === "queued") && Math.abs(Date.now() - DateTime.toEpochMillis(endedAt)) < QUEUED_TURN_START_GRACE_MS) {
+			throw new CommandError(`Thread ${threadId} has a queued run that may still start.`);
+		}
 		await this.#bridge.store.settle(threadId, settledAt);
+	}
+
+	/** T3 0.1.13: a subagent's own work is done (its latest run ended, and it waits for no child of its own) and its
+	 * parent holds every report it owes it, so a pinned or long-lived parent does not keep it in the sidebar. */
+	#ownWorkDone(thread: Thread): boolean {
+		const latest = thread.summary?.latestRun;
+		if (thread.spawn === undefined || latest == null || !OWN_RUN_ENDED.has(latest.status)) return false;
+		if ((thread.notify ?? []).some((request) => request.threadId === thread.lineage.parentThreadId)) return false;
+		return !awaitsChildren(this.#bridge.threads(), thread.threadId);
 	}
 
 	/** A subagent's parent no longer holds it active: settled, archived or gone. */
@@ -284,7 +307,8 @@ export class SidebarState {
 	 * threads, threads kept active, threads with automatic settlement turned off, and running threads stay.
 	 *
 	 * A subagent thread (a `thread_prompt` child) has no days of its own since 0.1.11: it stays while its parent is live
-	 * and active, and settles as of now once the parent is settled, archived or deleted, whatever the setting.
+	 * and active, and settles as of now once the parent is settled, archived or deleted, whatever the setting; since
+	 * 0.1.13 also once its own work is done and its parent holds its reports.
 	 */
 	async sweep(now = Date.now()): Promise<void> {
 		if (this.#bridge.closed() || this.#sweeping) return;
@@ -294,7 +318,7 @@ export class SidebarState {
 			for (const thread of this.#bridge.threads()) {
 				if (this.#bridge.closed()) return;
 				const subagent = thread.lineage.relationshipToParent === "subagent";
-				const days = subagent ? (this.#parentDone(thread.lineage.parentThreadId) ? 0 : null) : autoSettleDays(settings, thread.projectId);
+				const days = subagent ? (this.#parentDone(thread.lineage.parentThreadId) || this.#ownWorkDone(thread) ? 0 : null) : autoSettleDays(settings, thread.projectId);
 				if (days === null || !this.#bridge.hasThread(thread.threadId)) continue;
 				if (autoSettleAt(this.#bridge.shell(thread.threadId), days, now, thread.lastSnoozeWakeAt) === null) continue;
 				try {

@@ -103,11 +103,15 @@ it("snooze: until a future time; a message someone sends wakes it, an automatic 
 
 	// A child's report (automatic) leaves it snoozed; a message someone sends wakes it.
 	await snooze();
-	f.model.respond(fauxAssistantMessage("noted"), fauxAssistantMessage("hi"));
+	f.model.respond(fauxAssistantMessage("noted"), fauxAssistantMessage("checked"), fauxAssistantMessage("hi"));
 	await bridge.sendMessage({ threadId: "t", commandId: "c-report", messageId: "m-report", text: "A child finished.", mode: "queue", automatic: true });
 	await until("the report's run", () => bridge.threadShell("t").status === "completed");
 	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
 	await bridge.sendMessage({ threadId: "t", commandId: "c-note", messageId: "m-note", text: "fyi", mode: "queue", note: true });
+	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
+	// Nor does a scheduled task's prompt (T3 0.1.13: an automatic wake), though it runs.
+	await bridge.sendMessage({ threadId: "t", commandId: "c-task", messageId: "scheduled-task-message:task-1:1:scheduled", text: "check the build", mode: "queue", provenance: { createdBy: "user", creationSource: "server" } });
+	await until("the task's run", () => bridge.threadShell("t").latestVisibleMessage?.text === "checked" && bridge.threadShell("t").status === "completed");
 	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
 	await bridge.sendMessage({ threadId: "t", commandId: "c-user", messageId: "m-user", text: "hello", mode: "start" });
 	expect(bridge.threadShell("t").snoozedUntil).toBeNull();

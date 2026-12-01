@@ -86,7 +86,7 @@ it("waits behind the run and the messages queued before it, compacts, and then t
 	expect(projection.turnItems.filter((item) => (item as unknown as { type: string }).type === "compaction")).toHaveLength(1);
 });
 
-it("compacts at once with no run to wait behind, when it is sent as a steer, and when the host has not installed it", { timeout: 60_000 }, async () => {
+it("compacts at once with no run to wait behind, and when the host has not installed it", { timeout: 60_000 }, async () => {
 	const idleThread = await setup();
 	idleThread.f.model.respond(idleThread.answer("one" + long), idleThread.answer("two" + long), idleThread.answer("## Goal\nsummarized"));
 	await idleThread.send("one");
@@ -112,28 +112,81 @@ it("compacts at once with no run to wait behind, when it is sent as a steer, and
 	await idle(bare.f.harness, bare.thread.head);
 });
 
-it("a queued /compact that is removed does nothing; one sent now compacts beside the run", { timeout: 60_000 }, async () => {
+it("a queued /compact that is removed does nothing; one sent now moves to the front of the queue, and compacts when the run ends", { timeout: 60_000 }, async () => {
 	const { f, bridge, thread, send, answer, requests, kinds, queued, twoLongTurns } = await setup();
 	await twoLongTurns();
 	const working = gated("two" + long);
-	f.model.respond(answer(working.step as never), answer("## Goal\nsummarized"));
+	f.model.respond(answer(working.step as never), answer("## Goal\nsummarized"), answer("three"));
 	await send("two");
 	await until("the run", () => requests.length === 3);
+	await send("three", "queue");
 	await send("/compact", "queue");
 	await send("/compact", "queue");
-	const [first, second] = (await bridge.projection("t")).projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string);
+	const [, first, second] = (await bridge.projection("t")).projection.runs.filter((run) => run.status === "queued").map((run) => run.id as string);
 	// Removed: gone from the queue, nothing compacts for it.
 	await bridge.cancelQueued("t", first!);
-	expect(await queued()).toEqual(["m5"]);
-	// T3's "steer now" on the other: it compacts now, while the run still works.
+	expect(await queued()).toEqual(["m4", "m6"]);
+	// T3's "steer now" on the other (0.1.12: "Move this command to the front of the queue"): first in the queue, and
+	// nothing compacts while the run works.
 	await bridge.promoteQueued("t", second!);
-	expect(await queued()).toEqual([]);
-	expect(await kinds()).toContain("app.compact");
+	expect(await queued()).toEqual(["m6", "m4"]);
+	expect(await kinds()).not.toContain("app.compact");
 	working.release();
 	await until("the compaction", async () => (await kinds()).includes("pi.compaction"));
 	await idle(f.harness, thread.head);
+	await until("the queue to empty", async () => (await queued()).length === 0);
+	await idle(f.harness, thread.head);
 	expect((await kinds()).filter((kind) => kind === "pi.compaction")).toHaveLength(1);
 	expect(requests.flat().some((line) => line.startsWith("user:/compact"))).toBe(false);
+	// "three" was answered after the compaction, on its summary.
+	expect(requests.at(-1)![0]).toMatch(/^user:The conversation history before/);
+	expect(requests.at(-1)!.at(-1)).toBe("user:three");
+});
+
+it("a queued command sent now while a compaction runs is answered at once: nothing would take it off the front of the queue", { timeout: 60_000 }, async () => {
+	const { f, bridge, thread, send, answer, requests, kinds, queued, twoLongTurns } = await setup();
+	await twoLongTurns();
+	const working = gated("two" + long);
+	const summary = gated("## Goal\nsummarized");
+	f.model.respond(answer(working.step as never), answer(summary.step as never), answer("b answer"));
+	await send("two");
+	await until("the run", () => requests.length === 3);
+	await send("/compact", "queue");
+	await send("B", "queue");
+	await send("/reload", "queue");
+	working.release();
+	// The run ended and its `/compact` compacts; "B" and "/reload" wait for the summary.
+	await until("the summary request", () => requests.length === 4);
+	const reload = (await bridge.projection("t")).projection.runs.find((run) => run.status === "queued" && (run as unknown as { userMessageId: string }).userMessageId === "m6")!;
+	await bridge.promoteQueued("t", reload.id as string);
+	expect(await queued(), "answered, not moved first").toEqual(["m5"]);
+	expect(await kinds()).toContain("app.reload");
+	summary.release();
+	await until("the queue to empty", async () => (await queued()).length === 0);
+	await idle(f.harness, thread.head);
+	expect(requests.flat().some((line) => line.startsWith("user:/reload")), "the model never saw /reload as a message").toBe(false);
+	expect(requests.at(-1)!.at(-1)).toBe("user:B");
+});
+
+it("a slash command sent as a steer while the agent works is queued behind the run, as T3 0.1.12 queues it", { timeout: 60_000 }, async () => {
+	const { f, bridge, thread, send, answer, requests, kinds, queued, twoLongTurns } = await setup();
+	await twoLongTurns();
+	const working = gated("two" + long);
+	f.model.respond(answer(working.step as never), answer("## Goal\nsummarized"), answer("after"));
+	await send("two");
+	await until("the run", () => requests.length === 3);
+	await send("/compact", "steer");
+	await send("/skill:review the diff", "steer");
+	expect(await queued(), "both wait in the queue, and nothing compacts beside the run").toEqual(["m4", "m5"]);
+	expect(await kinds()).not.toContain("app.compact");
+	working.release();
+	await until("the compaction", async () => (await kinds()).includes("pi.compaction"));
+	await until("the queue to empty", async () => (await queued()).length === 0);
+	await idle(f.harness, thread.head);
+	expect(requests.flat().some((line) => line.startsWith("user:/compact"))).toBe(false);
+	expect(requests.at(-1)!.at(-1), "the other command is a queued message of its own, after the compaction").toBe("user:/skill:review the diff");
+	const { projection } = await bridge.projection("t");
+	expect(projection.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["zero", "one", "two", "/compact", "/skill:review the diff"]);
 });
 
 it("a queued /compact left behind a stopped run compacts when the queue is resumed, and the rest follow it", { timeout: 60_000 }, async () => {

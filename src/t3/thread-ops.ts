@@ -35,7 +35,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink, hasThreadLinks, parseThreadLinkHref, threadLinkCandidates, threadLinkRefs } from "@t3tools/shared/threadLinks";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
-import { type AuthMcpClientAccess, ProjectId, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { WITHHELD, withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import * as DateTime from "effect/DateTime";
 import type { Bridge } from "./bridge.ts";
 import { pendingQuestions } from "./child-questions.ts";
@@ -154,6 +155,19 @@ function shellState(shell: OrchestrationV2ThreadShell, now: number) {
  * calls these automatic: its notification and delegated-completion messages. */
 const isReportRun = (run: OrchestrationV2Run) => (run.userMessageId as string).startsWith("n-");
 
+/** Whether a message steered into run `runId` (a steer, or a queued message promoted to one) was read at or after
+ * `since` (T3 0.1.12's `settleAfterRun`: such a message supersedes a request to settle made before it was read). */
+export function steeredSince(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">, runId: string, since: number): boolean {
+	return projection.turnItems.some(
+		(item) =>
+			item.type === "user_message" &&
+			(item.runId as string | null) === runId &&
+			(item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+			item.completedAt !== null &&
+			DateTime.toEpochMillis(item.completedAt) >= since,
+	);
+}
+
 /**
  * T3's `settleAfterRun` decision (0.1.9), for a thread whose own agent asked to settle it during the completed run at
  * `ordinal`: what the runs after that one say.
@@ -179,6 +193,17 @@ export function settleVerdict(projection: Pick<OrchestrationV2ThreadProjection, 
 /** An id for one operation of one request, stable across a retry with the same `clientRequestId` (T3's `stableCommandId`). */
 const stableId = (...parts: readonly (string | number | undefined)[]) =>
 	createHash("sha256").update(parts.map((part) => String(part ?? "")).join("\0")).digest("base64url").slice(0, 24);
+
+/** T3 0.1.12's `withoutWebhookSigningSecret`: a tool call's webhook signing secret (`schedule_task`'s
+ * `schedule.signature.secret`), withheld from a read. */
+export function withoutWebhookSigningSecret(toolInput: unknown): unknown {
+	const record = (value: unknown) => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined);
+	const input = record(toolInput);
+	const schedule = record(input?.["schedule"]);
+	const signature = record(schedule?.["signature"]);
+	if (typeof signature?.["secret"] !== "string") return toolInput;
+	return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
+}
 
 /** T3's `turnItemText`: what a timeline item says, as text. */
 function turnItemText(item: OrchestrationV2TurnItem): string | null {
@@ -214,7 +239,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
 		case "subagent":
 			return (it.result as string | null) ?? (it.progress as string | undefined) ?? (it.prompt as string);
 		case "dynamic_tool":
-			return json({ toolName: it.toolName, input: it.input, output: it.output });
+			return json({ toolName: it.toolName, input: withoutWebhookSigningSecret(it.input), output: it.output });
 		default:
 			return null;
 	}
@@ -379,9 +404,9 @@ export class ThreadOps {
 		const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
 		const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
 		const visible = projection.visibleTurnItems;
-		// T3 0.1.11's paging (`readThread` over `ProjectionStore.getTimelinePage`): a thread's own agent reads newest first
-		// from a cursorless read, a client forward; `beforePosition` pages back, `afterPosition: -1` reads from the start.
-		const newestFirst = input.itemId === undefined && (input.beforePosition !== undefined || (input.afterPosition === undefined && caller.threadId !== undefined));
+		// T3's paging (`readThread` over `ProjectionStore.getTimelinePage`): a cursorless read is newest first (since
+		// 0.1.12 a client's too); `beforePosition` pages back, `afterPosition` reads forward (`-1`: from the start).
+		const newestFirst = input.itemId === undefined && (input.beforePosition !== undefined || input.afterPosition === undefined);
 		const after = input.afterPosition ?? -1;
 		const matching = visible.filter((row) =>
 			input.itemId === undefined ? view === "activity" || ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type) : row.sourceItemId === input.itemId,
@@ -400,7 +425,9 @@ export class ThreadOps {
 		})();
 		const messages = new Map(projection.messages.map((message) => [message.id as string, message]));
 		const item = (row: (typeof visible)[number], chars: number, title = row.item.title): OrchestratorMcpThreadTimelineItem => {
-			const text = turnItemText(row.item);
+			// T3 0.1.12: a webhook URL's token is withheld (Settings shows the whole URL).
+			const itemText = turnItemText(row.item);
+			const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
 			const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
 			const end = textPageEnd(text, offset, chars);
 			const truncated = text !== null && text.length > end;
@@ -414,7 +441,8 @@ export class ThreadOps {
 				...(row.item.type === "subagent" ? { subagentId: row.item.subagentId } : {}),
 				runId: row.item.runId,
 				messageId,
-				createdBy: message?.createdBy ?? null,
+				// T3 0.1.12: an idle compaction's `/compact` is the system's, not the agent's that the message names.
+				createdBy: message === undefined ? null : idleCompactionOf(message) !== undefined ? "system" : message.createdBy,
 				creationSource: message?.creationSource ?? null,
 				...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
 				type: row.item.type,
@@ -524,6 +552,9 @@ export class ThreadOps {
 		this.#mayWrite(caller, input.threadId);
 		// T3 0.1.9's "start a new provider session without the thread's earlier context": no thread here can (dispatch.ts).
 		if (input.freshContext === true) fail("invalid_request", "freshContext is not supported by pi-durable-t3: a thread keeps its context. Start a new thread instead.");
+		// T3 0.1.12's structured result (`t3_submit_output`, read back from `t3_thread_wait` as `output`): no run here is
+		// asked for one, so a send that asks would run without it and its wait would never see the result.
+		if (input.outputSchema !== undefined) fail("invalid_request", "outputSchema is not supported by pi-durable-t3: a run here returns its answer as text. Ask for the data in the message instead.");
 		const before = await this.#projection(input.threadId);
 		const mode = input.mode ?? "auto";
 		const running = before.runs.find((run) => run.status === "running");
@@ -536,9 +567,15 @@ export class ThreadOps {
 		if ((mode === "steer" || mode === "restart") && running === undefined && !sent) {
 			fail("thread_not_sendable", `Thread ${input.threadId} has no running turn that can be ${mode === "steer" ? "steered" : "restarted"}. Send with mode: "auto" or "queue" to start a new turn there.`);
 		}
-		// T3 0.1.11: an agent's `auto` send does not overtake an agent message still queued (behind a `/compact`, say), so
-		// the agent gets them in the order they were sent: it queues too.
-		const agentQueued = before.runs.some((run) => run.status === "queued" && run.queueHeld !== true && before.messages.find((message) => message.id === run.userMessageId)?.createdBy === "agent");
+		// T3 0.1.11: an agent's `auto` send does not overtake its own message still queued (behind a `/compact`, say), so
+		// it gets them in the order it sent them: it queues too. Since 0.1.12 only the same sender's message holds it back
+		// (another agent's does not), and T3 also lets it pass one the sender queued on purpose (`mode: "queue"`), which
+		// this host does not tell apart from one queued behind another.
+		const agentQueued = before.runs.some((run) => {
+			if (run.status !== "queued" || run.queueHeld === true) return false;
+			const message = before.messages.find((candidate) => candidate.id === run.userMessageId);
+			return message?.createdBy === "agent" && message.senderThreadId === caller.threadId;
+		});
 		if (!sent) {
 			try {
 				await this.#bridge.sendFromOutside({
@@ -602,13 +639,22 @@ export class ThreadOps {
 		return { threadId: input.threadId, runId: run.id, status: run.status, timedOut: ended === undefined } as OrchestratorMcpThreadWaitResult;
 	}
 
-	/** `t3_thread_interrupt`: interrupt the thread's running turn (or the run named, if it is the running one). */
+	/** `t3_thread_interrupt`: interrupt the thread's running turn (or the run named, if it is the running one; a queued one is cancelled). */
 	async interrupt(caller: Caller, input: OrchestratorMcpThreadInterruptInput): Promise<OrchestratorMcpThreadInterruptResult> {
 		this.#mayWrite(caller, input.threadId);
 		const projection = await this.#projection(input.threadId);
 		const named = input.runId === undefined ? undefined : projection.runs.find((run) => run.id === input.runId);
 		if (input.runId !== undefined && named === undefined) fail("run_not_found", `Run ${input.runId} was not found on thread ${input.threadId}.`);
 		if (named !== undefined && isTerminal(named)) return { threadId: input.threadId, runId: named.id, status: named.status } as OrchestratorMcpThreadInterruptResult;
+		// T3 0.1.12: a queued run named is cancelled, as Remove does in the queue.
+		if (named?.status === "queued") {
+			try {
+				await this.#bridge.cancelQueued(input.threadId, named.id);
+			} catch (error) {
+				fail("orchestration_error", `Unable to interrupt thread ${input.threadId}: ${(error as Error).message}`);
+			}
+			return { threadId: input.threadId, runId: named.id, status: "interrupt_requested" } as OrchestratorMcpThreadInterruptResult;
+		}
 		const active = latestActiveRun(projection);
 		if (active === undefined) {
 			if (input.runId === undefined) return { threadId: input.threadId, runId: null, status: "no_active_run" } as OrchestratorMcpThreadInterruptResult;
@@ -966,18 +1012,24 @@ export class ThreadOps {
 	 * is refused when another started meanwhile: then it looks again. Not kept across a restart, as T3's is not.
 	 */
 	#settleAfterRun(threadId: string, runId: string): void {
-		const deadline = Date.now() + SETTLE_AFTER_RUN_WAIT_MS;
+		const requestedAt = Date.now();
+		const deadline = requestedAt + SETTLE_AFTER_RUN_WAIT_MS;
 		const provenance = { createdBy: "agent", creationSource: "mcp" } as const;
 		void (async () => {
+			let ended: OrchestrationV2ThreadProjection | undefined;
 			const run = await this.#bridge.waitFor(
 				threadId,
 				(projection) => {
 					const found = projection.runs.find((candidate) => (candidate.id as string) === runId);
-					return found !== undefined && !isActive(found) ? found : undefined;
+					if (found === undefined || isActive(found)) return undefined;
+					ended = projection;
+					return found;
 				},
 				SETTLE_AFTER_RUN_WAIT_MS,
 			);
 			if (run?.status !== "completed") return;
+			// T3 0.1.12: a message steered into the run and read after the request supersedes it.
+			if (ended !== undefined && steeredSince(ended, runId, requestedAt)) return;
 			for (let attempt = 0; Date.now() < deadline; attempt++) {
 				const verdict = await this.#bridge.waitFor(threadId, (projection) => settleVerdict(projection, run.ordinal), deadline - Date.now());
 				if (verdict === undefined || verdict === "leave") return;

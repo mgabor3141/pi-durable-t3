@@ -34,6 +34,16 @@ export function clientProvenance(command: DispatchCommand): Provenance {
 	return { createdBy: "user", creationSource: source ?? "web" };
 }
 
+/** The refusal of a model picked for one queued message (T3 0.1.12's `queued-run.edit` with `modelSelection`). */
+export const QUEUED_MODEL_UNSUPPORTED =
+	"Choosing a model for one queued message is not supported by pi-durable-t3: a queued message runs on the thread's model when it starts. Change the thread's model instead.";
+
+/** Whether two model selections name the same model with the same options, in any order. */
+function sameSelection(left: { readonly model: string; readonly options?: readonly { readonly id: string; readonly value: unknown }[] | undefined }, right: { readonly model: string; readonly options?: readonly { readonly id: string; readonly value: unknown }[] | undefined }): boolean {
+	const options = (selection: typeof left) => JSON.stringify((selection.options ?? []).map((option) => [option.id, option.value]).toSorted(([a], [b]) => String(a).localeCompare(String(b))));
+	return left.model === right.model && options(left) === options(right);
+}
+
 /** Apply one command once per `commandId` — durably, through the host's receipts — and answer the sequence the client
  * orders its stream by. */
 export function dispatchCommand(bridge: Bridge, command: DispatchCommand, provenance: Provenance, log: Logger): Promise<number> {
@@ -82,6 +92,12 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 				await bridge.cancelQueued(command.threadId, command.runId);
 				break;
 			case "queued-run.edit":
+				// T3 0.1.12's edit carries a model the user picked for the message (T3 pins the queued run to it). A queued
+				// message here runs on the thread's model when it starts, so only the thread's own selection is taken; another
+				// is refused before anything changes.
+				if (command.modelSelection !== undefined && !sameSelection(command.modelSelection, (await bridge.projection(command.threadId)).projection.thread.modelSelection)) {
+					throw new CommandError(QUEUED_MODEL_UNSUPPORTED);
+				}
 				await bridge.editQueued(command.threadId, command.runId, command.text, attachmentRecords(command.attachments));
 				break;
 			case "queued-message.promote-to-steer":

@@ -7,12 +7,13 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import { type OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { afterEach, expect, it, onTestFinished } from "vitest";
 import { ServerSettingsStore } from "../src/settings.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { IDLE_COMPACTION_LEAD_MS, IDLE_COMPACTION_MIN_TOKENS, IdleCompaction } from "../src/t3/idle-compaction.ts";
+import { ThreadOps } from "../src/t3/thread-ops.ts";
 import { conversation, createNamed, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
 
 afterEach(() => void (IdleCompaction.limits = { minTokens: IDLE_COMPACTION_MIN_TOKENS, leadMs: IDLE_COMPACTION_LEAD_MS }));
@@ -69,6 +70,10 @@ it("compacts an idle thread shortly before its prompt cache expires, once, and s
 	const messages = (await bridge.projection("t")).projection.messages as unknown as Message[];
 	// The `/compact` is the host's own, marked as T3 marks its own.
 	expect(messages.find((message) => message.text === "/compact")).toMatchObject({ role: "user", createdBy: "agent", creationSource: "server", idleCompaction: "beforeCacheExpires" });
+	// A thread read names it the system's (T3 0.1.12), not the agent's the message names.
+	const read = await new ThreadOps(bridge, "env-1", { info: () => {}, warn: () => {} }).read({ client: { sessionId: "s", access: "full-access" } }, { threadId: ThreadId.make("t"), limit: 50 });
+	expect(read.items.find((item) => item.text === "/compact")).toMatchObject({ createdBy: "system", creationSource: "server" });
+	expect(read.items.find((item) => item.text === "one")).toMatchObject({ createdBy: "user" });
 	expect(logged.some((line) => line.startsWith("compacting an idle thread before its prompt cache expires"))).toBe(true);
 	// The context meter follows: the newest report is an estimate of what is left, not the size from before.
 	const after = (await bridge.projection("t")).projection.providerTurns.at(-1)!.tokenUsage as unknown as Usage & { usedTokens: number; updatedAt: string };
@@ -121,6 +126,16 @@ it("compacts a snoozed thread too, which stays snoozed", { timeout: 60_000 }, as
 	await snoozed.bridge.sidebar.snooze("t", until);
 	await expect.poll(snoozed.compactions, { timeout: 20_000 }).toBe(1);
 	expect(String((await snoozed.bridge.projection("t")).shell.snoozedUntil)).toBe(String(DateTime.makeUnsafe(until)));
+});
+
+it("compacts a thread whose child threads still work: a child's report comes as a message of its own (T3 0.1.12)", { timeout: 60_000 }, async () => {
+	IdleCompaction.limits = { minTokens: 1000, leadMs: 298_500 };
+	const parent = await setup({ idleCompaction: "beforeCacheExpires" });
+	await parent.f.threads.create({ threadId: "child", projectId: "p", lineage: { parentThreadId: "t", relationshipToParent: "subagent", rootThreadId: "t" }, spawn: { parentRunId: "r", prompt: "work" } });
+	await parent.turn("one", "first" + long);
+	await parent.turn("two", "second" + long, summary);
+	expect(parent.bridge.threadRecord("child")?.spawn?.outcome, "the child still works").toBeUndefined();
+	await expect.poll(parent.compactions, { timeout: 20_000 }).toBe(1);
 });
 
 it("turning the setting on covers a thread that is idle already, as a start of the bridge does", { timeout: 60_000 }, async () => {

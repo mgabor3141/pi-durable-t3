@@ -5,6 +5,7 @@ import { checkImageData, imageRefusal } from "./image-check.ts";
 import { expandEnvHome } from "./browse.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DateTime } from "effect";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import type {
 	OrchestrationMessageContext,
 	OrchestrationProjectShell,
@@ -1369,10 +1370,14 @@ export class Bridge {
 		try {
 			const state = this.#viewOf(input.threadId);
 			const head = await state.head();
+			// T3 0.1.12 (`resolveMessageDispatch`): a slash command sent as a steer while a run works is queued behind it
+			// instead, as a provider would run a steered command in place of the turn's task.
+			if (input.mode === "steer" && state.view?.docs["pi.live"]?.run !== undefined && isSlashCommand({ text: input.text, attachments: input.attachments ?? [] })) input = { ...input, mode: "queue" };
 			// T3's Orchestrator wakes a settled thread on new activity; the explicit override is cleared before the run. A
-			// message someone sent also ends a snooze; an automatic one (a note, a child's report) does not.
+			// message someone sent also ends a snooze; an automatic one (a note, a child's report, since 0.1.13 a scheduled
+			// task's prompt) does not.
 			const record = this.#thread(input.threadId);
-			const snooze = input.automatic !== true && input.note !== true && record?.snoozedUntil !== undefined;
+			const snooze = input.automatic !== true && input.note !== true && !SCHEDULED_MESSAGE_ID.test(input.messageId) && record?.snoozedUntil !== undefined;
 			if (record?.settledOverride !== undefined || snooze) {
 				await this.#store.wake(input.threadId, snooze);
 				this.#republish(input.threadId);
@@ -1798,6 +1803,8 @@ export class Bridge {
 			}
 			const target = this.#thread(input.targetThreadId);
 			if (target === undefined) throw new CommandError(`Unknown thread: ${input.targetThreadId}`);
+			// T3 0.1.12: nothing is brought back into a thread put away.
+			if (target.archivedAt !== undefined) throw new CommandError(`Thread ${input.targetThreadId} is archived or deleted.`);
 			const { projection: targetProjection } = await this.projection(input.targetThreadId);
 			if (targetProjection.runs.some(isActiveRun)) {
 				throw new CommandError("Finish or stop the target thread's active work and clear its queue before merging back.");
