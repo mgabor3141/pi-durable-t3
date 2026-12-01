@@ -158,7 +158,7 @@ export class UserInputRequests {
 						if (new Set(questions.map((question) => question.id)).size !== questions.length) throw new Error("ask_user: each question needs its own id");
 						const answer = await api.readSignal(UserInputAnswer, ANSWER, context);
 						// Asked: the card shows while the call is parked, until the user answers or dismisses it.
-						if (answer === undefined || !("value" in answer)) return { sleep: { signals: [UserInputAnswer.key(ANSWER)] } };
+						if (answer?.kind !== "value") return { kind: "sleep", signals: [UserInputAnswer.key(ANSWER)] };
 						const value = answer.value;
 						// Only the questions asked.
 						const outcome: { status: "answered"; answers: Answers } | { status: "dismissed" } =

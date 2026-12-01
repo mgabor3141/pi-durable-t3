@@ -137,7 +137,7 @@ export class ThreadQueue {
 				...(data?.[AWAITS_CONTEXT] === true ? { awaitsContext: true } : {}),
 			};
 			const queued = takeQueued(inbox.items);
-			await conversation.submit(tx, this.#threads.draft(message));
+			await conversation.admit(tx, this.#threads.draft(message));
 			// The selected submission is the new run's message now; the others keep their queued submissions and follow it.
 			tx.settleSubmission(target.id, { status: "unanswered", reason: "started" });
 			(await tx.doc(InboxDoc, conversationId)).items.unshift(...queued.filter((item) => item.id !== target.id));
@@ -310,7 +310,7 @@ export class ThreadQueue {
 		await this.#threads.watermark(input.threadId);
 		await this.#threads.harness.commit(async (tx) => {
 			const queued = takeQueued((await tx.doc(InboxDoc, conversationId)).items);
-			await conversation.submit(tx, this.#threads.draft(input));
+			await conversation.admit(tx, this.#threads.draft(input));
 			(await tx.doc(InboxDoc, conversationId)).items.unshift(...queued);
 		}, BACKGROUND_CONTEXT);
 		await this.#threads.submitted(input);

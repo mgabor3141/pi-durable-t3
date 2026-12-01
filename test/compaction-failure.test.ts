@@ -23,7 +23,7 @@ const limited: Extension = defineExtension({
 			beforeCompact: async (compaction, api, context) => {
 				const runtime = api as unknown as { taskId: number; conversationId: ConversationId; commit(change: (tx: { doc: (token: typeof LiveDoc, id: ConversationId) => Promise<Record<string, unknown>> }) => Promise<void>, context: unknown): Promise<void> };
 				await runtime.commit(async (tx) => void ((await tx.doc(LiveDoc, runtime.conversationId)).compactionFailure = { taskId: runtime.taskId, trigger: compaction.reason, error: LIMIT }), context);
-				return { decline: true } as const;
+				return { kind: "decline" } as const;
 			},
 		}),
 	],

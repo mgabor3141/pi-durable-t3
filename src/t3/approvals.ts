@@ -111,7 +111,7 @@ export class ApprovalRequests {
 		if (ask.options.length === 0) throw new Error("an approval needs at least one option");
 		if (ask.key === "") throw new Error("an approval needs a key");
 		const state = await api.readSignal(Decision, ask.key, context);
-		if (state !== undefined && "value" in state) return { decision: state.value.decision, ...(state.value.feedback === undefined ? {} : { feedback: state.value.feedback }) };
+		if (state?.kind === "value") return { decision: state.value.decision, ...(state.value.feedback === undefined ? {} : { feedback: state.value.feedback }) };
 		if (this.#deps.threadOf(api.conversationId) === undefined) throw new Error(`conversation ${api.conversationId} is no thread's: there is no card to ask on`);
 		// The card as first asked: a gate that runs again (a restart, a registry change) shows the same one.
 		const card: Memo = { prompt: ask.prompt, ...(ask.reason === undefined ? {} : { reason: ask.reason }), ...(ask.appName === undefined ? {} : { appName: ask.appName }), options: ask.options, at: api.now() };

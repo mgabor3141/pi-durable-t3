@@ -991,7 +991,7 @@ export class Threads {
 			if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) throw hostError("turn_running", "a turn is running");
 			if (last?.role !== "user" && last?.role !== "toolResult") throw hostError("nothing_to_continue", last === undefined ? "nothing was asked yet" : "the conversation ends with an answer");
 			const held = takeQueued((await tx.doc(InboxDoc, conversationId)).items);
-			await conversation.submit(tx, { type: "continue", requestId });
+			await conversation.admit(tx, { type: "continue", requestId });
 			(await tx.doc(InboxDoc, conversationId)).items.unshift(...held);
 			await tx.appendEntry(conversationId, { kind: APP_CONTINUE_ENTRY, data: { ...(input.messageId === undefined ? {} : { messageId: input.messageId, text: "/continue" }), timestamp: Date.now() } });
 		}, BACKGROUND_CONTEXT);

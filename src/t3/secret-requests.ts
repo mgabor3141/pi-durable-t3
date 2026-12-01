@@ -117,7 +117,7 @@ export class SecretRequests {
 						if (args.url !== undefined && !isPageUrl(args.url.trim())) throw new Error("url must be an http(s) URL");
 						const answer = await api.readSignal(SecretAnswer, ANSWER, context);
 						// Asked: the card shows while the call is parked, until the user saves a value or declines.
-						if (answer === undefined || !("value" in answer)) return { sleep: { signals: [SecretAnswer.key(ANSWER)] } };
+						if (answer?.kind !== "value") return { kind: "sleep", signals: [SecretAnswer.key(ANSWER)] };
 						const status = answer.value.status;
 						const result = status === "saved" ? { status, name: args.name } : { status, note: DECLINED_NOTE };
 						return { output: [{ type: "text", text: JSON.stringify(result) }], details: { secretRequest: { status } } };
