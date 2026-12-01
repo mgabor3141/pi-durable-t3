@@ -3,6 +3,7 @@
 // submitted with `onAbort: "keep"` (`Threads.draft`), so Stop's abort leaves the queue where it is.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { hostError } from "./host-errors.ts";
 import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import type { Thread } from "./thread-records.ts";
@@ -118,17 +119,21 @@ export class ThreadQueue {
 			// messages stay queued.
 			if (queuedCommand(input.text) !== undefined) return { commands: takeCommands(tx, inbox.items, inbox.items.indexOf(target)) };
 			// The shown text is the message; its hidden blocks (where its attachments are saved) and its images go with it
-			// as they were sent.
+			// as they were sent, and so do who sent it and the composer's records its text refers to: the thread shows the
+			// message as it was queued.
 			const blocks = Array.isArray(input.content) ? (input.content as ContentBlock[]).filter((block) => block.type !== "text" || block.hidden === true) : [];
+			const data = input.entry?.data;
 			const message: MessageInput = {
 				threadId,
 				conversationId,
 				requestId,
 				message: input.text,
 				messageId: input.messageId,
+				provenance: authorOf(data),
 				...(blocks.length === 0 ? {} : { blocks }),
 				...(input.attachments.length === 0 ? {} : { attachments: input.attachments }),
-				...(input.entry?.data?.[AWAITS_CONTEXT] === true ? { awaitsContext: true } : {}),
+				...(data?.context === undefined ? {} : { context: data.context as JsonValue }),
+				...(data?.[AWAITS_CONTEXT] === true ? { awaitsContext: true } : {}),
 			};
 			const queued = takeQueued(inbox.items);
 			await conversation.submit(tx, this.#threads.draft(message));

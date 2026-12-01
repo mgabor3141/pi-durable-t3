@@ -64,6 +64,27 @@ describe("starting a queued message", () => {
 		expect(entries.some((entry) => (entry.data as { messageId?: string } | undefined)?.messageId === "m-b")).toBe(true);
 	});
 
+	// Send now and Resume start a queued message as a new submission: what the thread shows of it is its entry's data.
+	it("starts a queued message as sent by whoever queued it, with the composer context it was sent with", async () => {
+		const first = failsWhenReleased();
+		const fixture = await makeThreads({ projects: [{ id: "p" }], responses: [first.step, fauxAssistantMessage("read")] });
+		const thread = await createNamed(fixture.threads, fixture.harness, fixture.model)({ threadId: "t", projectId: "p" });
+		const head = thread.head;
+		await fixture.threads.submit({ threadId: "t", conversationId: head, requestId: "first", message: "first" }, undefined);
+		const context = { version: 1, records: [{ version: 1, contextId: "c1", kind: "url", label: "the docs", url: "https://example.com/docs" }] };
+		const queued = await fixture.threads.submit(
+			{ threadId: "t", conversationId: head, requestId: "a", message: "see [the docs](t3-context://v1/url/c1)", messageId: "m-a", provenance: { createdBy: "agent", creationSource: "mcp", senderThreadId: "other" }, context },
+			"followUp",
+		);
+		first.release();
+		await idle(fixture.harness, head);
+		await fixture.threads.queue.startQueued("t", `q${queued.id}`, "start");
+		await idle(fixture.harness, head);
+		const entries = (await (await conversation(fixture.harness, head)).context(BACKGROUND_CONTEXT)).entries;
+		const sent = entries.find((entry) => (entry.data as { messageId?: string } | undefined)?.messageId === "m-a");
+		expect(sent?.data).toMatchObject({ createdBy: "agent", creationSource: "mcp", senderThreadId: "other", context });
+	});
+
 	it("the messages behind one sent now follow it however soon its run ends", async () => {
 		const first = failsWhenReleased();
 		const fixture = await makeThreads({ projects: [{ id: "p" }], responses: [first.step, fauxAssistantMessage("a"), fauxAssistantMessage("b"), fauxAssistantMessage("c")] });
