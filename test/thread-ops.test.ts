@@ -156,7 +156,7 @@ it("waits with a timeout, interrupts a running turn, and refuses to steer an idl
 	expect(ended).toMatchObject({ timedOut: false, status: "interrupted" });
 	expect(await ops.interrupt(caller, { threadId: tid("b") })).toMatchObject({ status: "no_active_run", runId: null });
 
-	// The stopped agent is told with its next message that an agent stopped it, and why (T3's `agentStopReason`).
+	// The stopped agent's next message is as it was sent, with T3's line of who sent it: nothing is said of the stop.
 	const read: unknown[] = [];
 	f.model.respond(async (context: { messages: readonly { content: unknown }[] }) => {
 		read.push(context.messages.at(-1)!.content);
@@ -167,7 +167,6 @@ it("waits with a timeout, interrupts a running turn, and refuses to steer an idl
 	expect(read[0]).toEqual([
 		{ type: "text", text: "go on" },
 		{ type: "text", text: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]", hidden: true },
-		{ type: "text", text: "[Another agent stopped your previous turn before it finished, saying: the plan changed.]", hidden: true },
 	]);
 });
 

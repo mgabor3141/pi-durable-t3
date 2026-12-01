@@ -1,7 +1,7 @@
 // Plain results in a running thread (`T3Attachment.plainResults`), with pi-durable's own `bash`: what the model is given
-// for a command that fails, prints nothing, takes too long or prints too much; who a call says stopped it; what the
-// first message after a stop tells the model; and what T3's command row shows of it all (the exit code in its own
-// field, the machine a command ran on).
+// for a command that fails, prints nothing, takes too long or prints too much; who a call says stopped it, which is
+// all the model is told of a stop; and what T3's command row shows of it all (the exit code in its own field, the
+// machine a command ran on).
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { abortable } from "../src/t3/abortable.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { object } from "../src/t3/schema.ts";
-import { bridgeConfig, conversation, createNamed, gated, idle, makeThreads, quietLog } from "./threads-harness.ts";
+import { bridgeConfig, conversation, createNamed, idle, makeThreads, quietLog } from "./threads-harness.ts";
 
 type Item = { type: string; status: string; input?: unknown; output?: string; exitCode?: number; outputIndicatesFailure?: boolean; message?: string; toolName?: string };
 type Stored = { readonly text: string; readonly isError: boolean; readonly details: unknown };
@@ -122,9 +122,9 @@ it("a command's result reads as pi coding agent writes it, and T3 shows the exit
 	expect(rows[3]!.output).toBe("started\n\nCommand timed out after 1 seconds");
 });
 
-it("a call a Stop cut off says the user stopped it; the next message is a new turn, and tells the model so once", { timeout: 90_000 }, async () => {
+it("a call a Stop cut off says the user stopped it; the next message is a new turn, and the model gets it as it was sent", { timeout: 90_000 }, async () => {
 	const { f, bridge, send, results, said, items, statuses, printed, settled } = await setup();
-	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30; echo done" }], ["second", "bash", { command: "echo never" }]), fauxAssistantMessage("I see"), fauxAssistantMessage("and again"));
+	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30; echo done" }], ["second", "bash", { command: "echo never" }]), fauxAssistantMessage("I see"));
 	await send("go");
 	await printed("started");
 	// T3's Stop button: a client's command.
@@ -136,24 +136,17 @@ it("a call a Stop cut off says the user stopped it; the next message is a new tu
 	expect(stored[1]!.text).toBe("<harness>\n[error] Tool bash was aborted\n</harness>");
 	expect((await items()).filter((item) => item.type === "command_execution").map((item) => item.status)).toEqual(["interrupted", "interrupted"]);
 
-	// A note starts no turn, and says nothing of the stop: the message that does start one says it.
-	await bridge.sendMessage({ threadId: "t", commandId: "note-1", messageId: "note-1", text: "for later", mode: "queue", note: true });
-	expect((await said()).at(-1)).toEqual(["for later"]);
 	// As T3 sends a message by default: a steer, which starts a turn when nothing runs.
 	await send("what happened?", "steer");
 	await settled();
 	// A new run, not a steer of the stopped one: the bridge still finds the call the Stop cut off.
 	await statuses(["interrupted", "completed"]);
-	expect((await said()).at(-1)).toEqual(["what happened?", "[The user stopped your previous turn before it finished.]"]);
+	expect((await said()).at(-1), "nothing is said of the stop but what the calls it cut off say").toEqual(["what happened?"]);
 	const projection = (await bridge.projection("t")).projection;
-	expect(projection.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["go", "for later", "what happened?"]);
-
-	await send("and now?");
-	await settled();
-	expect((await said()).at(-1), "only the first message after the stop says it").toEqual(["and now?"]);
+	expect(projection.messages.filter((message) => message.role === "user").map((message) => message.text)).toEqual(["go", "what happened?"]);
 });
 
-it("another agent's stop says so, with its reason: in the call it cut off, and with the next message", { timeout: 90_000 }, async () => {
+it("another agent's stop says so, with its reason, in the call it cut off; the next message is as it was sent", { timeout: 90_000 }, async () => {
 	const slow = defineTool({ name: "slow", description: "works for a while", parameters: object({}), execute: () => new Promise<{ output: { type: "text"; text: string }[] }>((resolve) => setTimeout(() => resolve({ output: [{ type: "text", text: "finished" }] }), 3_000)) });
 	const { f, bridge, send, results, said, statuses, settled } = await setup({ extensions: [defineExtension({ name: "slow", tools: [slow] })] });
 	f.model.respond(calls(["one", "slow", {}]), fauxAssistantMessage("ok"));
@@ -166,10 +159,10 @@ it("another agent's stop says so, with its reason: in the call it cut off, and w
 	expect((await results())[0]!.text).toBe("Interrupted by another agent (the plan changed); it may have partially run");
 	await send("go on");
 	await settled();
-	expect((await said()).at(-1)).toEqual(["go on", "[Another agent stopped your previous turn before it finished, saying: the plan changed.]"]);
+	expect((await said()).at(-1)).toEqual(["go on"]);
 });
 
-it("a message that restarts the run says who stopped it, to the call it cuts off and to the model", { timeout: 90_000 }, async () => {
+it("a message that restarts the run says who stopped it in the call it cuts off, and reaches the model as it was sent", { timeout: 90_000 }, async () => {
 	const { f, bridge, send, results, said, statuses, printed, settled } = await setup();
 	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("doing that instead"));
 	await send("go");
@@ -178,19 +171,19 @@ it("a message that restarts the run says who stopped it, to the call it cuts off
 	await settled();
 	await statuses(["interrupted", "completed"]);
 	expect((await results())[0]!.text).toBe("started\n\nCommand interrupted by the user; it may have partially run");
-	expect((await said()).at(-1)).toEqual(["no, do this instead", "[The user stopped your previous turn before it finished.]"]);
+	expect((await said()).at(-1)).toEqual(["no, do this instead"]);
 
-	// An agent's message that restarts the run: the same, said of the agent, after T3's line of who sent it.
+	// An agent's message that restarts the run: its call says so of the agent, and the model gets T3's line of who sent it.
 	f.model.respond(calls(["second", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("as the agent asked"));
 	await send("go again");
 	await printed("started");
 	await bridge.sendMessage({ threadId: "t", commandId: "agent-1", messageId: "agent-1", text: "stop, the plan changed", mode: "restart", provenance: { createdBy: "agent", creationSource: "mcp" } });
 	await settled();
 	expect((await results()).at(-1)!.text).toBe("started\n\nCommand interrupted by another agent; it may have partially run");
-	expect((await said()).at(-1)).toEqual(["stop, the plan changed", "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]", "[Another agent stopped your previous turn before it finished.]"]);
+	expect((await said()).at(-1)).toEqual(["stop, the plan changed", "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"]);
 });
 
-it("a message that restarts a run which had answered says nothing of a stop: the run was not kept from anything", { timeout: 90_000 }, async () => {
+it("a message that restarts a run which had answered leaves that run completed: it was kept from nothing", { timeout: 90_000 }, async () => {
 	// A run that has answered is still busy while its `afterRun` hooks run (the bridge's own queued commands have one; a
 	// queued `/compact` holds a run there for as long as it takes); a restart's message sent then ends that run.
 	let entered!: () => void;
@@ -223,7 +216,7 @@ it("a message that restarts a run which had answered says nothing of a stop: the
 	expect(await said()).toEqual([["go"], ["next thing"]]);
 });
 
-it("a Stop while the model writes is told with the next message; a Resume tells nothing", { timeout: 90_000 }, async () => {
+it("a Stop while the model writes leaves nothing of its unfinished answer in the context; a Resume and the next message say nothing of it", { timeout: 90_000 }, async () => {
 	const { f, bridge, send, said, statuses, settled } = await setup({ tokensPerSecond: 8 });
 	const seen: string[] = [];
 	const answer = (text: string) => (request: { messages: readonly unknown[] }) => {
@@ -241,13 +234,13 @@ it("a Stop while the model writes is told with the next message; a Resume tells 
 	await settled();
 	await statuses(["completed"]);
 	expect(seen).toHaveLength(1);
-	expect(seen[0]).not.toContain("stopped your previous turn");
+	expect(seen[0]).not.toContain("First I will look at the logs");
 	f.model.respond(fauxAssistantMessage("you are welcome"));
 	await send("thanks");
 	await settled();
 	expect((await said()).at(-1)).toEqual(["thanks"]);
 
-	// Stopped again while it writes, then a message: that one says it.
+	// Stopped again while it writes, then a message: it is all the model gets.
 	f.model.respond(fauxAssistantMessage("Second, a long answer that will not be finished because it is stopped before its end comes."), answer("I was stopped"));
 	await send("again");
 	await bridge.waitFor("t", (projection) => (projection.runs.at(-1)?.status === "running" && (projection.turnItems as unknown as { type: string; text?: string }[]).filter((item) => item.type === "assistant_message").length >= 3 ? true : undefined), 15_000);
@@ -255,25 +248,10 @@ it("a Stop while the model writes is told with the next message; a Resume tells 
 	await statuses(["completed", "completed", "interrupted"]);
 	await send("what happened?");
 	await settled();
-	expect((await said()).at(-1)).toEqual(["what happened?", "[The user stopped your previous turn before it finished.]"]);
-	// What the model is sent: its unfinished answer is not there, the line is.
-	expect(seen[1]).toContain("The user stopped your previous turn before it finished.");
+	expect((await said()).at(-1)).toEqual(["what happened?"]);
+	// What the model is sent: its unfinished answer is not there.
 	expect(seen[1]).not.toContain("Second, a long answer");
-});
-
-it("a message sent behind others that wait says nothing of the stop: they run first", { timeout: 90_000 }, async () => {
-	const { f, bridge, send, said, statuses, printed, settled } = await setup();
-	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the new one"));
-	await send("go");
-	await printed("started");
-	await send("queued before the stop", "queue");
-	await bridge.interrupt("t");
-	await statuses(["interrupted", "queued"]);
-	await send("sent after it");
-	await settled();
-	const user = await said();
-	expect(user.flat().some((text) => text.includes("stopped your previous turn"))).toBe(false);
-	expect(user.map((blocks) => blocks[0])).toEqual(["go", "queued before the stop", "sent after it"]);
+	expect(seen[1]).not.toContain("stopped your previous turn");
 });
 
 it("a stopped command that had printed more than is shown says so, and counts only what it shows", { timeout: 90_000 }, async () => {
@@ -302,66 +280,14 @@ it("a stopped command that had printed more than is shown says so, and counts on
 	expect(wide.startsWith(`${"0".repeat(497)}001\n`), "its first lines went").toBe(false);
 });
 
-it("a Stop before the model's first word leaves nothing in the transcript, and is still told; after a restart of the host, without who", { timeout: 90_000 }, async () => {
-	const { f, bridge, send, said, statuses, settled, reopened } = await setup();
-	const held = gated("never said");
-	f.model.respond(held.step, fauxAssistantMessage("I see"));
-	await send("go");
-	await bridge.waitFor("t", (projection) => (projection.runs.at(-1)?.status === "running" ? true : undefined), 15_000);
-	await bridge.interrupt("t");
-	await statuses(["interrupted"]);
-	held.release();
-	await send("what happened?", "steer");
-	await settled();
-	expect((await said()).at(-1)).toEqual(["what happened?", "[The user stopped your previous turn before it finished.]"]);
-
-	// Who asked is in the host's memory; that the run was stopped is pi-durable's record, and outlives the host.
-	const again = gated("never said either");
-	f.model.respond(again.step, fauxAssistantMessage("I see"), fauxAssistantMessage("and again"));
-	await send("go on", "steer");
-	await bridge.waitFor("t", (projection) => (projection.runs.at(-1)?.status === "running" ? true : undefined), 15_000);
-	await bridge.interrupt("t");
-	await statuses(["interrupted", "completed", "interrupted"]);
-	again.release();
-	const next = await reopened();
-	await next.sendMessage({ threadId: "t", commandId: "after", messageId: "after", text: "and now?", mode: "steer" });
-	await settled();
-	expect((await said()).at(-1)).toEqual(["and now?", "[Your previous turn was stopped before it finished.]"]);
-	await next.sendMessage({ threadId: "t", commandId: "last", messageId: "last", text: "thanks", mode: "steer" });
-	await settled();
-	expect((await said()).at(-1)).toEqual(["thanks"]);
-});
-
-it("after an undo, who stopped the turn that was undone is not said of the turn before it", { timeout: 90_000 }, async () => {
-	const { f, bridge, send, results, said, statuses, printed, settled } = await setup();
-	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]));
-	await send("one");
-	await printed("started");
-	await bridge.interrupt("t", { by: "agent", reason: "the plan changed" });
-	await statuses(["interrupted"]);
-	f.model.respond(calls(["second", "bash", { command: "echo started; sleep 30" }]));
-	await send("two");
-	await printed("started");
-	await bridge.interrupt("t");
-	await statuses(["interrupted", "interrupted"]);
-	// The turn the user stopped is taken back: what the thread now ends with is the one the agent stopped, in another
-	// conversation. Nothing is said of a stop there: the call that agent cut off says it in its own result.
-	await send("/undo");
-	f.model.respond(fauxAssistantMessage("ok"));
-	await send("three");
-	await settled();
-	expect((await said()).at(-1)).toEqual(["three"]);
-	expect((await results()).at(-1)!.text).toBe("started\n\nCommand interrupted by another agent (the plan changed); it may have partially run");
-});
-
-it("a run stopped by nobody this host knows of says only that it was stopped, whoever stopped an earlier one", { timeout: 90_000 }, async () => {
-	const { f, thread, bridge, send, results, said, statuses, printed, settled } = await setup();
+it("a call stopped by nobody this host knows of says only that it was interrupted, whoever stopped an earlier run", { timeout: 90_000 }, async () => {
+	const { f, thread, bridge, send, results, statuses, printed, settled } = await setup();
 	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]));
 	await send("go");
 	await printed("started");
 	await bridge.interrupt("t", { by: "agent", reason: "the plan changed" });
 	await statuses(["interrupted"]);
-	f.model.respond(fauxAssistantMessage("ok"), calls(["second", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("I see"));
+	f.model.respond(fauxAssistantMessage("ok"), calls(["second", "bash", { command: "echo started; sleep 30" }]));
 	await send("next");
 	await settled();
 	// Another run has been since: who stopped the first is not who stopped the next.
@@ -371,56 +297,6 @@ it("a run stopped by nobody this host knows of says only that it was stopped, wh
 	await (await conversation(f.harness, thread.head)).abort(BACKGROUND_CONTEXT);
 	await statuses(["interrupted", "completed", "interrupted"]);
 	expect((await results()).at(-1)!.text).toBe("started\n\nCommand interrupted; it may have partially run");
-	await send("and?");
-	await settled();
-	expect((await said()).at(-1)).toEqual(["and?", "[Your previous turn was stopped before it finished.]"]);
-});
-
-it("of two messages sent at once after a stop, only the one admitted first says it", { timeout: 90_000 }, async () => {
-	const { f, bridge, said, statuses, printed, send, settled } = await setup();
-	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("to one"), fauxAssistantMessage("to the other"));
-	await send("go");
-	await printed("started");
-	await bridge.interrupt("t");
-	await statuses(["interrupted"]);
-	// Both are on their way before either is admitted: each has read that the last run was stopped.
-	await Promise.all([
-		bridge.sendMessage({ threadId: "t", commandId: "both-1", messageId: "both-1", text: "one", mode: "steer" }),
-		bridge.sendMessage({ threadId: "t", commandId: "both-2", messageId: "both-2", text: "the other", mode: "queue" }),
-	]);
-	await settled();
-	const after = (await said()).slice(1);
-	expect(after.map((blocks) => blocks[0]).sort()).toEqual(["one", "the other"]);
-	// The one that started the run says it; the other follows that run, which nobody stopped.
-	expect(after[0]).toHaveLength(2);
-	expect(after[0]![1]).toBe("[The user stopped your previous turn before it finished.]");
-	expect(after[1]).toHaveLength(1);
-});
-
-it("a message that joins a run says nothing of a stop before it: the stopped turn was resumed", { timeout: 90_000 }, async () => {
-	const { f, bridge, send, said, statuses, printed, settled } = await setup({ tokensPerSecond: 8 });
-	f.model.respond(calls(["first", "bash", { command: "echo started; sleep 30" }]), fauxAssistantMessage("Going on now with a long answer that takes its time to be written out in full, word after word."), fauxAssistantMessage("and that too"));
-	await send("go");
-	await printed("started");
-	await bridge.interrupt("t");
-	await statuses(["interrupted"]);
-	await send("/continue");
-	// While the resumed turn writes, a steer: the call the Stop cut off is still the last thing in the transcript.
-	await bridge.waitFor("t", (projection) => (projection.runs.at(-1)?.status === "running" ? true : undefined), 15_000);
-	await send("and also this", "steer");
-	await settled();
-	expect((await said()).at(-1)).toEqual(["and also this"]);
-});
-
-it("a run an undo left without its answer was not stopped: the next message says nothing", { timeout: 90_000 }, async () => {
-	const { f, send, said, settled } = await setup();
-	f.model.respond(fauxAssistantMessage("an answer"), fauxAssistantMessage("another"));
-	await send("go");
-	await settled();
-	await send("/undo step");
-	await send("differently");
-	await settled();
-	expect((await said()).at(-1)).toEqual(["differently"]);
 });
 
 it("a script a Stop cut off says so, with the calls it had made", { timeout: 90_000 }, async () => {

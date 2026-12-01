@@ -1,7 +1,6 @@
 // A Stop that was asked for: the thread shows "Stopping" until its run ends, and "not responding" when that takes long.
-// Who asked is kept with it, and after the run ended: the calls the Stop cuts off say so to the model
-// (`plain-results.ts`), and so does the next message (`Bridge.sendMessage`). Kept in memory only: after a restart a
-// stopped run is still known for one (pi-durable records why a run ended), but not who stopped it.
+// Who asked is kept with it while the run ends: the calls the Stop cuts off say so to the model (`plain-results.ts`).
+// Kept in memory only.
 import type { BridgeCore } from "./bridge-core.ts";
 import type { StopBy } from "./plain-results.ts";
 import type { ThreadMeta } from "./projection.ts";
@@ -18,9 +17,6 @@ export class Stops {
 
 	/** Stops of running runs, by thread: the run's task, who asked, when, and when it was found not ending. */
 	readonly #stops = new Map<string, { readonly taskId: number; readonly by: StopBy; readonly message: string; readonly requestedAt: number; unresponsiveAt?: number; readonly timer: ReturnType<typeof setTimeout> }>();
-	/** Who asked for the last stop of a thread's run, by thread, with that run's task: pi-durable names the task of a run
-	 * that ended stopped (`pi.live.runFailure`), so this is said of that run only. */
-	readonly #last = new Map<string, { readonly taskId: number; readonly by: StopBy }>();
 
 	/** How long a stopped run may take to end before the thread shows it not responding (T3's Claude adapter waits as
 	 * long for a Stop to be confirmed). */
@@ -31,7 +27,6 @@ export class Stops {
 		const taskId = state.view?.docs["pi.live"]?.run?.taskId as number | undefined;
 		if (taskId === undefined || this.#stops.get(threadId)?.taskId === taskId) return;
 		this.clear(threadId);
-		this.#last.set(threadId, { taskId, by });
 		const timer = setTimeout(() => {
 			const stop = this.#stops.get(threadId);
 			if (stop?.timer !== timer) return;
@@ -47,12 +42,6 @@ export class Stops {
 	/** Who asked for the stop that is under way on the thread. */
 	underWay(threadId: string): StopBy | undefined {
 		return this.#stops.get(threadId)?.by;
-	}
-
-	/** Who stopped the thread's run whose task is `taskId`, if that is the run last asked to stop. */
-	last(threadId: string, taskId: number): StopBy | undefined {
-		const last = this.#last.get(threadId);
-		return last?.taskId === taskId ? last.by : undefined;
 	}
 
 	clear(threadId: string): void {
@@ -77,7 +66,6 @@ export class Stops {
 
 	close(): void {
 		for (const threadId of [...this.#stops.keys()]) this.clear(threadId);
-		this.#last.clear();
 	}
 }
 

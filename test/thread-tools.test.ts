@@ -246,15 +246,12 @@ it("thread_cancel stops a thread and its children, and nobody is woken by the st
 	expect((await bridge.projection(child)).projection.runs, "the child did not start again").toHaveLength(1);
 	expect((await bridge.projection("a")).projection.messages.filter((message) => message.text.startsWith("[Report from thread")), "the parent that stopped it is told nothing").toEqual([]);
 
-	// The stopped agent is told with its next message that an agent stopped it, not the user.
+	// The stopped agent's next message is as it was sent: nothing is said of the stop.
 	await bridge.sendMessage({ threadId: grandchild, commandId: "after-cancel", messageId: "after-cancel", text: "What is 1+1?", mode: "queue" });
 	await settled(grandchild, (projection) => projection.messages.some((message) => message.text === "2"));
 	const head = (await f.threads.thread(grandchild))!.head;
 	const asked = (await (await conversation(f.harness, head)).context(BACKGROUND_CONTEXT)).messages.findLast((message) => message.role === "user")!;
-	expect(asked.content).toEqual([
-		{ type: "text", text: "What is 1+1?" },
-		{ type: "text", text: "[Another agent stopped your previous turn before it finished.]", hidden: true },
-	]);
+	expect(asked.content).toBe("What is 1+1?");
 });
 
 it("a person's Stop on a parent stops its children too, and no report of theirs wakes it", { timeout: 60_000 }, async () => {
