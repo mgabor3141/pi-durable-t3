@@ -236,8 +236,8 @@ it("Stop keeps the messages queued behind the run, held until Resume", { timeout
 });
 
 // T3 queues a message sent while Stop is reaching the run ("instead of steering text the agent never receives"); T3's
-// composer sends it as `auto`, a steer here. Only a steer that waited when Stop came is written to the transcript.
-it("a message sent while the run is stopping is kept, held first, not written to the transcript as a steer Stop found waiting", { timeout: 60_000 }, async () => {
+// composer sends it as `auto`, a steer here. Only a steer that waited when Stop came becomes a queued message in its place.
+it("a message sent while the run is stopping is kept, held first", { timeout: 60_000 }, async () => {
 	const { f, thread, bridge } = await setup([defineExtension({ name: "deaf", tools: [deaf("slow", 1_500)] })]);
 	f.model.respond(fauxAssistantMessage([fauxToolCall("slow", {}, { id: "call-1" })], { stopReason: "toolUse" }), fauxAssistantMessage("to the one sent while stopping"));
 	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "go", mode: "start" });

@@ -2,8 +2,7 @@
 // them (remove, edit, send now, promote to a steer), Stop, and "send now" ahead of the queue. Every message is
 // submitted with `onAbort: "keep"` (`Threads.draft`), so Stop's abort leaves the queue where it is.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId, UserEntry, type UserInput } from "@earendil-works/pi-durable";
-import type { JsonValue } from "@earendil-works/chord/json";
+import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
 import { hostError } from "./host-errors.ts";
 import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import type { Thread } from "./thread-records.ts";
@@ -231,61 +230,43 @@ export class ThreadQueue {
 	 * its queued submission, and nothing starts it until the next message or Resume (T3's held queue).
 	 *
 	 * `stop`: a Stop someone asked for. A person's steer that was waiting when Stop came and that the stopped run had not
-	 * read when it ended is written to the transcript after the stopped run, as pi places a message, its submission
-	 * unanswered: a run of its own that nothing answered, which the model reads with whatever runs next and T3's "Edit
-	 * from here" takes back into the composer. T3 0.1.11 cancels such a steer instead, with a notice to send it again
-	 * (`requeueUnreadSteers`). In one commit, once the run has ended, so a host that dies before then keeps the steer
-	 * queued, held. A message sent while the run stops is kept, held first, as T3 queues it to run next. Unlike T3, an
-	 * agent's message (another thread's, a child's report) is kept too: its sender cannot send it again, and a report's
-	 * text is nowhere else. A restart or a provider's limit keeps every steer: it steers the run that follows.
+	 * read when it ended becomes a queued message, held in its place with the others (`#holdSteers`): T3's Edit opens it
+	 * in the composer, Send now starts it, Remove takes it away, and Resume or the next message starts the first. T3
+	 * 0.1.11 cancels such a steer instead, with a notice to send it again (`requeueUnreadSteers`). Once the run has
+	 * ended, so a host that dies before then keeps the steer as it was, held. A message sent while the run stops is kept,
+	 * held first, as T3 queues it to run next. Unlike T3, an agent's message (another thread's, a child's report) is kept
+	 * too, held first: its sender cannot send it again, and a report's text is nowhere else. A restart or a provider's
+	 * limit keeps every steer: it steers the run that follows.
 	 */
 	async abort(input: { threadId: string; conversationId: number }, stop = false): Promise<void> {
 		const conversationId = input.conversationId as ConversationId;
 		const conversation = await this.#threads.harness.conversation(conversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${input.conversationId}`);
-		// Only a run the Stop reached has steers to drop: one waiting with no run (a provider's limit) waits for the run
-		// to go on.
+		// Only a run the Stop reached has steers it will not read: one waiting with no run (a provider's limit) waits for
+		// the run to go on.
 		const live = stop ? await this.#threads.harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT) : undefined;
 		const reached = live?.run !== undefined;
 		// A Stop of a `/compact` (no run): what waits behind it is held for the user to take up again, steers too.
 		const compacting = stop && !reached && (live?.compactions ?? []).some((compaction) => compaction.trigger === "manual");
 		const waiting = reached ? readQueuedInputs((await this.#threads.harness.snapshot(InboxDoc, conversationId, BACKGROUND_CONTEXT))?.items) : [];
-		const dropped = new Set(waiting.filter((item) => item.mode === "steer" && authorOf(item.entry?.data).createdBy === "user").map((item) => item.submissionId));
+		const unread = new Set(waiting.filter((item) => item.mode === "steer" && authorOf(item.entry?.data).createdBy === "user").map((item) => item.submissionId));
 		await conversation.abort(BACKGROUND_CONTEXT);
 		if (compacting) return this.#holdSteers(conversationId);
-		if (dropped.size === 0) return;
-		await this.#threads.harness.commit(async (tx) => {
-			// A message sent since the run ended started a run with the steers: they were read.
-			if ((await tx.doc(LiveDoc, conversationId)).run !== undefined) return;
-			const inbox = await tx.doc(InboxDoc, conversationId);
-			const steers = readQueuedInputs(inbox.items).filter((item) => item.mode === "steer" && dropped.has(item.submissionId));
-			// Each as a boundary places an input (pi-durable's `appendInput`), all at one time, as one boundary places them.
-			const timestamp = Date.now();
-			for (const steer of steers) {
-				const id = steer.submissionId as unknown as SubmissionId;
-				const message = { role: "user" as const, content: steer.content as UserInput, timestamp };
-				const entry =
-					steer.entry === undefined
-						? await tx.appendEntry(UserEntry, conversationId, { model: [message] })
-						: await tx.appendEntry(conversationId, { kind: steer.entry.kind, ...(steer.entry.data === undefined ? {} : { data: steer.entry.data as JsonValue }), model: [message] });
-				tx.placeSubmission(id, entry.id);
-				tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
-				inbox.items.splice(inbox.items.findIndex((item) => item.id === id), 1);
-			}
-		}, BACKGROUND_CONTEXT);
+		if (unread.size > 0) await this.#holdSteers(conversationId, unread);
 	}
 
 	/**
-	 * After a Stop of a `/compact`: every steer that waited for its summary becomes a queued message, held in its place
-	 * with the others (the compaction's end starts nothing, `Threads.compact`). Each is then T3's queued message, which
-	 * its Edit opens in the composer, Send now starts and Remove takes away; Resume or the next message starts the
-	 * first. Unless a message started a run with them meanwhile (the summary landed first).
+	 * Steers no run will read become queued messages, held in their place with the others: after a Stop of a `/compact`,
+	 * every steer that waited for its summary (the compaction's end starts nothing, `Threads.compact`); after a Stop of a
+	 * run, the person's steers it had not read (`only`). Each is then T3's queued message, which its Edit opens in the
+	 * composer, Send now starts and Remove takes away; Resume or the next message starts the first. Unless a message
+	 * started a run with them meanwhile (the summary landed first, or a message came once the run had ended).
 	 */
-	async #holdSteers(conversationId: ConversationId): Promise<void> {
+	async #holdSteers(conversationId: ConversationId, only?: ReadonlySet<number>): Promise<void> {
 		await this.#threads.harness.commit(async (tx) => {
 			if ((await tx.doc(LiveDoc, conversationId)).run !== undefined) return;
 			for (const item of (await tx.doc(InboxDoc, conversationId)).items) {
-				if (item.mode !== "steer") continue;
+				if (item.mode !== "steer" || (only !== undefined && !only.has(item.id as unknown as number))) continue;
 				item.mode = "followUp";
 				const data = item.entry?.data;
 				if (data === undefined || data === null || typeof data !== "object" || Array.isArray(data)) continue;

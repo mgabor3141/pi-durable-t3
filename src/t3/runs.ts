@@ -243,9 +243,8 @@ export function groupRuns(entries: readonly EntryRecord[]): RunDraft[] {
 			const sent = sentAs(entry.data);
 			// A steer is a step of the run it was sent into whenever that run placed it: at a tool round, or at its end,
 			// where pi goes on with the steer in the same run (the task that wrote the run's last answer placed it). A
-			// message placed by its own admission started a run of its own, and so did a steer a Stop found waiting, which
-			// no task placed either (`ThreadQueue.abort`): nothing answered that run. Sent to follow, a message is a run of
-			// its own. An entry with no record is a steer only where it landed: at a completed tool round.
+			// message placed by its own admission started a run of its own. Sent to follow, a message is a run of its own.
+			// An entry with no record is a steer only where it landed: at a completed tool round.
 			const steers =
 				current !== undefined &&
 				(sent === undefined
