@@ -213,6 +213,14 @@ it("agentSessions.scan answers an empty scan truthfully (onboarding step 3); the
 		expect(import_.exit?._tag, "the refusal is a failure, not a success").toBe("Failure");
 		expect(dieCause?._tag, "a refusal dies").toBe("Die");
 		expect(String(dieCause?.defect?.message), "the refusal names why").toMatch(/not supported/i);
+
+		// T3 0.1.12's Labs → Workflows: refused by name, as no workflow runs here; turning it off is a plain write.
+		const workflows = exitError(await ws.ws.call("server.updateSettings", { patch: { workflowsEnabled: true } }), "workflows on");
+		expect(workflows).toMatchObject({ _tag: "ServerSettingsError" });
+		expect(JSON.stringify(workflows)).toContain("Workflows are not supported by pi-durable-t3");
+		expect(exitValue(await ws.ws.call("server.updateSettings", { patch: { workflowsEnabled: false } }), "workflows off")).toMatchObject({ workflowsEnabled: false });
+		// T3 0.1.12's mode picker: no setting here keeps a mode from running.
+		expect(exitValue(await ws.ws.call("server.getProviderRuntimeModeLimits", { instanceId: "pi", cwd: root }), "mode limits")).toEqual({ limits: [] });
 	} finally {
 		ws?.ws.close();
 		host.child.kill("SIGKILL");

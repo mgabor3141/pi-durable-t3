@@ -5,6 +5,10 @@
 export const TEXT_GENERATORS_UNSUPPORTED =
 	"Text generators are not supported by pi-durable-t3. Add the model to pi (its models.json) and pick it as the text generation model.";
 
+/** T3 0.1.12's workflows (Settings → Labs → Workflows): multi-step runs from files in the T3 home, which this host does
+ * not run. Turned on, the web app would offer a workflows page whose every call is refused. */
+export const WORKFLOWS_UNSUPPORTED = "Workflows are not supported by pi-durable-t3: it runs no workflow files.";
+
 const UNSUPPORTED: Record<string, string> = {
 	"thread.user-input.dismiss": "There is no question of that id to dismiss.",
 	"provider.switch": "pi is the only provider.",

@@ -58,7 +58,7 @@ const isAssetAccessError = Schema.is(AssetAccessError);
 import type { PreviewSessions } from "./preview.ts";
 import type { WsHandlers, WsItem, WsPayload, WsSuccess } from "./ws-types.ts";
 import { attachmentRecords, clientProvenance, dispatchCommand } from "./dispatch.ts";
-import { TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage } from "./unsupported.ts";
+import { TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
 import type { SecretRequests } from "./secret-requests.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import { messageOf } from "../host-errors.ts";
@@ -297,6 +297,9 @@ export function makeRpcLayer(deps: RpcDeps) {
 		// Onboarding step 3 scans each environment for importable agent sessions. This host has none to import — the
 		// agent's conversations live in pi-durable, not in a Codex/Claude home directory — so it is answered truthfully
 		// with an empty scan. The rest of `agentSessions.*` (import) stays refused (capabilities.md).
+		// T3 0.1.12's mode picker asks which of a provider's modes the settings keep from running in a folder. pi offers
+		// full access alone (`supportedRuntimeModes`), and no setting here limits it: none.
+		"server.getProviderRuntimeModeLimits": () => Effect.succeed({ limits: [] }),
 		"agentSessions.scan": () => Effect.sync(() => ({ candidates: [], scannedAt: new Date().toISOString() })),
 		// T3's settings write, replicated (design.md): a PATCH merged into the current settings, optionally with one
 		// provider-instance mutation applied to the same snapshot.
@@ -307,6 +310,8 @@ export function makeRpcLayer(deps: RpcDeps) {
 					const patch = input?.patch ?? {};
 					// Saved, a text generator would be offered as the text generation model and never run (unsupported.ts).
 					if (Object.keys(patch.textGenerators ?? {}).length > 0) throw new Error(TEXT_GENERATORS_UNSUPPORTED);
+					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
+					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
 					return input?.providerInstanceMutation === undefined ? settings.update(patch) : settings.updateProviderInstance(input.providerInstanceMutation, patch);
 				},
 				// Build the contract's own class: `settingsPath` and `operation` are required, so a hand-rolled literal fails

@@ -1,4 +1,4 @@
-// T3's orchestrator MCP toolkit (apps/server/src/mcp/toolkits/orchestrator/tools.ts at v0.1.11), copied as it is so the
+// T3's orchestrator MCP toolkit (apps/server/src/mcp/toolkits/orchestrator/tools.ts at v0.1.13), copied as it is so the
 // tool names, descriptions, schemas and annotations an agent sees are T3's. One exception: `schedule_task` keeps
 // v0.1.9's description. Its first sentence is how an integrator's tool catalog names the tool in the system prompt
 // (claw's codemode section), and 0.1.11 reworded it without a change of meaning; the one change that matters, that only
@@ -117,7 +117,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks. Claude/OpenCode only.",
+    "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -175,7 +175,7 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Ask for one secret per single-line card; never combine values. Open it, don\'t offer it. Returns one-use `secretRef`, or `delivery: "file"` a file read only in its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`. Never from an old thread.',
+    'Ask for secrets in a private card, one value per single-line input; never combine values in one. Open it, don\'t offer it. Returns one-use `secretRef`, or `delivery: "file"` a file read only in its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`. Never from an old thread.',
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,
@@ -301,7 +301,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadInterruptTool,
 );
 
-// T3's project toolkit (apps/server/src/mcp/toolkits/project/tools.ts at v0.1.11), the same way: T3's names,
+// T3's project toolkit (apps/server/src/mcp/toolkits/project/tools.ts at v0.1.13), the same way: T3's names,
 // descriptions, schemas and annotations, its server dependencies removed. Left out: `t3_project_clone` (a git clone;
 // this host has no git) and `t3_thread_launch` (`create_threads` starts threads here).
 const projectShared = {
@@ -366,7 +366,7 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 
 export const ProjectToolkit = Toolkit.make(ProjectListTool, ProjectReadTool, ProjectCreateTool, ProjectUpdateTool, ProjectDeleteTool);
 
-// From T3's thread toolkit (apps/server/src/mcp/toolkits/thread/tools.ts at v0.1.11), the same way: the four tools this
+// From T3's thread toolkit (apps/server/src/mcp/toolkits/thread/tools.ts at v0.1.13), the same way: the four tools this
 // host does, `t3_thread_organize`, `t3_pending_request`, `t3_queue` and `run_scheduled_task_now`. Left out:
 // `t3_thread_search` (an agent here has `thread_search`), `t3_thread_configure` (its values come from
 // `orchestrator_capabilities`, not served) and `t3_thread_transfer` (fork and merge-back).
