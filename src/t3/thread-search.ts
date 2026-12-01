@@ -1,5 +1,5 @@
 // T3's thread search (`orchestration.searchThreads`), replicated from `apps/server/src/orchestration-v2/ThreadSearch.ts`
-// (`search`) and `messageSearchIndex.ts` at v0.1.11, with T3's own matcher and ranking (`@t3tools/shared/paletteSearch`,
+// (`search`) and `messageSearchIndex.ts` at v0.1.13, with T3's own matcher and ranking (`@t3tools/shared/paletteSearch`,
 // vendored). T3 answers from a SQLite trigram index of every message; this host answers from the same rules over the
 // threads layer's conversations (design.md, replication rule): a pure function over the candidate messages, so a test
 // drives the semantics directly.
@@ -24,6 +24,7 @@
 
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { foldSearchQuery, messageMatcher, messageSearchTokens, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import type { ThreadOpens } from "../thread-records.ts";
 import type { ContentBlock, EntryRecord } from "./model-types.ts";
 import { authorOf, firstMessage, isAssistantEntry, isUserEntry, messageIdOf } from "./runs.ts";
@@ -83,16 +84,23 @@ export const textOf = (content: string | ContentBlock[] | undefined): string =>
 		: (content ?? []).flatMap((block) => (block.type === "text" && block.hidden !== true ? [block.text] : [])).join("");
 
 // T3's `readableSearchText` (messageSearchIndex.ts): a file mention stores `__init__.py` as `[\_\_init\_\_.py](...)`,
-// and search finds the name as typed.
+// and search finds the name as typed. Since 0.1.13 the composer also escapes `~`, `&` and `\`, and brackets as `&#91;`
+// and `&#93;`; a label that decoding changes stands for its link as the bare label.
 const LINK_LABEL = /(!?\[)([^\]\n]*)(\]\([^)\s]*\))/g;
 // T3's `MARKDOWN_LINK` (ThreadSearch.ts): a thread shows a link as its text, so a match in the address is not one.
 const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\s]*\)/g;
 
-/** A message's text as search reads it: an assistant quote as its words, a link as its unescaped label. */
+/** A message's text as search reads it: an assistant quote as its words, a link as its unescaped label, and (T3
+ * 0.1.12) a webhook URL with its token withheld, so neither a match nor a snippet shows one. */
 const searchText = (text: string): string =>
-	assistantCitationsToPlainText(text)
-		.replace(LINK_LABEL, (_link, open: string, label: string, close: string) => open + label.replace(/\\([*_])/g, "$1") + close)
-		.replace(MARKDOWN_LINK, "$1");
+	withoutWebhookUrlToken(
+		assistantCitationsToPlainText(text)
+			.replace(LINK_LABEL, (link: string, _open: string, label: string) => {
+				const decoded = label.replace(/\\([\\*_~&])|&#9(1|3);/g, (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"));
+				return decoded === label ? link : decoded;
+			})
+			.replace(MARKDOWN_LINK, "$1"),
+	);
 
 /** A searchable candidate from an entry, or `undefined` when it is not a user/assistant message or is the
  * attachment-only placeholder. A user-role message an agent wrote is marked `byAgent`. The committed entries a scan
@@ -127,7 +135,8 @@ export function buildSearchSnippet(text: string, matchStart: number): string {
 	// Cut between characters, not inside an emoji's surrogate pair.
 	if (isLowSurrogate(text.charCodeAt(start))) start++;
 	// Collapsing whitespace shortens the text, so read more of it.
-	const rawEnd = Math.min(text.length, start + SNIPPET_LENGTH * 2);
+	let rawEnd = Math.min(text.length, start + SNIPPET_LENGTH * 2);
+	if (isLowSurrogate(text.charCodeAt(rawEnd))) rawEnd++;
 	const shown = text
 		.slice(start, rawEnd)
 		.replace(/\*\*|`+/g, "")

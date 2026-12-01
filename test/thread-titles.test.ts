@@ -15,6 +15,7 @@ import type { TitleThread, TitleThreadRequest } from "../src/t3/config.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { scheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
 import { USER_ENTRY_KINDS } from "../src/t3/runs.ts";
+import { failureMessage } from "../src/t3/thread-titles.ts";
 import { conversation, makeThreads, restart, type ThreadsFixture, bridgeConfig } from "./threads-harness.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -358,3 +359,9 @@ it("regenerating a thread with no messages of its own fails, saying so", async (
 	expect(shell(bridge, threadId)).toMatchObject({ title: "New thread", titleRegeneration: null, lastTitleRegeneration: { status: "failed", message: "This thread has no messages to title yet.", requestId: "g1" } });
 	expect(calls).toHaveLength(0);
 }, 30_000);
+
+it("a failure's message is not cut inside a surrogate pair (T3 0.1.12)", () => {
+	expect(failureMessage(new Error(`${"x".repeat(298)}😀 and more`))).toBe(`${"x".repeat(298)}…`);
+	expect(failureMessage(new Error(`${"x".repeat(297)}😀 and more`))).toBe(`${"x".repeat(297)}😀…`);
+	expect(failureMessage(new Error("short"))).toBe("short");
+});

@@ -48,6 +48,14 @@ describe("matching, word by word as T3 matches", () => {
 		const mention = searchCandidate(entry({ text: "open [\\_\\_init\\_\\_.py](/repo/pkg/__init__.py)" }), "a", "p")!;
 		expect(mention.text).toBe("open __init__.py");
 		expect(ids([mention], "__init__.py")).toEqual(["a"]);
+		// T3 0.1.13's composer escapes brackets as entities and `~`, `&` and `\` with a backslash.
+		expect(searchCandidate(entry({ text: "see [a&#91;1&#93; \\~ b\\&c \\\\d](/x)" }), "a", "p")!.text).toBe("see a[1] ~ b&c \\d");
+	});
+
+	it("withholds a webhook URL's token, so neither a match nor a snippet shows it (T3 0.1.12)", () => {
+		const hook = searchCandidate(entry({ text: "post to https://h.example/api/hooks/task-1/s3cretTok3n now" }), "a", "p")!;
+		expect(hook.text).toBe("post to https://h.example/api/hooks/task-1/[withheld] now");
+		expect(ids([hook], "s3cretTok3n")).toEqual([]);
 	});
 });
 
@@ -135,6 +143,11 @@ describe("ranking across threads, as T3's clients rank message matches", () => {
 describe("snippet (T3's buildSearchSnippet)", () => {
 	it("the whole text when short, whitespace collapsed and emphasis and code marks dropped", () => {
 		expect(buildSearchSnippet("  hello\n  **world** `x`\t", 10)).toBe("hello world x");
+	});
+
+	it("does not cut the text it reads inside a surrogate pair (T3 0.1.12)", () => {
+		const text = `needle${" ".repeat(473)}😀 tail`;
+		expect(buildSearchSnippet(text, 0)).toBe("needle 😀…");
 	});
 
 	it("starts a few words before the match, cut at 240 characters with ellipses", () => {

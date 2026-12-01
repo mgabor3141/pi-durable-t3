@@ -16,7 +16,7 @@ import { afterEach, expect, it } from "vitest";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
 import { scheduledTaskOf } from "../src/t3/scheduled-message.ts";
 import { ScheduledTasks, SECRET_REF_UNSUPPORTED, type ScheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
-import type { WebhookTriggerRequest } from "../src/t3/task-webhooks.ts";
+import { loggedPrompt, type WebhookTriggerRequest } from "../src/t3/task-webhooks.ts";
 import { makeThreads } from "./threads-harness.ts";
 import { connectMeasured, succeeded } from "./transfer.ts";
 import { until } from "./wait.ts";
@@ -297,7 +297,7 @@ it("the route: T3's URL, statuses and outcome header, into a real thread", { tim
 		expect([large.status, large.headers.get("x-t3-hook-outcome")]).toEqual([413, "body_too_large"]);
 
 		f.model.respond(fauxAssistantMessage("Deployed."));
-		const accepted = await fetch(url, { method: "POST", body, headers: signed });
+		const accepted = await fetch(url, { method: "POST", body, headers: { ...signed, cookie: "t3_session=browser" } });
 		expect([accepted.status, accepted.headers.get("x-t3-hook-outcome")]).toEqual([202, "accepted"]);
 		const { deliveryId } = (await accepted.json()) as { deliveryId: string };
 		// The run is a thread with the rendered prompt as its first message, answered.
@@ -315,6 +315,8 @@ it("the route: T3's URL, statuses and outcome header, into a real thread", { tim
 		expect(listed.deliveries.map((delivery) => [delivery.outcome, delivery.signatureVerified])).toEqual([["accepted", true], ["rejected_signature", false]]);
 		const one = succeeded<{ delivery: { headers: Record<string, string>; body: string } }>(await ws.call("scheduledTasks.getWebhookDelivery", { id: saved.task.id, deliveryId }), "get");
 		expect(one.delivery).toMatchObject({ body, headers: { "x-signature": "[redacted]" } });
+		// A sender uses no cookies: the request a task reads carries none (T3 0.1.12).
+		expect(Object.keys(one.delivery.headers)).not.toContain("cookie");
 		const rotated = succeeded<{ task: { webhook: { url: string } } }>(await ws.call("scheduledTasks.rotateWebhookToken", { id: saved.task.id }), "rotate");
 		expect(rotated.task.webhook.url).not.toBe(url);
 		expect((await fetch(url, { method: "POST", body, headers: signed })).status).toBe(404);
@@ -322,4 +324,11 @@ it("the route: T3's URL, statuses and outcome header, into a real thread", { tim
 	} finally {
 		await t3.close();
 	}
+});
+
+it("the delivery log keeps 64 KB of a prompt, not cut inside a surrogate pair (T3 0.1.12)", () => {
+	const limit = 64 * 1024;
+	expect(loggedPrompt(`${"x".repeat(limit - 1)}😀`)).toBe("x".repeat(limit - 1));
+	expect(loggedPrompt(`${"x".repeat(limit - 2)}😀y`)).toBe(`${"x".repeat(limit - 2)}😀`);
+	expect(loggedPrompt("short")).toBe("short");
 });

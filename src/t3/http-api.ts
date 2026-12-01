@@ -572,7 +572,8 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			if (Option.isNone(read) || read.value.byteLength > WEBHOOK_MAX_BODY_BYTES) return hookAnswer(413, { error: "body_too_large" }, "body_too_large");
 			const body = read.value;
 			const headers: Record<string, string> = {};
-			for (const [name, value] of Object.entries(request.headers)) if (typeof value === "string") headers[name.toLowerCase()] = value;
+			// T3 0.1.12: a webhook sender uses no cookies, so the request a task reads carries none (the browser's session).
+			for (const [name, value] of Object.entries(request.headers)) if (typeof value === "string" && name.toLowerCase() !== "cookie") headers[name.toLowerCase()] = value;
 			const queryIndex = request.url.indexOf("?");
 			const result = yield* Effect.promise(() =>
 				deps.scheduledTasks

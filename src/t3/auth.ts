@@ -159,6 +159,9 @@ export class AuthStore {
 	/** Live WebSocket connections per session id (a session may hold more than one). */
 	readonly #connected = new Map<string, number>();
 	readonly #listeners = new Set<(change: AccessChange) => void>();
+	/** How many times "revoke all others" has run since this process started (T3 0.1.12's `otherSessionRevocationCount`):
+	 * an MCP sign-in approved before one is refused its token. */
+	#otherSessionRevocations = 0;
 
 	constructor(dir: string, options: { tokenTtlSeconds: number }) {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -367,8 +370,13 @@ export class AuthStore {
 		return this.revokeClientSession(session.id);
 	}
 
+	get otherSessionRevocationCount(): number {
+		return this.#otherSessionRevocations;
+	}
+
 	/** Revoke every session but this one; the count the response carries. */
 	revokeOtherClientSessions(currentSessionId: string): number {
+		this.#otherSessionRevocations += 1;
 		const now = Date.now();
 		const data = this.#read();
 		const removed = data.tokens.filter((token) => token.id !== currentSessionId && token.expiresAt > now);

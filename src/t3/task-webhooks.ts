@@ -16,6 +16,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDocFamily, type Harness } from "@earendil-works/pi-durable";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS, type ScheduledTask, type ScheduledTaskWebhookDelivery, type ScheduledTaskWebhookDeliverySummary, type ScheduledTaskWebhookSignature } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "@t3tools/t3-server/webhookFilter";
 import { redactHeaders, redactQuery, renderWebhookPrompt, type WebhookRequest } from "@t3tools/t3-server/webhookTemplate";
 import type { Logger } from "./logging.ts";
@@ -33,6 +34,9 @@ const FILTERED_DELIVERY_RETENTION = 20;
 const QUIET_LOG_PER_MINUTE = 10;
 const LOG_BODY_LIMIT = 64 * 1024;
 const LOG_PROMPT_LIMIT = 64 * 1024;
+/** The prompt as the delivery log keeps it: at most 64 KB, not cut inside a surrogate pair (T3 0.1.12's
+ * `loggedWebhookPrompt`). */
+export const loggedPrompt = (prompt: string): string => prompt.slice(0, splitsSurrogatePair(prompt, LOG_PROMPT_LIMIT) ? LOG_PROMPT_LIMIT - 1 : LOG_PROMPT_LIMIT);
 const MAX_QUEUED_PER_TASK = 20;
 const RATE_LIMIT_PER_MINUTE = 60;
 const REPLAY_KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -283,7 +287,7 @@ export class TaskWebhooks {
 					this.#update(taskId, (stored) => {
 						const delivery = stored.deliveries.find((candidate) => candidate.id === pending.deliveryId);
 						if (delivery === undefined) return;
-						Object.assign(delivery, { outcome, missingFields: [...(details.missing ?? [])], renderedPrompt: details.renderedPrompt?.slice(0, LOG_PROMPT_LIMIT) ?? null, error: details.error ?? null });
+						Object.assign(delivery, { outcome, missingFields: [...(details.missing ?? [])], renderedPrompt: details.renderedPrompt === undefined ? null : loggedPrompt(details.renderedPrompt), error: details.error ?? null });
 						delete (delivery as { pendingWindow?: boolean }).pendingWindow;
 					});
 				if (current === undefined || current.schedule.type !== "webhook" || !current.enabled) {
@@ -426,6 +430,6 @@ function deliveryRecord(
 		...(details.pendingWindow === true ? { pendingWindow: true } : {}),
 		missingFields: [...(details.missing ?? [])],
 		error: details.error ?? null,
-		renderedPrompt: details.renderedPrompt?.slice(0, LOG_PROMPT_LIMIT) ?? null,
+		renderedPrompt: details.renderedPrompt === undefined ? null : loggedPrompt(details.renderedPrompt),
 	} as unknown as Delivery;
 }

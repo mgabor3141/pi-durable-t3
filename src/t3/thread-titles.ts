@@ -12,16 +12,20 @@ type Core = Pick<BridgeCore, "config" | "log" | "store" | "thread" | "acquire" |
  * failed). In memory, as the request it answers is. */
 export type TitleRegenerationOutcome = { readonly status: "renamed" | "unchanged" | "failed"; readonly message?: string; readonly requestId: string; readonly completedAt: number };
 
-/** T3's `failureMessage`: the last line of what went wrong, at most 300 characters. */
+/** T3's `failureMessage`: the last line of what went wrong, at most 300 characters, not cut inside a surrogate pair
+ * (0.1.12). */
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
-function failureMessage(error: unknown): string {
+export function failureMessage(error: unknown): string {
 	const detail = (error instanceof Error ? error.message : String(error))
 		.split("\n")
 		.map((line) => line.trim())
 		.filter((line) => line.length > 0)
 		.at(-1);
 	if (detail === undefined) return "Title generation failed.";
-	return detail.length > MAX_FAILURE_MESSAGE_LENGTH ? `${detail.slice(0, MAX_FAILURE_MESSAGE_LENGTH - 1)}…` : detail;
+	if (detail.length <= MAX_FAILURE_MESSAGE_LENGTH) return detail;
+	const keep = MAX_FAILURE_MESSAGE_LENGTH - 1;
+	const last = detail.charCodeAt(keep - 1);
+	return `${detail.slice(0, keep - (last >= 0xd800 && last <= 0xdbff ? 1 : 0))}…`;
 }
 
 export class ThreadTitles {

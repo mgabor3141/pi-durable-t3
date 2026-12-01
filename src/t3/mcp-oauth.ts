@@ -180,6 +180,8 @@ interface PendingCode {
 	readonly resource: string;
 	readonly access: AuthMcpClientAccess;
 	readonly expiresAtMs: number;
+	/** How many times "revoke all others" had run when it was approved (T3 0.1.12's `approvedAtRevocationCount`). */
+	readonly approvedAtRevocationCount: number;
 }
 
 const base64Url = (value: string | Buffer) => Buffer.from(value).toString("base64url");
@@ -285,6 +287,9 @@ export class McpOAuth {
 	/** The redirect that carries a fresh code. Throws `McpOAuthPageError` with the message to show. */
 	approve(input: { session: StoredToken | undefined; authorization: AuthorizationRequest; decision: ApprovalDecision }): string {
 		const { decision, authorization } = input;
+		// Read before the approver is checked, as T3 0.1.12 reads it: "revoke all others" ends this sign-in whether it lands
+		// before the check or after the code is handed out.
+		const approvedAtRevocationCount = this.#auth.otherSessionRevocationCount;
 		if (decision._tag === "pairing-code") {
 			const refused = this.#auth.consumeMcpApprovalCode(decision.code, decision.access);
 			if (refused !== undefined) throw new McpOAuthPageError(APPROVAL_CODE_MESSAGES[refused]);
@@ -314,6 +319,7 @@ export class McpOAuth {
 			resource: authorization.resource,
 			access: decision.access,
 			expiresAtMs: now + AUTHORIZATION_CODE_TTL_MS,
+			approvedAtRevocationCount,
 		});
 		return redirectWith(authorization.redirectUri, { code, state: authorization.state, iss: authorization.issuer });
 	}
@@ -344,7 +350,8 @@ export class McpOAuth {
 			pending.redirectUri !== redirectUri ||
 			pending.resource !== urls.resource ||
 			!sameResource(urls, token.resource) ||
-			!pkceVerifies(verifier, pending.codeChallenge)
+			!pkceVerifies(verifier, pending.codeChallenge) ||
+			pending.approvedAtRevocationCount !== this.#auth.otherSessionRevocationCount
 		) {
 			throw new McpTokenRefusal("invalid_grant", "The authorization code is invalid or expired.");
 		}

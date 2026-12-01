@@ -211,6 +211,12 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 	const withBearer = await run(client.mcpOAuth.approval({ headers: bearer, payload: authorization }));
 	expect(withBearer.oneClickAccess).toEqual(["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"]);
 	expect((await run(client.mcpOAuth.decision({ headers: bearer, payload: { authorization, decision: { _tag: "browser-session", access: "auto", csrfToken: withBearer.csrfToken } } }))).redirectTo).toContain("code=");
+	// T3 0.1.12: "Revoke all others" also ends a sign-in approved before it, whose code is then refused its token.
+	const approvedBefore = new URL((await run(decide({ _tag: "pairing-code", access: "read-only", code: pairCode(root) }))).redirectTo).searchParams.get("code")!;
+	await run(client.auth.revokeOtherClients({ headers: bearer }));
+	expect(await failure(exchange(approvedBefore, verifier))).toMatchObject({ name: "AuthMcpTokenError", error: "invalid_grant", error_description: "The authorization code is invalid or expired." });
+	const approvedAfter = new URL((await run(decide({ _tag: "pairing-code", access: "read-only", code: pairCode(root) }))).redirectTo).searchParams.get("code")!;
+	expect(await run(exchange(approvedAfter, verifier))).toMatchObject({ token_type: "Bearer" });
 
 	// The web app's trace upload: authenticated, then dropped (T3 with no OTLP endpoint configured).
 	const traces = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${PORT}/api/observability/v1/traces`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" });

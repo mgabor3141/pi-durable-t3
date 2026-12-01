@@ -456,7 +456,9 @@ export class ScheduledTasks {
 		// thread here can do (`freshContext`, dispatch.ts): refused on save, not run as something else.
 		const threadMode = resolveThreadMode(input, existing);
 		if (threadMode === "fresh_session") throw taskError(FRESH_SESSION_UNSUPPORTED, id);
-		const keptThreadId = input.threadId ?? existing?.threadId ?? null;
+		// Omitted or null keeps the stored thread, which a first run may have bound since the form opened; T3 0.1.12's
+		// `unbindThread` says the user cleared it, so the next run starts one.
+		const keptThreadId = input.threadId ?? (input.unbindThread === true ? null : (existing?.threadId ?? null));
 		// A bound thread belongs to its project, so moving the task leaves it for a new one.
 		const movedOffThread = existing !== undefined && existing.projectId !== input.projectId && keptThreadId === existing.threadId;
 		const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;

@@ -140,6 +140,9 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await tasks.tick();
 		expect(calls.filter((call) => call.kind === "queue").map((call) => call.threadId)).toEqual(["t-made"]);
 		expect((await tasks.upsert(input({ id: one.id, requireExisting: true, title: "Renamed" }))).task).toMatchObject({ threadId: "t-made", threadMode: "continue" });
+		// Clearing the thread in the form (T3 0.1.12's `unbindThread`) unbinds it: the next run makes another.
+		expect((await tasks.upsert(input({ id: one.id, requireExisting: true, threadId: null, unbindThread: true }))).task).toMatchObject({ threadId: null, threadMode: "continue" });
+		expect((await tasks.upsert(input({ id: one.id, requireExisting: true, threadId: "t-made" as never }))).task).toMatchObject({ threadId: "t-made", threadMode: "continue" });
 		// Switching to new threads unbinds it; naming a thread on such a task continues that thread.
 		expect((await tasks.upsert(input({ id: one.id, requireExisting: true, threadMode: "new_thread" }))).task).toMatchObject({ threadId: null, threadMode: "new_thread" });
 		expect((await tasks.upsert(input({ id: one.id, requireExisting: true, threadId: "t-made" as never }))).task).toMatchObject({ threadId: "t-made", threadMode: "continue" });
