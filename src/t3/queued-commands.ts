@@ -142,9 +142,10 @@ export class QueuedCommands {
 					afterRun: async (_run, api, context) => {
 						const inbox = await api.snapshot(InboxDoc, api.conversationId, context);
 						const queued = readQueuedInputs(inbox?.items);
-						// The message a run's end places next: a steer before any follow-up.
-						const next = queued.find((item) => item.mode === "steer") ?? queued[0];
-						const command = next === undefined || next.mode !== "followUp" ? undefined : queuedCommand(next.text);
+						// The first queued message, which a run's end places next, with every steer that waits: a command there is
+						// taken out first (the steers then run on its outcome), or it would be placed with them as a prompt.
+						const next = queued.find((item) => item.mode === "followUp");
+						const command = next === undefined ? undefined : queuedCommand(next.text);
 						if (next === undefined || command === undefined) return undefined;
 						return { tasks: [hookTask(QueuedCommandsTask, { submissionId: next.submissionId })] };
 					},

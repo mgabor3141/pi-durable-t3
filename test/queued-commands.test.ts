@@ -143,6 +143,25 @@ it("a queued /compact that is removed does nothing; one sent now moves to the fr
 	expect(requests.at(-1)!.at(-1)).toBe("user:three");
 });
 
+it("a queued /compact behind a steer read at the end of the answer compacts first, and the steer runs on the summary", { timeout: 60_000 }, async () => {
+	const { f, thread, send, answer, requests, kinds, queued, twoLongTurns } = await setup();
+	await twoLongTurns();
+	const working = gated("two" + long);
+	f.model.respond(answer(working.step as never), answer("## Goal\nsummarized"), answer("after"));
+	await send("two");
+	await until("the run", () => requests.length === 3);
+	await send("/compact", "queue");
+	await send("a steer", "steer");
+	working.release();
+	await until("the compaction", async () => (await kinds()).includes("pi.compaction"));
+	await until("the queue to empty", async () => (await queued()).length === 0);
+	await idle(f.harness, thread.head);
+	expect(requests.flat().some((line) => line.startsWith("user:/compact")), "the model never saw /compact as a message").toBe(false);
+	// The steer was answered after the compaction, on its summary.
+	expect(requests.at(-1)![0]).toMatch(/^user:The conversation history before/);
+	expect(requests.at(-1)!.at(-1)).toBe("user:a steer");
+});
+
 it("a queued command sent now while a compaction runs is answered at once: nothing would take it off the front of the queue", { timeout: 60_000 }, async () => {
 	const { f, bridge, thread, send, answer, requests, kinds, queued, twoLongTurns } = await setup();
 	await twoLongTurns();
