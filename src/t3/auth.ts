@@ -359,6 +359,14 @@ export class AuthStore {
 		return true;
 	}
 
+	/** T3 0.1.13's `revokeMcpClientToken` (RFC 7009): the holder of an MCP client's access token ends its session. Any
+	 * other token, or one that is unknown, expired or revoked already, revokes nothing. */
+	revokeMcpClientToken(token: string): boolean {
+		const session = this.#findByToken(token);
+		if (session?.subject !== MCP_CLIENT_SUBJECT || session.method !== "bearer-access-token") return false;
+		return this.revokeClientSession(session.id);
+	}
+
 	/** Revoke every session but this one; the count the response carries. */
 	revokeOtherClientSessions(currentSessionId: string): number {
 		const now = Date.now();

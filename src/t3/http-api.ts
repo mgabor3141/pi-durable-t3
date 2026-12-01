@@ -506,6 +506,15 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 						return yield* Effect.fail(new AuthMcpTokenError({ error: error.error, error_description: error.description }));
 					}
 				}),
+			)
+			// T3 0.1.13's revocation (RFC 7009): a client signing out ends its session. An unknown or already revoked token
+			// gets the same 200 as one revoked (RFC 7009 2.2).
+			.handle("revoke", ({ payload }) =>
+				Effect.gen(function* () {
+					yield* noStore;
+					if (payload.token === undefined) return;
+					if (auth.revokeMcpClientToken(Redacted.value(payload.token))) log.info("MCP client signed out");
+				}),
 			),
 	);
 	// T3 Connect is not served by this host.
@@ -601,8 +610,12 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 		handlers.handleRaw("webhookPost", webhook).handleRaw("webhookPut", webhook).handleRaw("webhookPatch", webhook).handleRaw("webhookGet", webhook),
 	);
 
+	// T3 0.1.12's pairing of a linking environment's client over its peer link. This host advertises no
+	// `linkClientPairing`, so no linking environment asks.
+	const peerLink = HttpApiBuilder.group(EnvironmentHttpApi, "peerLink", (handlers) => handlers.handleRaw("clientPairing", () => unsupported("peerLink.clientPairing")));
+
 	return HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
-		Layer.provide([metadata, authGroup, orchestration, projects, pullRequests, mcpOAuth, voice, connect, webhooks]),
+		Layer.provide([metadata, authGroup, orchestration, projects, pullRequests, mcpOAuth, voice, connect, webhooks, peerLink]),
 		// T3 caps the size of an audio upload with this middleware. No audio is read here, so it passes requests on.
 		Layer.provide(Layer.succeed(EnvironmentVoiceBodyLimit, (httpEffect) => httpEffect)),
 		Layer.provide(authenticatedAuth),

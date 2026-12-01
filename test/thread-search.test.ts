@@ -4,7 +4,8 @@
 // and the limit. A test over candidates drives the rules directly, without a Harness.
 import { describe, expect, it } from "vitest";
 import type { EntryRecord } from "../src/t3/model-types.ts";
-import { buildSearchSnippet, searchCandidate, searchThreads, type SearchCandidate, type SearchSubject } from "../src/t3/thread-search.ts";
+import { readFileSync } from "node:fs";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, buildSearchSnippet, searchCandidate, searchThreads, type SearchCandidate, type SearchSubject } from "../src/t3/thread-search.ts";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -65,6 +66,13 @@ describe("which messages are searched", () => {
 		expect(searchCandidate(entry({ text: "a report", data: { createdBy: "agent", creationSource: "mcp" } }), "t", "p")).toMatchObject({ source: "user", byAgent: true });
 		expect(searchCandidate(entry({ text: "hello" }), "t", "p")?.byAgent).toBeUndefined();
 		expect(searchCandidate(entry({ text: "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]" }), "t", "p")).toBeUndefined();
+		expect(searchCandidate(entry({ text: "Ultrathink:\n[User attached one or more files without additional text. Respond using the conversation context and the attached files.]" }), "t", "p")).toBeUndefined();
+	});
+	it("the placeholder is T3's own text (copied from the vendored module, which this host cannot load)", () => {
+		const source = readFileSync(new URL("../vendor/shared/src/composerContextReferences.ts", import.meta.url), "utf8");
+		const declared = /export const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT =\s*("(?:[^"\\]|\\.)*");/.exec(source)?.[1];
+		expect(declared).toBeDefined();
+		expect(JSON.parse(declared!)).toBe(ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
 	});
 });
 

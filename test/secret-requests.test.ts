@@ -70,6 +70,9 @@ it("asks with T3's card, saves the answer by name, and keeps the value out of th
 	// An answer for another thread, or for no waiting card, is refused with T3's reasons.
 	await expect(requests.answer({ threadId: ThreadId.make("other"), turnItemId: TurnItemId.make("ti-tcall-1"), answer: { type: "save", secret: SECRET } })).rejects.toMatchObject({ reason: "not_found" });
 	await expect(requests.answer({ threadId: ThreadId.make("t"), turnItemId: TurnItemId.make("ti-tnope"), answer: { type: "decline" } })).rejects.toBeInstanceOf(SecretRequestError);
+	// T3 0.1.12's answer of one value per field: this card asks for one value, so it is refused and nothing is saved.
+	await expect(requests.answer({ threadId: ThreadId.make("t"), turnItemId: TurnItemId.make("ti-tcall-1"), answer: { type: "save", values: { GITHUB_TOKEN: SECRET } } })).rejects.toMatchObject({ reason: "fields_mismatch" });
+	expect(saved.has("GITHUB_TOKEN")).toBe(false);
 
 	await requests.answer({ threadId: ThreadId.make("t"), turnItemId: TurnItemId.make("ti-tcall-1"), answer: { type: "save", secret: SECRET } });
 	expect(saved.get("GITHUB_TOKEN")).toBe(SECRET);

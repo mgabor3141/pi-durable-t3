@@ -23,13 +23,20 @@
 //   snippet   — up to 240 characters from a few words before the match (`buildSearchSnippet`, T3's).
 
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
-import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { foldSearchQuery, messageMatcher, messageSearchTokens, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import type { ThreadOpens } from "../thread-records.ts";
 import type { ContentBlock, EntryRecord } from "./model-types.ts";
 import { authorOf, firstMessage, isAssistantEntry, isUserEntry, messageIdOf } from "./runs.ts";
 
 type ThreadSearchSource = "user" | "assistant";
+
+/** T3's `ATTACHMENT_ONLY_BOOTSTRAP_PROMPT` (`@t3tools/shared/composerContextReferences`): what the web app sends for a
+ * message of attachments alone. Copied, not imported: since 0.1.13 that module parses Markdown with `unified` and
+ * `remark-parse` as it loads, packages this host does not carry for one constant. A test keeps it equal to T3's. */
+export const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+/** T3's `isAttachmentOnlyBootstrapPrompt`: the placeholder, also behind Claude's `Ultrathink:` prefix. */
+const isAttachmentOnlyBootstrapPrompt = (text: string): boolean => text.replace(/^Ultrathink:\s*/i, "") === ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
 
 /** One user/assistant message, as a candidate for search. */
 export interface SearchCandidate {

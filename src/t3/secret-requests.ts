@@ -71,6 +71,9 @@ export class SecretRequests {
 		// answer saves nothing. (Not "is it asleep": an answer may come before the call parked, and pi keeps it.)
 		const state = (await this.#deps.harness().getTask(call.taskId, BACKGROUND_CONTEXT))?.state as { readonly checkpoint?: { readonly wake?: unknown } } | undefined;
 		if (state?.checkpoint?.wake !== undefined) throw new SecretRequestError({ reason: "already_answered" });
+		// T3 0.1.12's answer of several values, one per field of a card that asks for them (`values`). This host's card
+		// asks for one value, so it is refused as T3 refuses an answer that does not give exactly the card's fields.
+		if (input.answer.type === "save" && !("secret" in input.answer)) throw new SecretRequestError({ reason: "fields_mismatch" });
 		if (input.answer.type === "save") {
 			try {
 				await sink.save(name, input.answer.secret);

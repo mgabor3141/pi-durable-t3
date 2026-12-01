@@ -52,6 +52,14 @@ rm -rf "$here/vendor/contracts/src"
 cp -r "$CACHE/packages/contracts/src" "$here/vendor/contracts/src"
 cp "$CACHE/packages/contracts/package.json" "$here/vendor/contracts/"
 cp "$CACHE/LICENSE" "$here/vendor/contracts/LICENSE"
+# Since 0.1.12 the webhook routes name their path token for Effect 4.1's redaction (`HttpApi.RedactedNames`: the
+# token is written as `<redacted>` in server spans and client errors). The Effect this host shares with the contracts
+# (package.json) predates it, and its server writes neither spans nor request logs (`disableLogger`), so the
+# annotation is dropped here rather than moving Effect a minor version.
+httpapi="$here/vendor/contracts/src/environmentHttp.ts"
+grep -q '^  \.annotate(HttpApi\.RedactedNames, { params: \["token"\] }) {}$' "$httpapi" \
+  || { echo "setup:t3: environmentHttp.ts's webhook annotation changed; update dev/setup-t3.sh"; exit 1; }
+sed -i 's#^  \.annotate(HttpApi\.RedactedNames, { params: \["token"\] }) {}$#  {}#' "$httpapi"
 # T3's contracts tsconfig extends the monorepo root's `tsconfig.base.json`, which is NOT part of the vendored copy:
 # a bundler that resolves the per-file tsconfig (vitest) then fails on a dangling `extends`. Write a self-contained
 # one, matching this repo's own compiler options so the vendored sources transform the same way as the host's.

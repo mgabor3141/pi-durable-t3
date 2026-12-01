@@ -72,7 +72,7 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 
 	// metadata and auth
 	const descriptor = await run(client.metadata.descriptor());
-	expect(descriptor.serverVersion).toBe("0.1.11");
+	expect(descriptor.serverVersion).toBe("0.1.13");
 	expect((await run(client.auth.session({ headers: {} }))).authenticated).toBe(false);
 	const session = await run(client.auth.session({ headers: bearer }));
 	expect(session).toMatchObject({ authenticated: true, sessionMethod: "bearer-access-token" });
@@ -124,6 +124,8 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 
 	// What this host does not do: pull requests refuse with the contract's error; the rest is a plain 404.
 	expect(await failure(client.pullRequests.diff({ headers: bearer, payload: { projectId, repository: "o/r", number: 1 } }))).toMatchObject({ _tag: "PullRequestUnavailableError" });
+	// T3 0.1.12's pairing of a linking environment's client: no `linkClientPairing` is advertised, so nothing asks.
+	expect((await fetch(`http://127.0.0.1:${PORT}/api/peer-link/client-pairing`, { method: "POST", headers: { ...bearer, "content-type": "application/json" }, body: "{}" })).status).toBe(404);
 	for (const path of ["/api/connect/link-state", "/api/hooks/h/t"]) {
 		expect((await fetch(`http://127.0.0.1:${PORT}${path}`, { headers: bearer })).status, path).toBe(404);
 	}
@@ -173,6 +175,21 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 		client.mcpOAuth.token({ payload: { grant_type: "authorization_code", code: Redacted.make(code), redirect_uri: "http://127.0.0.1:9/cb", client_id: registered.client_id, code_verifier: Redacted.make(codeVerifier) } });
 	const issued = await run(exchange(approved.searchParams.get("code")!, verifier));
 	expect(issued).toMatchObject({ token_type: "Bearer", scope: "orchestration:read" });
+	// T3 0.1.13's revocation (RFC 7009): the client ends its own session; an unknown token, a browser's, or one revoked
+	// already is answered the same, and revokes nothing.
+	expect(await run(client.mcpOAuth.authorizationServer({}))).toMatchObject({ revocation_endpoint: `${origin}/oauth/mcp/revoke` });
+	const mcpCall = (accessToken: string) => fetch(`${origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) });
+	expect((await mcpCall(issued.access_token)).status).toBe(200);
+	const revoke = (body: string) => fetch(`${origin}/oauth/mcp/revoke`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+	for (const body of ["token=unknown", "", new URLSearchParams({ token }).toString()]) {
+		const answer = await revoke(body);
+		expect(answer.status, body).toBe(200);
+		expect(answer.headers.get("cache-control"), body).toBe("no-store");
+	}
+	expect((await run(client.auth.session({ headers: bearer }))).authenticated, "a browser's or a paired client's token is not an MCP client's").toBe(true);
+	expect((await revoke(new URLSearchParams({ token: issued.access_token, token_type_hint: "access_token" }).toString())).status).toBe(200);
+	expect((await mcpCall(issued.access_token)).status, "the revoked session is gone").toBe(401);
+	expect((await revoke(new URLSearchParams({ token: issued.access_token }).toString())).status).toBe(200);
 	expect(await failure(exchange(approved.searchParams.get("code")!, verifier)), "a code is used once").toMatchObject({ name: "AuthMcpTokenError", error: "invalid_grant" });
 	const wrongVerifier = new URL((await run(decide({ _tag: "pairing-code", access: "read-only", code: pairCode(root) }))).redirectTo).searchParams.get("code")!;
 	expect(await failure(exchange(wrongVerifier, "w".repeat(43)))).toMatchObject({ name: "AuthMcpTokenError", error: "invalid_grant" });
