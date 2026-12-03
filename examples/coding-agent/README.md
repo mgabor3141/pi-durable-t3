@@ -20,9 +20,9 @@ pnpm start pair   # a single-use pairing link (works while the host runs)
 Open the link (`http://127.0.0.1:3774/pair#token=…`) in a browser: it signs the browser in and opens T3 with
 the agent as "This machine". Add a project from the sidebar, or start a thread without one.
 
-**Desktop app:** add a computer and paste the same link. The agent is then a second computer next to the
-desktop's own: T3's first-run wizard lists only Codex and Claude, and Settings → Connections shows the
-desktop's machine. Both are expected.
+**Desktop app:** add an environment (Settings → Environments) and paste the same link. The agent is then a second
+computer next to the desktop's own: T3's first-run wizard lists only Codex and Claude, and Settings → Sharing &
+access opens on the desktop's machine (the agent's is picked under "Showing access for"). Both are expected.
 
 - Models and credentials come from `~/.pi/agent` (or `PI_CODING_AGENT_DIR`). None configured:
   `PI_DURABLE_T3_FAKE=1 pnpm start` uses an offline reply model.

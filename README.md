@@ -46,7 +46,7 @@ pnpm start pair   # a single-use pairing link
 ```
 
 Open the link in a browser: it signs the browser in and opens T3 with the agent as "This machine". To use T3's
-desktop app instead, add a computer there and paste the same link.
+desktop app instead, add an environment there (Settings → Environments) and paste the same link.
 
 The agent is [`examples/coding-agent/`](examples/coding-agent/): pi-durable's coding-agent recipe with the
 bridge attached. Its README covers config and files. **It runs `bash` as your user, with no
@@ -66,7 +66,7 @@ const t3 = await attachT3(harness, {
 	env,           // REQUIRED: the ExecutionEnv T3 reads, writes and runs in; its cwd is the path root
 	stateDir,      // the bridge's own files: t3-settings.json, auth.json, uploads/ (attachments not yet sent)
 	attachmentsDir, // optional: absolute path in `env` where sent images and files live; omit to take no attachments
-	webApp,        // optional: another built T3 web app folder to serve at `/` (default: the one in the package)
+	webApp,        // optional: another built T3 web app folder to serve at `/` (default: the one in the package), or false to serve none
 	scratchDir,    // optional: absolute path in `env` where "No project" threads run; omit to turn it off
 	listen,        // optional: { host, port }, default 127.0.0.1:3774
 	remoteAccess,  // optional: { current, subscribe } — a route you run (own tailnet node, SSH relay), advertised to T3
@@ -122,7 +122,10 @@ await t3.close();
 
 The bridge listens on loopback by default. Like T3, it checks no `Host` header: every call except the public
 descriptor and pairing needs a credential from pairing — a bearer token, or the web app's same-origin session
-cookie. Browsers on other origins may call only if listed in `corsOrigins` (default: T3's desktop app). What the agent may do is the Harness's business, not the bridge's.
+cookie. Browsers on other origins may call only if listed in `corsOrigins` (default: T3's desktop app,
+`[DESKTOP_APP_ORIGIN]`). A web app served elsewhere that you list pairs like any other client, and whoever serves its
+pages can then do in this host what the person who paired it can. What the agent may do is the Harness's business,
+not the bridge's.
 
 The bridge runs no Tailscale. To reach the host from elsewhere, run the route yourself (a reverse proxy, your own
 `tailscale serve`, or a tailnet node of your own as claw does) and, with `remoteAccess`, the bridge advertises it: `current()` answers the HTTPS URL a paired
@@ -148,7 +151,7 @@ status: [`docs/capabilities.md`](docs/capabilities.md).
 Known limitations:
 - T3 shows only threads created through T3, not conversations started by other code on the same Harness.
 - In T3's desktop app the agent is a second computer: its first-run wizard lists only Codex and Claude, and
-  Settings → Sharing & access shows the desktop's own machine. Use the web app the host serves for those, or `pair`.
+  Settings → Sharing & access opens on the desktop's own machine (the agent's is picked under "Showing access for").
 - T3 shows "Server update available" when the app is newer than the pinned T3 version. Dismissing it is safe.
 - A page left open across a host restart can land on the browser's "site can't be reached" screen: T3's app reloads
   itself once when a lazily loaded chunk fails to fetch, and during the restart there is nothing to reload into. Reload
@@ -294,9 +297,10 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `imageCheckExtension()`: only images a provider can read reach the model. A truncated or unreadable image in a
   tool result, or in a request, becomes a text saying why; without it, one broken image in the transcript makes every
   later request fail. Install it on the Harness's registry.
-- `ConfigError`, and the types `Logger`, `RpcCall`, `RpcCallFailure`, `RpcCallStub`, `RpcLog`, `TitleThread`,
-  `TitleThreadRequest`, `TextGenerationModel`, `ThreadOrigin`, `MessageContext`, `MessageContextRequest`,
-  `MessageContextAnswer`, `HostUpdates`, `RemoteAccess`, `RemoteAccessState`, `NotifyUser` and `UserNotification`.
+- `ConfigError`, `DESKTOP_APP_ORIGIN` (to list beside your own in `corsOrigins`), and the types `Logger`, `RpcCall`,
+  `RpcCallFailure`, `RpcCallStub`, `RpcLog`, `TitleThread`, `TitleThreadRequest`, `TextGenerationModel`,
+  `ThreadOrigin`, `MessageContext`, `MessageContextRequest`, `MessageContextAnswer`, `HostUpdates`, `RemoteAccess`,
+  `RemoteAccessState`, `NotifyUser` and `UserNotification`.
 
 T3's `@t3tools/contracts` (not on npm) is bundled into `dist/`. `effect` and `@effect/platform-node` stay external,
 exact dependencies, so the bridge and the bundled contracts share one Effect: do not override `effect`.

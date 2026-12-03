@@ -60,7 +60,7 @@ async function main(): Promise<void> {
 		console.log(`Pairing code (single use): ${code}`);
 		const links = pairingLinks(code, config.listen);
 		// The links double as the `/pair` page a browser opens; the desktop app parses the token from the link itself.
-		console.log("\n  Open in a browser (pairs and opens the web app), or paste into the T3 desktop app's Add computer:");
+		console.log("\n  Open in a browser (pairs and opens the web app), or paste into the T3 desktop app's Add environment:");
 		for (const link of links) console.log(`  ${link}\n`);
 		return;
 	}

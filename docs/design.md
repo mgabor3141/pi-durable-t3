@@ -43,7 +43,7 @@ them, on a contributor's `pnpm install`, in a consumer's install from git, and b
 - **Conflicts become forks, never errors.** A write names the conversation the client is looking at. If
   that is no longer the head, it becomes a new thread. No locks, no "stale" errors, no lost input.
 - **Stock wire.** T3's web app and desktop app run unmodified. The host also serves the web
-  app (by default the one in the package; `webApp` points elsewhere) from its own origin, which makes the agent the app's primary environment ("This machine"), signed in
+  app (by default the one in the package; `webApp` points elsewhere, or `false` serves none) from its own origin, which makes the agent the app's primary environment ("This machine"), signed in
   with T3's browser session cookie. The protocol code lives in `src/t3/`, and Effect never leaves it.
 - **Refuse, don't fake.** Git and terminals belong to the agent. T3 is told they are unsupported and
   hides them. Files are shared: the file panel reads, lists and searches any directory in the same `ExecutionEnv` the

@@ -58,8 +58,10 @@ export { imageCheckExtension } from "./t3/image-check.ts";
 // who stopped a run; a host without a bridge at hand (a test of its tools) installs it with its own `stopOf`.
 export { type PlainResultsHost, plainResultsExtension, type StopBy } from "./t3/plain-results.ts";
 
-/** T3's desktop app origin (its Electron scheme, `t3code://app`). Allowed by default. */
-const DESKTOP_APP_ORIGIN = "t3code://app";
+/** T3's desktop app origin (its Electron scheme, `t3code://app`): what `corsOrigins` is by default. A host that lets a
+ * web app served elsewhere call lists both, `[DESKTOP_APP_ORIGIN, "https://app.example"]`, or the desktop app is
+ * shut out. */
+export const DESKTOP_APP_ORIGIN = "t3code://app";
 
 /** The default listen address: loopback, T3's own app's port plus one (T3 uses 3773). */
 const DEFAULT_LISTEN = { host: "127.0.0.1", port: 3774 } as const;
@@ -101,9 +103,21 @@ type AttachT3Options = {
 	readonly listen?: { readonly host: string; readonly port: number };
 	/** Environment name T3 shows. Default `"pi"`. */
 	readonly label?: string;
-	/** A built T3 web app's directory, served at `/`. Default: the T3 web app shipped in this package (`web/`). Set `webApp` to serve a different build. Static files, with T3's SPA fallback to `index.html`; the API, `/ws`, `/.well-known`, `/oauth` and `/api` routes win; `/pair` is T3's own pairing page. The web app treats the page origin as its primary environment, so serving it here makes the pi host "This machine" and Settings → Sharing & access works in the browser. */
-	readonly webApp?: string;
-	/** Browser origins allowed to call. Default: T3's desktop app. `[]` allows any origin. A web app served from this host's own origin is same-origin and needs no entry; this list is for a web app served from a foreign origin. */
+	/**
+	 * A built T3 web app's directory, served at `/`. Default: the T3 web app shipped in this package (`web/`). Set
+	 * `webApp` to serve a different build (a directory without an `index.html` is refused), or to `false` to serve none:
+	 * the host is then reached from T3's desktop and phone apps, and from a web app served elsewhere that `corsOrigins`
+	 * lists. Static files, with T3's SPA fallback to `index.html`; the API, `/ws`, `/.well-known`, `/oauth` and `/api`
+	 * routes win; `/pair` is T3's own pairing page. The web app treats the page origin as its primary environment, so
+	 * serving it here makes the pi host "This machine" and Settings → Sharing & access works in the browser.
+	 */
+	readonly webApp?: string | false;
+	/**
+	 * Browser origins allowed to call. Default: T3's desktop app (`[DESKTOP_APP_ORIGIN]`). `[]` allows any origin. A web
+	 * app served from this host's own origin is same-origin and needs no entry; this list is for a web app served from
+	 * a foreign origin, such as another host's, which then adds this one as a second environment. An origin is written
+	 * as a browser sends it: scheme, host and port, no path.
+	 */
 	readonly corsOrigins?: readonly string[];
 	/** Bearer-token lifetime, seconds. Default 90 days. */
 	readonly tokenTtlSeconds?: number;
@@ -318,6 +332,9 @@ export function mintPairingCode(stateDir: string): { readonly code: string } {
  * capabilities.md). */
 export async function attachT3(harness: Harness, options: AttachT3Options): Promise<T3Attachment> {
 	const log = options.log ?? nullLogger;
+	// A directory the integrator named must hold a web app: served as it is, every page would answer 404 and nothing
+	// would say why. Refused before anything is opened.
+	if (typeof options.webApp === "string" && !existsSync(join(options.webApp, "index.html"))) throw new ConfigError(`webApp is not a built web app's directory (it has no index.html): ${options.webApp}`);
 	// The bridge owns its dir: mode 0700, it holds the pairing store. A pre-existing dir is tightened.
 	mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
 	const registry = new ProjectRegistry(harness, { baseDir: options.stateDir });
@@ -357,8 +374,10 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 	await catalog.refresh();
 
 	const listen = options.listen ?? DEFAULT_LISTEN;
-	const webApp = options.webApp ?? bundledWebApp();
-	if (webApp === undefined) log.warn("no web app to serve (`web/` is missing; in a checkout, run `pnpm setup:t3`)");
+	// The package's own web app may be missing (a checkout before `pnpm setup:t3`), which is worth a warning; a host
+	// that asked for none is not told so.
+	const webApp = options.webApp === false ? undefined : (options.webApp ?? bundledWebApp());
+	if (webApp === undefined && options.webApp !== false) log.warn("no web app to serve (`web/` is missing; in a checkout, run `pnpm setup:t3`)");
 	const builtIn = catalog.slashCommandNames();
 	for (const command of options.commands ?? []) {
 		if (!/^[a-z0-9-]+$/.test(command.name)) throw new ConfigError(`a command's name is lowercase letters, digits and dashes, not ${JSON.stringify(command.name)}`);

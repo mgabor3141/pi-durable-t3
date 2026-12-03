@@ -162,6 +162,9 @@ function openStaticFile(filePath: string) {
 	}
 }
 
+/** What a browser is told by a host that serves no web app, at any page's address. */
+const NO_WEB_APP = "This host serves no web app, so there is no page here. T3's desktop and phone apps connect to it.";
+
 function makeStaticHandler(staticDir: string) {
 	const staticRoot = resolve(staticDir);
 	const isWithinStaticRoot = (candidate: string) =>
@@ -253,8 +256,10 @@ export function makeServerLayer(deps: {
 	const descriptor = makeDescriptor(bridge, auth, preview, attachments);
 	const rpcLayer = makeRpcLayer({ bridge, files: deps.files, catalog: deps.catalog, descriptor, authDescriptor, auth, log, attachments, assets, scheduledTasks: deps.scheduledTasks, preview, secretRequests: deps.secretRequests, userNotifications });
 	const pairingLimit = new PairingRateLimit();
-	// The built web app, when configured.
-	const staticHandler = bridge.config.staticDir === undefined ? undefined : makeStaticHandler(bridge.config.staticDir);
+	// The built web app, when configured. A host that serves none says so to a browser that asks for a page: its own
+	// address, a pairing link opened by habit, or the page an MCP client's sign-in sends the user to approve it on
+	// (`/connect-agent`, the web app's).
+	const staticHandler = bridge.config.staticDir === undefined ? (_request: HttpServerRequest.HttpServerRequest) => HttpServerResponse.text(NO_WEB_APP, { status: 404 }) : makeStaticHandler(bridge.config.staticDir);
 
 	// No `Host` check, like T3 (its server reads `request.headers.host` nowhere in a guard: the only `Host` use is the
 	// cookie's same-origin rule below). Auth is the boundary: every route that is not public needs a credential, so a
@@ -497,8 +502,8 @@ export function makeServerLayer(deps: {
 			),
 		),
 		// The built web app, added last: the router's specificity makes every route above win, so this `GET *` is reached
-		// only for app routes and asset files. Present only when a web app is configured.
-		...(staticHandler === undefined ? [] : [ HttpRouter.add("GET", "*", Effect.map(HttpServerRequest.HttpServerRequest, (request) => staticHandler(request))), ]),
+		// only for app routes and asset files.
+		HttpRouter.add("GET", "*", Effect.map(HttpServerRequest.HttpServerRequest, (request) => staticHandler(request))),
 	);
 
 	// The pairing endpoints are reachable by anyone who can reach the host, so failed codes are rate limited per socket
