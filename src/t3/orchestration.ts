@@ -262,6 +262,14 @@ export class Orchestration {
 		const title = spec.title?.trim() || subagentThreadTitle({ parentTitle: parent.title || "New thread", title: null, prompt, ordinal });
 		const spawn = { parentRunId: parentRun.id as string, prompt: prompt.slice(0, 2_000) };
 		const nodeId = childCardNodeId(childId);
+		const model = spec.model ?? (this.#bridge.threadShell(caller).modelSelection.model as string | undefined);
+		// Checked before the child is made, as T3 checks a delegated task's provider: a refused model leaves no child behind
+		// for a retried call to find and send its message to, with no model applied.
+		try {
+			this.#bridge.checkSelection({ model });
+		} catch (error) {
+			throw new ThreadToolError((error as Error).message);
+		}
 		if (spec.fork === true) {
 			// The caller's history up to its last settled run: the run in flight is this call's own, still open.
 			const settled = runs.find((run) => !isActiveRun(run));
@@ -276,7 +284,6 @@ export class Orchestration {
 				child: { lineage: { parentThreadId: caller, relationshipToParent: "subagent", rootThreadId: parent.lineage.rootThreadId }, nodeId, spawn },
 			});
 		}
-		const model = spec.model ?? (this.#bridge.threadShell(caller).modelSelection.model as string | undefined);
 		if (model !== undefined) {
 			try {
 				await this.#bridge.applySelection(childId, { model });

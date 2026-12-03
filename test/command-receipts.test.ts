@@ -11,7 +11,7 @@ import { clientProvenance, type DispatchCommand, dispatchCommand } from "../src/
 import type { Logger } from "../src/t3/logging.ts";
 import type { ProjectRegistry } from "../src/registry.ts";
 import type { Threads } from "../src/threads.ts";
-import type { Models } from "@earendil-works/pi-ai";
+import { type createModels, fauxProvider, type Models } from "@earendil-works/pi-ai";
 import { makeThreads, restart, bridgeConfig } from "./threads-harness.ts";
 
 const log: Logger = { info: () => {}, warn: () => {} };
@@ -61,6 +61,25 @@ it("a refused command keeps no receipt, and duplicates in flight run once", asyn
 	]);
 	expect(a, "the duplicate joined the first").toBe(b);
 	expect(await f.threads.receipt("c-twice"), "one receipt, with the answer both got").toBe(a);
+}, 30_000);
+
+it("a thread.create refused for its model makes no thread and keeps no receipt; a create for a thread that exists is not checked again", async () => {
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const bridge = await boot(f.threads, f.registry, f.model.models);
+	const create = (commandId: string, threadId: string, model: string) =>
+		dispatchCommand(bridge, command({ type: "thread.create", commandId, threadId, projectId: "p", title: "T", modelSelection: { instanceId: "pi", model }, createdAt: new Date().toISOString() }), USER, log);
+	await expect(create("c-refused", "refused", "ghost/none")).rejects.toThrow("Not in the catalog: ghost/none");
+	expect(bridge.hasThread("refused")).toBe(false);
+	expect(await f.threads.list(), "no thread was made").toEqual([]);
+	expect(await f.threads.receipt("c-refused")).toBeUndefined();
+	// A create whose thread exists (a retry whose first try made it) is not checked again, as a launch's retry is not:
+	// here its model left the catalog in between.
+	const catalog = f.model.models as ReturnType<typeof createModels>;
+	catalog.setProvider(fauxProvider({ provider: "gateway", models: [{ id: "default" }] }).provider);
+	await create("c-made", "made", "gateway/default");
+	catalog.deleteProvider("gateway");
+	expect(typeof (await create("c-again", "made", "gateway/default"))).toBe("number");
+	expect((await f.threads.list()).map((thread) => thread.threadId)).toEqual(["made"]);
 }, 30_000);
 
 // T3's "stamps authoritative provenance on commands that create threads or messages" (ThreadManagementService.test.ts),

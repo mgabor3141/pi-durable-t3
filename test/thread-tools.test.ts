@@ -884,6 +884,21 @@ it("a webhook task's URL is returned by its creation only, and a task is listed 
 	expect(other).not.toHaveProperty("webhookUrl");
 });
 
+it("thread_prompt refuses a model that is not in the catalog before it makes the child, new or forked: no child is left for a retried call to find", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, settled } = await setup();
+	await bridge.sendMessage({ threadId: "a", commandId: "c-first", messageId: "m-first", text: "hello", mode: "queue" });
+	await settled("a");
+	const children = () => bridge.threadRecords().filter((thread) => thread.lineage.parentThreadId === "a");
+	const call = { new: { title: "Kid", model: "ghost/none" }, message: "What is 1+1?", clientRequestId: "same" };
+	await expect(orchestration.prompt("a", call)).rejects.toThrow("Not in the catalog: ghost/none");
+	expect(children(), "no child was made").toEqual([]);
+	// The same call again is refused again. Before, it found the child the first one left and sent it the message, with no
+	// model applied.
+	await expect(orchestration.prompt("a", call)).rejects.toThrow("Not in the catalog: ghost/none");
+	await expect(orchestration.prompt("a", { new: { fork: true, model: "ghost/none" }, message: "What is 1+1?" })).rejects.toThrow("Not in the catalog: ghost/none");
+	expect(children()).toEqual([]);
+});
+
 it("a child runs at its parent's priority until it has one of its own (`priority.ts`)", { timeout: 60_000 }, async () => {
 	const { bridge, ask, settled } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: { title: "Adder" }, message: "What is 2+2?" } });

@@ -176,6 +176,9 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 				await bridge.updateThreadMetadata(command);
 				break;
 			case "thread.create":
+				// Checked first, so a create refused for its selection makes no thread; one for a thread that exists already (a
+				// retry whose first try made it) is not checked again.
+				if (!bridge.hasThread(command.threadId)) bridge.checkSelection(command.modelSelection);
 				await bridge.createThread({ threadId: command.threadId, projectId: command.projectId, title: command.title, provenance });
 				await bridge.applySelection(command.threadId, command.modelSelection);
 				break;

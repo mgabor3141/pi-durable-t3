@@ -1242,7 +1242,7 @@ export class Bridge {
 		// T3 checks a launch's selection before it creates the thread (`assertProviderInstanceEnabled`), so a launch refused
 		// for it leaves no empty thread behind. A replayed launch, whose thread exists, is not checked again: T3 skips the
 		// check for a command it already accepted.
-		if (input.threadId === undefined || !this.hasThread(input.threadId)) this.#checkSelection(input.modelSelection);
+		if (input.threadId === undefined || !this.hasThread(input.threadId)) this.checkSelection(input.modelSelection);
 		const threadId = await this.createThread({
 			threadId: input.threadId,
 			projectId: input.projectId,
@@ -1283,8 +1283,9 @@ export class Bridge {
 		if (priority !== undefined) await this.#applyPriority(threadId, priority);
 	}
 
-	/** `applySelection`'s refusals, made before there is a thread to apply the selection to. */
-	#checkSelection(selection: { model?: string; options?: readonly { id: string; value: string | boolean }[] } | undefined): void {
+	/** `applySelection`'s refusals, made before there is a thread to apply the selection to: a launch, a create or a child
+	 * refused for its selection then leaves no thread behind. */
+	checkSelection(selection: { model?: string; options?: readonly { id: string; value: string | boolean }[] } | undefined): void {
 		this.#priorityChoice(selection?.options);
 		const missing = this.missingModel(selection);
 		if (missing !== undefined) throw new CommandError(`Not in the catalog: ${missing}`);
