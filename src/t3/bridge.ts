@@ -1239,6 +1239,10 @@ export class Bridge {
 		// A Scratch launch names the folder it claims: T3 names it from the first message, else the title.
 		const launchText = input.initialMessage?.text ?? input.title;
 		const provenance = input.provenance ?? USER_WEB;
+		// T3 checks a launch's selection before it creates the thread (`assertProviderInstanceEnabled`), so a launch refused
+		// for it leaves no empty thread behind. A replayed launch, whose thread exists, is not checked again: T3 skips the
+		// check for a command it already accepted.
+		if (input.threadId === undefined || !this.hasThread(input.threadId)) this.#checkSelection(input.modelSelection);
 		const threadId = await this.createThread({
 			threadId: input.threadId,
 			projectId: input.projectId,
@@ -1277,6 +1281,26 @@ export class Bridge {
 		const priority = this.#priorityChoice(selection?.options);
 		await this.#applyModel(threadId, selection);
 		if (priority !== undefined) await this.#applyPriority(threadId, priority);
+	}
+
+	/** `applySelection`'s refusals, made before there is a thread to apply the selection to. */
+	#checkSelection(selection: { model?: string; options?: readonly { id: string; value: string | boolean }[] } | undefined): void {
+		this.#priorityChoice(selection?.options);
+		const missing = this.missingModel(selection);
+		if (missing !== undefined) throw new CommandError(`Not in the catalog: ${missing}`);
+		// As `#applyModel`: a level is checked only beside a model.
+		const thinking = selection?.model !== undefined && splitSlug(selection.model) !== undefined ? thinkingOf(selection.options) : undefined;
+		if (thinking !== undefined && !THINKING_LEVELS.includes(thinking)) throw new CommandError(`Unknown thinking level: ${thinking}`);
+	}
+
+	/**
+	 * The model a selection names, as `provider/model`, when the catalog does not have it: a selection naming it is
+	 * refused ("Not in the catalog: …"). A selection that names no `provider/model` applies no model, so none is missing.
+	 */
+	missingModel(selection: { model?: string } | undefined): string | undefined {
+		const model = selection?.model === undefined ? undefined : splitSlug(selection.model);
+		if (model === undefined || this.#viewHost.catalog().some((entry) => entry.provider === model.provider && entry.modelId === model.modelId)) return undefined;
+		return `${model.provider}/${model.modelId}`;
 	}
 
 	/** A selection's model and thinking level, applied to the thread's head. */

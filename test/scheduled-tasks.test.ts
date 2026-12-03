@@ -83,6 +83,9 @@ async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTask
 		queuedOccurrence: options.dispatch?.queuedOccurrence ?? (async () => null),
 		runOutcome: options.dispatch?.runOutcome ?? (async () => null),
 		isNonGitProject: options.dispatch?.isNonGitProject ?? (async () => false),
+		// The catalog has every model a test names, unless the test says otherwise.
+		missingModel: options.dispatch?.missingModel ?? (() => undefined),
+		projectDefaultModel: options.dispatch?.projectDefaultModel ?? (() => null),
 	};
 	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "durable.db")), { models: createModels(), registry: createRegistry() }, BACKGROUND_CONTEXT);
 	harnesses.push(harness);

@@ -9,7 +9,8 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, type Harness } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
-import { type OrchestrationV2ThreadProjection, ScheduledTask, ScheduledTaskError, type ScheduledTaskId, type ScheduledTaskThreadMode, type ScheduledTaskUpsertInput, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { type OrchestrationV2ThreadProjection, ProjectId, ScheduledTask, ScheduledTaskError, type ScheduledTaskId, type ScheduledTaskThreadMode, type ScheduledTaskUpsertInput, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { Bridge } from "./bridge.ts";
@@ -62,6 +63,11 @@ export interface ScheduledTaskDispatch {
 	runOutcome(threadId: string, messageId: string, timeoutMs: number, signal: AbortSignal): Promise<ScheduledRunOutcome | null>;
 	/** T3's `ThreadLaunchService.isNonGitProject`: the project's folder is known and is not in a Git repository. */
 	isNonGitProject(projectId: string): Promise<boolean>;
+	/** The model a selection names when the catalog does not have it, which a launch refuses (`Bridge.missingModel`). */
+	missingModel(selection: Task["modelSelection"]): string | undefined;
+	/** The model new threads in the project start on: the project's own default, else the environment's; null without
+	 * either (T3's `resolveProjectSettings`). */
+	projectDefaultModel(projectId: string): Task["modelSelection"] | null;
 }
 
 /**
@@ -320,8 +326,10 @@ export class ScheduledTasks {
 			let threadId: string | null = null;
 			try {
 				if (active.threadId === null) {
+					const fallback = this.#fallbackModel(active);
+					if (fallback !== undefined) this.#log?.warn("scheduled task's model is not in the catalog: this run uses the project's default model", { taskId: active.id, model: active.modelSelection.model, fallback: fallback.model });
 					// A run carries the task's provenance, as T3's `ScheduledTaskService` dispatches it.
-					const launched = await this.#dispatch.launch({ commandId, messageId, projectId: active.projectId, title: active.title, text: prompt, modelSelection: active.modelSelection, provenance: { createdBy: active.createdBy, creationSource: active.creationSource } });
+					const launched = await this.#dispatch.launch({ commandId, messageId, projectId: active.projectId, title: active.title, text: prompt, modelSelection: fallback ?? active.modelSelection, provenance: { createdBy: active.createdBy, creationSource: active.creationSource } });
 					threadId = typeof launched === "string" ? launched : null;
 					// A one-thread task keeps the thread its first run made (T3's `bindThread`).
 					if (threadId !== null && scheduledTaskThreadMode(active) !== "new_thread") await this.#bindThread(active, threadId);
@@ -331,6 +339,9 @@ export class ScheduledTasks {
 				}
 			} catch (error) {
 				lastRunError = errorMessage(error);
+				// T3 records it on the task alone. Logged too, so a task that fails on every run shows in the host's log; a
+				// webhook delivery's failure is logged with its delivery (`TaskWebhooks`).
+				if (webhook === undefined) this.#log?.warn("scheduled task run failed", { taskId: active.id, threadId: threadId ?? active.threadId, error: lastRunError });
 			}
 
 			const completedAt = this.#now();
@@ -366,6 +377,18 @@ export class ScheduledTasks {
 		} finally {
 			this.#activeRuns.delete(task.id);
 		}
+	}
+
+	/**
+	 * The project's default model, for a task whose own model the catalog no longer has (one removed from the models
+	 * file): undefined when the catalog has the task's model, or has no project default to use. Unlike T3, which fails
+	 * such a run every time until someone edits the task: a task runs with no one watching, and an agent's task cannot be
+	 * given another model through MCP.
+	 */
+	#fallbackModel(task: Task): Task["modelSelection"] | undefined {
+		if (this.#dispatch.missingModel(task.modelSelection) === undefined) return undefined;
+		const fallback = this.#dispatch.projectDefaultModel(task.projectId);
+		return fallback === null || this.#dispatch.missingModel(fallback) !== undefined ? undefined : fallback;
 	}
 
 	/**
@@ -672,6 +695,9 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			const project = bridge.config.registry.list().find((candidate) => candidate.id === projectId);
 			return project !== undefined && !(await isGitRepository(bridge.config.env, project.cwd, bridge.config.context ?? BACKGROUND_CONTEXT));
 		},
+		missingModel: (selection) => bridge.missingModel(selection),
+		// As `schedule_task` picks a model for a caller outside a thread.
+		projectDefaultModel: (projectId) => resolveProjectSettings(bridge.config.settings.current(), ProjectId.make(projectId), null).settings.defaultModelSelection,
 	};
 }
 
