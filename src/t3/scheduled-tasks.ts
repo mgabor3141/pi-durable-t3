@@ -65,6 +65,8 @@ export interface ScheduledTaskDispatch {
 	isNonGitProject(projectId: string): Promise<boolean>;
 	/** The model a selection names when the catalog does not have it, which a launch refuses (`Bridge.missingModel`). */
 	missingModel(selection: Task["modelSelection"]): string | undefined;
+	/** Whether the catalog lists any model of the provider a `provider/model` slug names (`Bridge.providerListed`). */
+	providerListed(model: string): boolean;
 	/** The model new threads in the project start on: the project's own default, else the environment's; null without
 	 * either (T3's `resolveProjectSettings`). */
 	projectDefaultModel(projectId: string): Task["modelSelection"] | null;
@@ -153,7 +155,8 @@ export class ScheduledTasks {
 	}
 
 	/** Read the tasks, once, strictly: a task this version cannot decode stops the host (design.md). A task left
-	 * `running` by a crash is recorded failed and rescheduled (T3's startup recovery). */
+	 * `running` by a crash is recorded failed and rescheduled (T3's startup recovery); an unbound one whose model its
+	 * provider no longer lists is given the project's default model, as its runs would be. */
 	load(): Promise<void> {
 		this.#loading ??= (async () => {
 			const stored = await this.#harness.snapshot(ScheduledTasksDoc, BACKGROUND_CONTEXT);
@@ -171,6 +174,18 @@ export class ScheduledTasks {
 			for (const task of [...this.#tasks.values()]) {
 				if (task.lastRunStatus !== "running") continue;
 				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: nextRunAfterRun(task, now), updatedAt: now.toISOString(), runCount: task.runCount + 1 });
+			}
+			// A task whose model was taken out of the catalog while the host was off is given the project's default model
+			// for good (`#fallbackModel`), as its runs would be, when its provider still lists other models. A provider that
+			// lists none may only not have loaded, so its tasks keep their model, and their runs use the default until it is
+			// back. A bound task's runs follow its thread's model, so its own is left alone, as is one in a project with no
+			// default: its runs fail and say why.
+			for (const task of [...this.#tasks.values()]) {
+				if (task.threadId !== null || !this.#dispatch.providerListed(task.modelSelection.model)) continue;
+				const fallback = this.#fallbackModel(task);
+				if (fallback === undefined) continue;
+				await this.#write({ ...task, modelSelection: fallback, updatedAt: now.toISOString() });
+				this.#log?.warn("scheduled task's model is not in the catalog: the task now has the project's default model", { taskId: task.id, model: task.modelSelection.model, fallback: fallback.model });
 			}
 			this.#ready = true;
 		})();
@@ -696,6 +711,7 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			return project !== undefined && !(await isGitRepository(bridge.config.env, project.cwd, bridge.config.context ?? BACKGROUND_CONTEXT));
 		},
 		missingModel: (selection) => bridge.missingModel(selection),
+		providerListed: (model) => bridge.providerListed(model),
 		// As `schedule_task` picks a model for a caller outside a thread.
 		projectDefaultModel: (projectId) => resolveProjectSettings(bridge.config.settings.current(), ProjectId.make(projectId), null).settings.defaultModelSelection,
 	};

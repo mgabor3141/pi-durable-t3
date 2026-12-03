@@ -1303,6 +1303,13 @@ export class Bridge {
 		return `${model.provider}/${model.modelId}`;
 	}
 
+	/** Whether the catalog lists any model of the provider a `provider/model` slug names. One that lists none may only
+	 * not have loaded: pi goes on without a models file that does not parse. */
+	providerListed(model: string): boolean {
+		const ref = splitSlug(model);
+		return ref !== undefined && this.#viewHost.catalog().some((entry) => entry.provider === ref.provider);
+	}
+
 	/** A selection's model and thinking level, applied to the thread's head. */
 	async #applyModel(threadId: string, selection: { model?: string; options?: readonly { id: string; value: string | boolean }[] } | undefined): Promise<void> {
 		const model = selection?.model === undefined ? undefined : splitSlug(selection.model);

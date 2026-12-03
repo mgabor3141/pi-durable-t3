@@ -1,8 +1,9 @@
 // A scheduled task keeps the model its new threads start on. When that model is taken out of the catalog (removed from
 // the models file), T3 fails every run until someone edits the task, and an agent's task cannot be given another model
 // through MCP. Here such a run starts on the project's default model and the log says so; without a default the
-// catalog has, the run fails with the refusal, is logged, and makes no thread. The real dispatch over a bridge, with a
-// second faux provider standing for the models file's `gateway`.
+// catalog has, the run fails with the refusal, is logged, and makes no thread; at start, such a task is given the
+// project's default for good when its provider still lists other models. The real dispatch over a bridge, with more
+// faux providers standing for the models file's.
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -109,6 +110,41 @@ it("without a default the catalog has, the run fails with the refusal, says so i
 		expect(await h.f.threads.list(), "neither run left a thread").toEqual([]);
 		const failed = { message: "scheduled task run failed", fields: { taskId: task.id, threadId: null, error: "Not in the catalog: gateway/default" } };
 		expect(h.said()).toEqual([failed, failed]);
+	} finally {
+		await h.close();
+	}
+});
+
+it("at start, a task whose model its provider no longer lists is given the project's default model for good, and the log says so; a provider gone whole, a bound task and a project without a default leave theirs as they are", { timeout: 30_000 }, async () => {
+	const h = await host();
+	try {
+		const fallback = { instanceId: "pi", model: h.listed, options: [{ id: "thinking", value: "low" }] };
+		h.bridge.config.settings.update({ projectSettingsOverrides: { p: { defaultModelSelection: fallback } } } as never);
+		h.catalog.setProvider(fauxProvider({ provider: "other", models: [{ id: "default" }] }).provider);
+		const boundThread = await h.bridge.createThread({ projectId: "p" });
+		const moved = (await h.tasks.upsert(input())).task;
+		const providerGone = (await h.tasks.upsert(input({ title: "Other provider", modelSelection: { instanceId: "pi", model: "other/default" } }))).task;
+		const bound = (await h.tasks.upsert(input({ title: "Bound", threadId: boundThread, threadMode: "continue" }))).task;
+		const noDefault = (await h.tasks.upsert(input({ projectId: "q", title: "No default" }))).task;
+		const listed = (await h.tasks.upsert(input({ title: "Listed", modelSelection: { instanceId: "pi", model: h.listed } }))).task;
+		// While the host is off, the models file keeps its `gateway` with another model only, and loses `other` whole (as a
+		// file that does not parse would); then it starts again.
+		h.catalog.setProvider(fauxProvider({ provider: "gateway", models: [{ id: "flash" }] }).provider);
+		h.catalog.deleteProvider("other");
+		h.clock.now = new Date(h.clock.now.getTime() + 1_000);
+		const restarted = await h.open();
+		const byId = new Map(restarted.list().tasks.map((task) => [task.id, task]));
+		expect(byId.get(moved.id)).toEqual({ ...moved, modelSelection: fallback, updatedAt: h.clock.now.toISOString() });
+		expect(byId.get(providerGone.id), "a provider that lists no model may only not have loaded").toEqual(providerGone);
+		expect(byId.get(bound.id), "a bound task's runs follow its thread's model").toEqual(bound);
+		expect(byId.get(noDefault.id), "a project with no default model leaves the task as it is").toEqual(noDefault);
+		expect(byId.get(listed.id)).toEqual(listed);
+		const changed = { message: "scheduled task's model is not in the catalog: the task now has the project's default model", fields: { taskId: moved.id, model: "gateway/default", fallback: h.listed } };
+		expect(h.said()).toEqual([changed]);
+		// Stored so: the next start reads it and changes nothing.
+		const again = await h.open();
+		expect(again.list().tasks.find((task) => task.id === moved.id)?.modelSelection).toEqual(fallback);
+		expect(h.said()).toEqual([changed]);
 	} finally {
 		await h.close();
 	}

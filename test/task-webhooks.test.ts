@@ -45,6 +45,7 @@ async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["
 		runOutcome: async () => null,
 		isNonGitProject: async () => false,
 		missingModel: () => undefined,
+		providerListed: () => true,
 		projectDefaultModel: () => null,
 	};
 	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "durable.db")), { models: createModels(), registry: createRegistry() }, BACKGROUND_CONTEXT);
