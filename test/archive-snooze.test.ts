@@ -143,6 +143,29 @@ it("a thread with a message waiting in its queue cannot be snoozed", { timeout: 
 	await until("both ran", () => bridge.threadShell("t").latestVisibleMessage?.text === "next");
 });
 
+// T3 refuses a snooze only for queued runs a person made (Orchestrator.ts:5000-5033: `userRuns` leaves out the queued
+// messages marked `notification` or `delegatedCompletion`): a child's report waiting behind the run does not hold it.
+it("a thread whose only queued message is a child's report can be snoozed", { timeout: 30_000 }, async () => {
+	const f = await fixture();
+	await f.create({ threadId: "t", projectId: "p" });
+	const bridge = f.bridge();
+	bridge.start();
+	await bridge.loaded();
+	const slow = gated("slow");
+	f.model.respond(slow.step, fauxAssistantMessage("read the report"));
+	onTestFinished(() => slow.release());
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "one", mode: "start" });
+	await until("running", () => bridge.threadShell("t").status === "running");
+	// As `orchestration.ts` `#send` queues a report it may not steer.
+	await bridge.sendMessage({ threadId: "t", commandId: "notify-n-report", messageId: "n-report", text: '[Report from thread "Child" (child-1), completed]\n[AGENT]: done', mode: "queue", provenance: { createdBy: "agent", creationSource: "server", senderThreadId: "child-1" }, automatic: true });
+	await until("the report is queued", async () => (await bridge.projection("t")).projection.runs.some((run) => run.status === "queued"));
+	const wakeAt = new Date(Date.now() + day).toISOString();
+	await dispatch(bridge, { type: "thread.snooze", threadId: "t", snoozedUntil: wakeAt });
+	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
+	slow.release();
+	await until("the report was read", () => bridge.threadShell("t").latestVisibleMessage?.text === "read the report");
+});
+
 it("the settlement sweep leaves a snoozed thread alone, and counts its wake as activity", { timeout: 30_000 }, async () => {
 	const f = await fixture();
 	await f.create({ threadId: "t", projectId: "p" });

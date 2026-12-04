@@ -6,6 +6,7 @@ import { messageOf } from "../host-errors.ts";
 import type { Thread, ThreadRecord } from "../threads.ts";
 import type { BridgeCore } from "./bridge-core.ts";
 import { CommandError } from "./errors.ts";
+import { automaticDelivery } from "./notices.ts";
 import { awaitsChildren } from "./reports.ts";
 import { autoSettleAt, autoSettleDays, recordThreadOpen } from "./sidebar.ts";
 import type { ThreadTitles } from "./thread-titles.ts";
@@ -141,7 +142,8 @@ export class SidebarState {
 	}
 
 	/** T3's `thread.snooze`: hidden until a time in the future; refused while an approval card waits, and while a message
-	 * waits in its queue (T3 refuses a queued run someone sent) unless the queue is held behind a provider's limit (0.1.11:
+	 * a person or another agent sent waits in its queue (a child's report or question there is T3's automatic delivery,
+	 * which does not hold it) unless the queue is held behind a provider's limit (0.1.11:
 	 * that work cannot start before the reset anyway, and "Snooze until reset" is for exactly that thread). */
 	async snooze(threadId: string, snoozedUntil: string): Promise<void> {
 		this.#notArchived(threadId);
@@ -155,7 +157,7 @@ export class SidebarState {
 			// T3's `usageLimitHoldsQueue`: the limit holds the queue while it stands, i.e. while the limited run is still the last that
 			// ran (the projection's `limitRecovery`); the record keeps its recovery after a later run, which no longer holds it.
 			const heldBehindLimit = projection.thread.limitRecovery != null;
-			if (!heldBehindLimit && projection.runs.some((run) => run.status === "queued")) throw new CommandError(`Thread ${threadId} has a queued run and cannot be snoozed.`);
+			if (!heldBehindLimit && projection.runs.some((run) => run.status === "queued" && !automaticDelivery(projection, run))) throw new CommandError(`Thread ${threadId} has a queued run and cannot be snoozed.`);
 		} finally {
 			release();
 		}
