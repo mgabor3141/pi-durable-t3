@@ -2,10 +2,12 @@
 // the provenance of whoever sent them. The `/ws` adapter sends a person's commands (`user`, the client's surface); an
 // agent's tools will send their own. One place maps a command to the bridge, as T3's `ThreadManagementService.dispatch`
 // is the one place both its WebSocket and its MCP server go through.
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { DateTime } from "effect";
 import type { Bridge } from "./bridge.ts";
 import { CommandError } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
+import { automaticDelivery } from "./notices.ts";
 import { unsupportedMessage } from "./unsupported.ts";
 import type { WsPayload } from "./ws-types.ts";
 import type { Provenance } from "../threads.ts";
@@ -46,6 +48,13 @@ function sameSelection(left: { readonly model: string; readonly options?: readon
 
 /** Apply one command once per `commandId` — durably, through the host's receipts — and answer the sequence the client
  * orders its stream by. */
+/** T3's refusal to let a person edit or steer an automatic delivery: a queued run whose message is a child's report or
+ * question. */
+function automaticQueued(projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">, runId: string): boolean {
+	const run = projection.runs.find((candidate) => candidate.id === runId && candidate.status === "queued");
+	return run !== undefined && automaticDelivery(projection, run);
+}
+
 export function dispatchCommand(bridge: Bridge, command: DispatchCommand, provenance: Provenance, log: Logger): Promise<number> {
 	return bridge.receipted(command.commandId, async () => {
 		switch (command.type) {
@@ -91,16 +100,20 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 			case "queued-run.cancel":
 				await bridge.cancelQueued(command.threadId, command.runId);
 				break;
-			case "queued-run.edit":
+			case "queued-run.edit": {
+				const { projection } = await bridge.projection(command.threadId);
+				if (automaticQueued(projection, command.runId)) throw new CommandError("Automatic completion deliveries cannot be edited.");
 				// T3 0.1.12's edit carries a model the user picked for the message (T3 pins the queued run to it). A queued
 				// message here runs on the thread's model when it starts, so only the thread's own selection is taken; another
 				// is refused before anything changes.
-				if (command.modelSelection !== undefined && !sameSelection(command.modelSelection, (await bridge.projection(command.threadId)).projection.thread.modelSelection)) {
+				if (command.modelSelection !== undefined && !sameSelection(command.modelSelection, projection.thread.modelSelection)) {
 					throw new CommandError(QUEUED_MODEL_UNSUPPORTED);
 				}
 				await bridge.editQueued(command.threadId, command.runId, command.text, attachmentRecords(command.attachments));
 				break;
+			}
 			case "queued-message.promote-to-steer":
+				if (automaticQueued((await bridge.projection(command.threadId)).projection, command.queuedRunId)) throw new CommandError("Automatic completion deliveries cannot be promoted to Steer.");
 				await bridge.promoteQueued(command.threadId, command.queuedRunId);
 				break;
 			case "queued-run.start":

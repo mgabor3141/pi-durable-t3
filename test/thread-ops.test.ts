@@ -269,6 +269,53 @@ it("a queued message follows the thread's model: an edit with the thread's selec
 	first.release();
 });
 
+/** A thread at work with a child's report queued behind its run, as `orchestration.ts` `#send` queues one it may not
+ * steer (a `settled_only` report, one sent during a `/compact`): the same arguments. */
+async function queuedReport() {
+	const set = await setup();
+	const slow = gated("working");
+	set.f.model.respond(slow.step, fauxAssistantMessage("read the report"));
+	onTestFinished(() => slow.release());
+	await set.ops.send(client, { threadId: tid("a"), message: "Start the work." });
+	await until("running", () => set.bridge.threadShell("a").status === "running");
+	await set.bridge.sendMessage({
+		threadId: "a",
+		commandId: "notify-n-report",
+		messageId: "n-report",
+		text: '[Report from thread "Worker" (b), completed]\n[AGENT]: done',
+		mode: "queue",
+		provenance: { createdBy: "agent", creationSource: "server", senderThreadId: "b" },
+		automatic: true,
+	});
+	await until("the report is queued", async () => (await set.bridge.projection("a")).projection.runs.some((candidate) => candidate.status === "queued"));
+	const { projection } = await set.bridge.projection("a");
+	const run = projection.runs.find((candidate) => candidate.status === "queued")!;
+	const command = (value: Record<string, unknown>) => dispatchCommand(set.bridge, { commandId: `c-${value["type"]}`, threadId: "a", ...value } as never, { createdBy: "user", creationSource: "web" }, log);
+	return { ...set, projection, run, command };
+}
+
+// T3's client lists as the user's queue (Edit, Send now, Remove) only the queued runs whose message is not an automatic
+// delivery (`threadWorkflows.ts:165-181`, `getUserQueuedThreadRuns`: a message with `delegatedCompletion` or
+// `notification` is left out); T3 marks a delegated task's question so (`DelegatedTaskQuestionReactor.ts:52-56`).
+it("a child's report queued in its parent is T3's automatic delivery: not a message the user queued", { timeout: 60_000 }, async () => {
+	const { projection, run } = await queuedReport();
+	expect(run.userMessageId).toBe("n-report");
+	// T3's `getUserQueuedThreadRuns`, as it is.
+	const automatic = new Set(projection.messages.filter((message) => message.delegatedCompletion !== undefined || message.notification !== undefined).map((message) => message.id));
+	expect(projection.runs.filter((candidate) => candidate.status === "queued" && !automatic.has(candidate.userMessageId))).toEqual([]);
+	expect(projection.messages.find((message) => message.id === "n-report")?.notification).toEqual({ source: { kind: "delegated_task", taskIds: [], childThreadId: "b" }, outcome: "completed", summary: 'Delegated task "Worker" finished' });
+});
+
+// T3's server refuses to edit an automatic delivery or send it as a steer (Orchestrator.ts:12183-12192, :12631-12640).
+it("a child's queued report cannot be edited or promoted to a steer, in T3's words", { timeout: 60_000 }, async () => {
+	const { bridge, run, command } = await queuedReport();
+	await expect(command({ type: "queued-run.edit", runId: run.id, text: "edited", attachments: [] })).rejects.toThrow("Automatic completion deliveries cannot be edited.");
+	await expect(command({ type: "queued-message.promote-to-steer", queuedRunId: run.id, targetRunId: bridge.threadShell("a").activeRunId })).rejects.toThrow("Automatic completion deliveries cannot be promoted to Steer.");
+	const after = (await bridge.projection("a")).projection;
+	expect(after.runs.find((candidate) => candidate.id === run.id)?.status).toBe("queued");
+	expect(after.messages.find((message) => message.id === "n-report")?.text).toContain("[AGENT]: done");
+});
+
 it("a retried restart answers restarted while its own run still runs", { timeout: 60_000 }, async () => {
 	const { f, ops } = await setup();
 	const first = gated("first");

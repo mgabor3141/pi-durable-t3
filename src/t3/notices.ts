@@ -3,7 +3,7 @@
 // a delegated task's completion and question (`notificationTurnItem`, `DelegatedTaskQuestionReactor.ts`): one row,
 // "Delegated task "<title>" finished", that opens the child's card (`SubagentNotificationLink`), not a bubble of the
 // text written for the model.
-import type { OrchestrationV2Subagent, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2Run, OrchestrationV2Subagent, OrchestrationV2ThreadProjection, OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 /** One report in a report message: its header names the thread it is from, and the reports are separated by a blank
  * line before the next header. */
@@ -107,4 +107,11 @@ export function noticeItem(item: OrchestrationV2TurnItem, subagents: readonly Or
 	const { senderThreadId: _sender, scheduledTaskId: _scheduled, context: _context, modelSwitch: _switch, ...rest } = base as Record<string, unknown>;
 	// The text the model read stays readable as the notice's detail (T3's item inspector, `t3_thread_read`).
 	return { ...rest, type: "notification", ...notice, detail: item.text } as unknown as OrchestrationV2TurnItem;
+}
+
+/** Whether a run's message is T3's automatic delivery: marked `notification` or `delegatedCompletion`, here a child's
+ * report or question while it waits in the queue (`projectQueued`). T3 does not count it as a message a person queued. */
+export function automaticDelivery(projection: Pick<OrchestrationV2ThreadProjection, "messages">, run: Pick<OrchestrationV2Run, "userMessageId">): boolean {
+	const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+	return message?.delegatedCompletion !== undefined || message?.notification !== undefined;
 }

@@ -39,7 +39,7 @@ import { type SectionChange, systemPromptUpdates, updateDetails, updateTitle } f
 import { sentTokens, sizeAfterCompaction } from "./context-size.ts";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, MAX_TOOL_OUTPUT_IMAGES, readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { noticeItems } from "./notices.ts";
+import { noticeItem, noticeItems } from "./notices.ts";
 
 /** pi-durable's codemode tool (`CODEMODE_TOOL_NAME`): its one argument, `code`, is a JavaScript script. */
 const CODEMODE_TOOL = "codemode";
@@ -1413,7 +1413,11 @@ function projectQueued(b: Build): void {
 		} as Any);
 		// A scheduled task's message names its task while it waits too, as T3's does (a settle passes over it).
 		const scheduledTaskId = SCHEDULED_MESSAGE_ID.exec(item.messageId)?.[1];
+		// A child's report or question carries its notice as T3's `notification`, which makes it an automatic delivery: T3's
+		// client leaves it out of the user's queue, and a person may not edit it or send it as a steer (`dispatch.ts`).
+		const notice = noticeItem({ type: "user_message", messageId: item.messageId, text: item.text } as Any, b.subagents) as Any;
 		messages.push({
+			...(notice.type === "notification" ? { notification: { source: notice.source, outcome: notice.outcome, summary: notice.summary } } : {}),
 			...(({ senderThreadId, ...written }) => ({ ...written, ...(senderThreadId === undefined ? {} : { senderThreadId: id(senderThreadId) }) }))(authorOf(item.entry?.data)),
 			...(scheduledTaskId === undefined ? {} : { scheduledTaskId: id(scheduledTaskId) }),
 			id: id(item.messageId),
