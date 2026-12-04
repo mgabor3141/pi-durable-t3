@@ -294,6 +294,17 @@ export class ThreadOps {
 		}
 	}
 
+	/**
+	 * T3's `writesEnvironment` check: changing projects or running a scheduled task needs a full-access caller. Every
+	 * thread here runs at `full-access`, so only a client approved below it is refused.
+	 */
+	#writesEnvironment(caller: Caller): void {
+		this.#mayWrite(caller, undefined);
+		if (caller.client !== undefined && clientCeiling(caller.client.access) !== "full-access") {
+			fail("capability_denied", "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.");
+		}
+	}
+
 	#shell(threadId: string): OrchestrationV2ThreadShell | undefined {
 		return this.#bridge.hasThread(threadId) ? this.#bridge.threadShell(threadId) : undefined;
 	}
@@ -898,7 +909,7 @@ export class ThreadOps {
 	/** `t3_project_create`: register a folder (made first with `createWorkspaceRootIfMissing`). The id derives from the
 	 * folder, as for a project added in the UI. */
 	async projectCreate(caller: Caller, input: Record<string, unknown> & { readonly title: string; readonly workspaceRoot?: string; readonly createWorkspaceRootIfMissing?: boolean }): Promise<ProjectRecord> {
-		this.#mayWrite(caller, undefined);
+		this.#writesEnvironment(caller);
 		this.#onlyStoredFields("t3_project_create", input, ["title", "workspaceRoot", "createWorkspaceRootIfMissing"]);
 		if (input.workspaceRoot === undefined) fail("invalid_request", "A project here needs a workspaceRoot: this host makes no git repositories.");
 		const project = await this.#mutateProject(caller, {
@@ -915,7 +926,7 @@ export class ThreadOps {
 	/** `t3_project_update`: rename, or point at another folder. Only the project changes: no file moves, and each thread
 	 * keeps the folder it runs in. */
 	async projectUpdate(caller: Caller, input: Record<string, unknown> & { readonly projectId: string; readonly title?: string; readonly workspaceRoot?: string }): Promise<ProjectRecord> {
-		this.#mayWrite(caller, undefined);
+		this.#writesEnvironment(caller);
 		this.#onlyStoredFields("t3_project_update", input, ["projectId", "title", "workspaceRoot"]);
 		return this.#withSavedDefaultModel(
 			await this.#mutateProject(caller, {
@@ -930,7 +941,7 @@ export class ThreadOps {
 
 	/** `t3_project_delete`: the project, and with `force` its threads; the folder stays. */
 	async projectDelete(caller: Caller, input: { readonly projectId: string; readonly force?: boolean }): Promise<ProjectRecord> {
-		this.#mayWrite(caller, undefined);
+		this.#writesEnvironment(caller);
 		// T3 0.1.11: an agent may not delete "No project" (with `force`, every Scratch thread would go with it).
 		if (this.#bridge.isScratchProject(input.projectId)) fail("invalid_request", '"No project" is the built-in scratch project and cannot be deleted through MCP. The user can remove it in Settings.');
 		return this.#mutateProject(caller, { type: "project.delete", projectId: input.projectId, commandId: randomUUID(), ...(input.force === undefined ? {} : { force: input.force }) });
@@ -1111,7 +1122,7 @@ export class ThreadOps {
 
 	/** `run_scheduled_task_now`: start a task's run; success means started, not finished. */
 	async runScheduledTaskNow(caller: Caller, input: { readonly taskId: string }): Promise<{ taskId: string; threadId: string | null; link?: string; lastRunStatus: ScheduledTask["lastRunStatus"]; lastRunError: ScheduledTask["lastRunError"]; runCount: number; nextRunAt: ScheduledTask["nextRunAt"] }> {
-		this.#mayWrite(caller, undefined);
+		this.#writesEnvironment(caller);
 		if (!this.#tasks().list().tasks.some((task) => task.id === input.taskId)) fail("invalid_request", "The scheduled task was not found.");
 		let ran: { task: ScheduledTask; threadId: string | null };
 		try {

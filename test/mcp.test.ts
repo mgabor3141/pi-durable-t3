@@ -160,6 +160,12 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 		code: "runtime_mode_escalation_denied",
 		message: expect.stringContaining('Thread "mcp-a" runs in full-access/default, above this caller\'s approval-required/default limit.'),
 	});
+	// T3's `writesEnvironment`: changing projects and running a scheduled task need a full-access client.
+	const environmentDenied = { code: "capability_denied", message: "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client." };
+	expect(await failureOf(approver.token, "t3_project_create", { title: "x", workspaceRoot: join(root, "projects", "made"), createWorkspaceRootIfMissing: true })).toEqual(expect.objectContaining(environmentDenied));
+	expect(await failureOf(approver.token, "t3_project_update", { projectId, title: "x" })).toEqual(expect.objectContaining(environmentDenied));
+	expect(await failureOf(approver.token, "t3_project_delete", { projectId, force: true })).toEqual(expect.objectContaining(environmentDenied));
+	expect(await failureOf(approver.token, "run_scheduled_task_now", { taskId: "nope" })).toEqual(expect.objectContaining(environmentDenied));
 }, 60_000);
 
 it("tells a peer link how long its session now lasts on every answer, and refuses it once links are off (T3 0.1.11)", async () => {
