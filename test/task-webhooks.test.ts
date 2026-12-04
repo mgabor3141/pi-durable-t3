@@ -339,6 +339,16 @@ it("listing the deliveries of a task that is gone answers an empty list", async 
 	expect(tasks.listWebhookDeliveries({ id: "scheduled-task:never" })).toEqual({ deliveries: [] });
 });
 
+// T3 ScheduledTaskService.ts:1856-1873 (getWebhookDelivery): a plain read by id, so what is missing is the delivery.
+it("one delivery of a task that is gone is not found, in T3's words", async () => {
+	const { tasks, post } = await fixture();
+	const task = (await tasks.upsert(input())).task;
+	const { deliveryId } = (await post(task, PUSH)) as { deliveryId: string };
+	expect(tasks.getWebhookDelivery({ id: task.id, deliveryId }).delivery.id).toBe(deliveryId);
+	await tasks.delete({ id: task.id });
+	expect(() => tasks.getWebhookDelivery({ id: task.id, deliveryId })).toThrow("Webhook delivery not found.");
+});
+
 // T3 ScheduledTaskService.ts:1886-1897 (deliveryRequestBody): "Streaming decode drops a character the byte limit split,
 // instead of ending in U+FFFD."
 it("a logged body cut at 64 KB drops the character the cut splits", async () => {
@@ -365,6 +375,10 @@ it("deliveries that ran nothing are kept in their own buckets and do not push ou
 	const errors = tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries.map((delivery) => delivery.error ?? delivery.outcome);
 	expect(errors.filter((error) => error === "accepted")).toHaveLength(50);
 	expect(errors.filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
+});
+	advance(61_000);
+	await tasks.tick();
+	expect(errors().filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
 });
 
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {

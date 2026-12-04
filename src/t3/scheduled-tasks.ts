@@ -280,7 +280,6 @@ export class ScheduledTasks {
 	}
 
 	getWebhookDelivery(input: { id: string; deliveryId: string; acceptAnyOutcome?: boolean | undefined }): { delivery: NonNullable<ReturnType<TaskWebhooks["delivery"]>> } {
-		this.#load(input.id);
 		const delivery = this.#webhooks.delivery(input.id, input.deliveryId);
 		if (delivery === undefined || (input.acceptAnyOutcome !== true && !LEGACY_DELIVERY_OUTCOMES.has(delivery.outcome))) throw taskError("Webhook delivery not found.", input.id);
 		return { delivery };
