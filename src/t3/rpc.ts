@@ -513,11 +513,14 @@ export function makeRpcLayer(deps: RpcDeps) {
 				() => Object.fromEntries(namedThreads(bridge, input.threadIds).map((thread) => [thread.threadId, { title: thread.title, projectId: thread.projectId }])) as WsSuccess<"orchestration.getThreadLinkMetadata">,
 			),
 		[`orchestration.getArchivedShellSnapshot`]: () => Effect.sync(() => bridge.archivedShellSnapshot() as unknown as WsSuccess<"orchestration.getArchivedShellSnapshot">),
+		// The changes are listened to from the moment the snapshot is read, as T3 follows the snapshot from its sequence
+		// (`completionThenLive(loaded.snapshot.snapshotSequence)`), so none made while the snapshot is on its way is lost.
 		[`orchestration.subscribeShell`]: (input) =>
-			Stream.suspend(() => {
-				const initial: WsItem<"orchestration.subscribeShell">[] = [{ kind: "snapshot", snapshot: bridge.shellSnapshot() }];
-				if (input.requestCompletionMarker === true) initial.push({ kind: "synchronized" });
-				return Stream.concat(Stream.fromIterable(initial), fromListener<WsItem<"orchestration.subscribeShell">>((emit) => bridge.onShell(emit)));
+			fromListener<WsItem<"orchestration.subscribeShell">>((emit) => {
+				const stop = bridge.onShell(emit);
+				emit({ kind: "snapshot", snapshot: bridge.shellSnapshot() });
+				if (input.requestCompletionMarker === true) emit({ kind: "synchronized" });
+				return stop;
 			}),
 		// T3's thread stream (`subscribeOrchestrationV2Thread`): the events after `afterSequence` when the host can replay
 		// them, else a snapshot — bounded when the client accepts one — then live events; one completion marker after the
