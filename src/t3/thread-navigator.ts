@@ -469,9 +469,23 @@ export class ThreadNavigator {
 	async handle(request: Request): Promise<Response> {
 		const answer = (status: number): Response => new Response(null, { status, headers: { "cache-control": "no-store" } });
 		if (Number(request.headers.get("content-length") ?? Number.NaN) > MAX_BODY) return answer(413);
+		// A chunked request names no length: the body is read up to the limit, and no further (cancelling drops the
+		// connection, as an API route's own limit does).
+		let body = "";
+		const decoder = new TextDecoder();
+		const reader = request.body?.getReader();
+		while (reader !== undefined) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			body += decoder.decode(value, { stream: true });
+			if (body.length > MAX_BODY) {
+				await reader.cancel();
+				return answer(413);
+			}
+		}
 		let input: unknown;
 		try {
-			input = JSON.parse((await request.text()).slice(0, MAX_BODY));
+			input = JSON.parse(body);
 		} catch {
 			return answer(400);
 		}

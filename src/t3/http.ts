@@ -384,9 +384,28 @@ export function makeServerLayer(deps: {
 				const request = yield* HttpServerRequest.HttpServerRequest;
 				const path = new URL(request.url, "http://bridge").pathname;
 				const token = path.slice(ATTACHMENT_UPLOAD_ROUTE_PREFIX.length + 1);
-				const body = yield* request.arrayBuffer.pipe(Effect.catch(() => Effect.succeed(new ArrayBuffer(0))));
 				if (attachments === undefined) return HttpServerResponse.text("Not Found", { status: 404 });
-				const stored = attachments.storeUpload(token, Buffer.from(new Uint8Array(body)));
+				// T3's order: the URL first, then a body no larger than the URL claims.
+				const checked = attachments.uploadClaims(token);
+				if (!checked.ok) return HttpServerResponse.text(checked.detail, { status: checked.status });
+				const { claims } = checked;
+				const contentLengthHeader = request.headers["content-length"];
+				if (contentLengthHeader !== undefined && (!Number.isInteger(Number(contentLengthHeader)) || Number(contentLengthHeader) !== claims.sizeBytes)) {
+					return HttpServerResponse.text("Content-Length must match the upload size.", { status: 400 });
+				}
+				// Keep the request stream in the route scope until the response is sent.
+				const bodyPull = yield* Stream.toPull(request.stream);
+				let receivedBytes = 0;
+				const chunks = yield* Stream.fromPull(Effect.succeed(bodyPull)).pipe(
+					Stream.takeWhile((chunk) => {
+						receivedBytes += chunk.byteLength;
+						return receivedBytes <= claims.sizeBytes;
+					}),
+					Stream.runCollect,
+					Effect.orElseSucceed(() => []),
+				);
+				if (receivedBytes !== claims.sizeBytes) return HttpServerResponse.text(`Body was ${receivedBytes} bytes, expected ${claims.sizeBytes}.`, { status: 400 });
+				const stored = attachments.storeUpload(token, Buffer.concat(chunks));
 				return stored.ok ? HttpServerResponse.empty({ status: 204 }) : HttpServerResponse.text(stored.detail, { status: stored.status });
 			}),
 		),

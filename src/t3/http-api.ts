@@ -64,6 +64,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as ByteSize from "effect/ByteSize";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
@@ -620,8 +621,13 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 		// T3 caps the size of an audio upload with this middleware. No audio is read here, so it passes requests on.
 		Layer.provide(Layer.succeed(EnvironmentVoiceBodyLimit, (httpEffect) => httpEffect)),
 		Layer.provide(authenticatedAuth),
+		Layer.provide(layerApiBodyLimit),
 	);
 }
+
+// The default body limit for API routes. Routes that take more set their own limit.
+export const API_MAX_BODY_BYTES = 1024 * 1024;
+const layerApiBodyLimit = HttpRouter.middleware(Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(API_MAX_BODY_BYTES))).layer;
 
 /** A refusal of the mutation itself (T3's `ProjectNotFoundError`, `ProjectConflictError`, `ProjectNotEmptyError`). */
 function isRefusal(error: Error): boolean {

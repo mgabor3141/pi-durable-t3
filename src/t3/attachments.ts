@@ -256,9 +256,8 @@ export class Attachments {
 		return { attachmentId, relativeUrl: `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/${payload}.${this.#signer.signPayload(payload)}`, expiresAt };
 	}
 
-	/** Store the bytes an upload URL names, until the message that sends them: verify the signature and expiry, require
-	 * the claimed body size, then write `uploads/<id>.<ext>`. A retry of the same token is idempotent. */
-	storeUpload(token: string, bytes: Buffer): { readonly ok: true } | { readonly ok: false; readonly status: number; readonly detail: string } {
+	/** What a valid, unexpired upload URL claims, or why it is refused. The route asks before it reads the body. */
+	uploadClaims(token: string): { readonly ok: true; readonly claims: UploadClaims } | { readonly ok: false; readonly status: number; readonly detail: string } {
 		const dot = token.indexOf(".");
 		if (dot <= 0) return { ok: false, status: 400, detail: "Invalid upload URL." };
 		const payload = token.slice(0, dot);
@@ -266,6 +265,15 @@ export class Attachments {
 		if (!this.#signer.verifySignature(payload, signature)) return { ok: false, status: 401, detail: "Invalid upload URL." };
 		const claims = decodeUploadClaims(payload);
 		if (claims === null || claims.expiresAt <= Date.now()) return { ok: false, status: 401, detail: "Upload URL expired." };
+		return { ok: true, claims };
+	}
+
+	/** Store the bytes an upload URL names, until the message that sends them: verify the signature and expiry, require
+	 * the claimed body size, then write `uploads/<id>.<ext>`. A retry of the same token is idempotent. */
+	storeUpload(token: string, bytes: Buffer): { readonly ok: true } | { readonly ok: false; readonly status: number; readonly detail: string } {
+		const checked = this.uploadClaims(token);
+		if (!checked.ok) return checked;
+		const { claims } = checked;
 		if (bytes.byteLength !== claims.sizeBytes) return { ok: false, status: 400, detail: `Body was ${bytes.byteLength} bytes, expected ${claims.sizeBytes}.` };
 		const path = resolveAttachmentRelativePath(this.#uploads, `${claims.attachmentId}.${suffixFor(claims.type, claims.name, claims.mimeType)}`);
 		if (path === null) return { ok: false, status: 500, detail: "Could not resolve the upload path." };
