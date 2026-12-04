@@ -417,7 +417,7 @@ export function makeServerLayer(deps: {
 				return stored.ok ? HttpServerResponse.empty({ status: 204 }) : HttpServerResponse.text(stored.detail, { status: stored.status });
 			}),
 		),
-		...(preview === undefined ? [] : [HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: resolveMediaSession, log }))]),
+		...(preview === undefined ? [] : [HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: resolveMediaSession, sessionCookieName: SESSION_COOKIE_NAME, log }))]),
 		HttpRouter.add(
 			"GET",
 			"/ws",

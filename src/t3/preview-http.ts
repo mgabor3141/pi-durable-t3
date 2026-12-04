@@ -1,14 +1,15 @@
 // The one HTTP surface of the server preview: `/api/preview-stream/ws`. T3's client mints a short-lived websocket
 // ticket and opens this route after `preview.open`; the route authenticates it, attaches a viewer, and carries frames
 // and input over the socket. There is no download or upload route: this host has no profile store or file chooser.
+import { randomUUID } from "node:crypto";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { AuthOrchestrationReadScope, AuthPreviewOperateScope, PreviewSessionLookupError } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthPreviewOperateScope, EnvironmentAuthInvalidError, PreviewSessionLookupError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Queue from "effect/Queue";
 import * as Socket from "effect/socket/Socket";
-import type { AuthStore } from "./auth.ts";
+import { type AuthStore, offersDpop } from "./auth.ts";
 import type { Logger } from "./logging.ts";
 import { type PreviewSessions, type PreviewViewerSink } from "./preview.ts";
 
@@ -46,6 +47,7 @@ export const makePreviewStreamHandler = (deps: {
 	readonly auth: AuthStore;
 	readonly preview: PreviewSessions;
 	readonly resolveSession: (request: HttpServerRequest.HttpServerRequest) => { hash: string } | undefined;
+	readonly sessionCookieName: string;
 	readonly log: Logger;
 }) =>
 	Effect.gen(function* () {
@@ -53,8 +55,13 @@ export const makePreviewStreamHandler = (deps: {
 		if (url.pathname !== "/api/preview-stream/ws" || request.headers.upgrade?.toLowerCase() !== "websocket") {
 			return HttpServerResponse.text("Not Found", { status: 404 });
 		}
+		// T3's media routes refuse as its `/ws` does (`authenticateMediaRequest`), and so does this host's `/ws`.
 		if (session === undefined) {
-			return jsonResponse({ _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", message: "Pair this client first." }, 401);
+			const presented = url.searchParams.has("wsTicket") || request.headers.authorization !== undefined || request.cookies[deps.sessionCookieName] !== undefined;
+			return yield* HttpServerResponse.schemaJson(EnvironmentAuthInvalidError)(
+				new EnvironmentAuthInvalidError({ code: "auth_invalid", reason: presented ? "invalid_credential" : "missing_credential", ...(offersDpop(request.headers.authorization) ? { dpopFailureReason: "invalid_proof" } : {}), traceId: randomUUID() }),
+				{ status: 401 },
+			).pipe(Effect.orDie);
 		}
 		if (!session.scopes.includes(AuthOrchestrationReadScope)) {
 			return jsonResponse({ _tag: "EnvironmentScopeRequiredError", code: "insufficient_scope", requiredScope: AuthOrchestrationReadScope, requiredPermission: AuthOrchestrationReadScope, message: `This request needs the ${AuthOrchestrationReadScope} scope.` }, 403);

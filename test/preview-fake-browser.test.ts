@@ -1,7 +1,7 @@
 // The preview's tab against a browser that only records what it is asked (a host-owned `source`), so what a tab sends
 // can be checked without a Chromium.
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -146,25 +146,51 @@ describe("a preview tab on a recording browser", () => {
 	});
 });
 
+/** The preview stream's route alone, in process, on port 4840, over the recording browser and a paired client. */
+async function streamServer() {
+	const { source } = fakeBrowser();
+	const preview = new PreviewSessions({ source }, nullLogger);
+	const dir = mkdtempSync(join(tmpdir(), "pi-t3-preview-stream-"));
+	const auth = new AuthStore(dir, { tokenTtlSeconds: 3600 });
+	const exchanged = auth.exchange(auth.createPairingLink({ scopes: [...AuthStandardClientScopes] }).credential, {});
+	if ("refused" in exchanged) throw new Error(`exchange refused: ${exchanged.refused}`);
+	const hash = exchanged.session.session.hash;
+	const httpServer = createServer();
+	const listening = new Promise((resolve) => httpServer.once("listening", resolve));
+	const route = HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: () => undefined, sessionCookieName: "pi_durable_t3_session", log: nullLogger }));
+	const server = Effect.runFork(Layer.launch(HttpRouter.serve(route, { disableLogger: true }).pipe(Layer.provide(NodeHttpServer.layer(() => httpServer, { host: "127.0.0.1", port: 4840 })))) as Effect.Effect<never>);
+	await listening;
+	const close = async () => {
+		await Effect.runPromise(Fiber.interrupt(server));
+		await preview.closeAll();
+		rmSync(dir, { recursive: true, force: true });
+	};
+	return { auth, hash, preview, close };
+}
+
+/** An upgrade request the server answers without upgrading: its status and JSON body. */
+function refusedUpgrade(path: string): Promise<{ status: number; body: Record<string, unknown> }> {
+	return new Promise((resolve, reject) => {
+		const request = httpRequest({ host: "127.0.0.1", port: 4840, path, headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } });
+		request.on("response", (response) => {
+			let text = "";
+			response.on("data", (chunk) => (text += chunk));
+			response.on("end", () => resolve({ status: response.statusCode ?? 0, body: JSON.parse(text) as Record<string, unknown> }));
+		});
+		request.on("upgrade", () => reject(new Error("the server upgraded")));
+		request.on("error", reject);
+		request.end();
+	});
+}
+
 describe("the preview stream on a recording browser", () => {
 	// T3 ends a preview stream with its session (`sessions.awaitInvalidation`, ServerBrowserStream.ts), as the bridge's
 	// `/ws` ends a socket whose token is no longer active: a device revoked from the Connections list stops seeing (and
 	// driving) the server browser.
 	it("a revoked device's preview stream ends, as its /ws socket does", async () => {
-		const { source } = fakeBrowser();
-		const preview = new PreviewSessions({ source }, nullLogger);
-		const dir = mkdtempSync(join(tmpdir(), "pi-t3-preview-stream-"));
-		const auth = new AuthStore(dir, { tokenTtlSeconds: 3600 });
-		const exchanged = auth.exchange(auth.createPairingLink({ scopes: [...AuthStandardClientScopes] }).credential, {});
-		if ("refused" in exchanged) throw new Error(`exchange refused: ${exchanged.refused}`);
-		const hash = exchanged.session.session.hash;
-		const httpServer = createServer();
-		const listening = new Promise((resolve) => httpServer.once("listening", resolve));
-		const route = HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: () => undefined, log: nullLogger }));
-		const server = Effect.runFork(Layer.launch(HttpRouter.serve(route, { disableLogger: true }).pipe(Layer.provide(NodeHttpServer.layer(() => httpServer, { host: "127.0.0.1", port: 4840 })))) as Effect.Effect<never>);
+		const { auth, hash, preview, close } = await streamServer();
 		let socket: WebSocket | undefined;
 		try {
-			await listening;
 			const tab = await preview.openAgentSession("thread", "http://workspace:3000/");
 			const { ticket } = auth.issueTicket(hash, "media");
 			socket = new WebSocket(`ws://127.0.0.1:4840/api/preview-stream/ws?threadId=thread&tabId=${tab.id}&wsTicket=${encodeURIComponent(ticket)}`);
@@ -179,9 +205,23 @@ describe("the preview stream on a recording browser", () => {
 			expect(ended).toBe("closed");
 		} finally {
 			socket?.terminate();
-			await Effect.runPromise(Fiber.interrupt(server));
-			await preview.closeAll();
-			rmSync(dir, { recursive: true, force: true });
+			await close();
 		}
 	}, 15_000);
+
+	// T3's media route refuses through `authenticateMediaRequest` (auth/http.ts): `EnvironmentAuthInvalidError` with the
+	// credential's reason and a trace id, as the bridge's `/ws` answers.
+	it("a stream without a valid credential is refused with T3's 401", async () => {
+		const { close } = await streamServer();
+		try {
+			const missing = await refusedUpgrade("/api/preview-stream/ws?threadId=thread&tabId=tab");
+			expect(missing.status).toBe(401);
+			expect(missing.body).toEqual({ _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", reason: "missing_credential", traceId: expect.any(String) });
+			const invalid = await refusedUpgrade("/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=no-such-ticket");
+			expect(invalid.status).toBe(401);
+			expect(invalid.body).toEqual({ _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", reason: "invalid_credential", traceId: expect.any(String) });
+		} finally {
+			await close();
+		}
+	});
 });
