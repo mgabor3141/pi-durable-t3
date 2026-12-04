@@ -93,6 +93,20 @@ describe("containment", () => {
 		await expect(readFile(join(outside, "secret.txt"), "utf8")).resolves.toBe("top secret\n");
 	});
 
+	// T3's `resolveReadTarget` (WorkspaceFileSystem.ts:263-266) reads a `~/` path from the server's home, in place, as an
+	// absolute one; the web app sends one when a reply links `~/…`. Here the home is the environment's.
+	it("reads a `~/` path from the environment's home, not from a `~` folder in the cwd", async () => {
+		const { base, root } = await fixture();
+		const home = join(base, "home");
+		await mkdir(join(home, ".claude"), { recursive: true });
+		await mkdir(join(root, "~", ".claude"), { recursive: true });
+		await writeFile(join(home, ".claude", "CLAUDE.md"), "# Notes\n");
+		await writeFile(join(root, "~", ".claude", "CLAUDE.md"), "Workspace decoy\n");
+		const files = new WorkspaceFiles({ env: new NodeExecutionEnv({ cwd: "/", shellEnv: { HOME: home } }), roots: () => [root] });
+		opened.push(files);
+		expect(await files.readFile({ cwd: root, relativePath: "~/.claude/CLAUDE.md" })).toEqual({ relativePath: "~/.claude/CLAUDE.md", contents: "# Notes\n", byteLength: 8, truncated: false });
+	});
+
 	it("refuses a relative symlink that leads out of the cwd, for a file and for a directory", async () => {
 		const { root, outside, files } = await fixture();
 		await symlink(join(outside, "secret.txt"), join(root, "leak.txt"));

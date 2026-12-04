@@ -29,6 +29,7 @@ import type {
 	ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import { messageOf } from "../host-errors.ts";
+import { expandEnvHome } from "./browse.ts";
 import { type IgnoreFile, parseIgnoreFile } from "./t3-server.ts";
 
 /** `WorkspaceFileSystem.PROJECT_READ_FILE_MAX_BYTES`: a read returns at most this many bytes; `truncated` says more existed. */
@@ -548,10 +549,12 @@ export class WorkspaceFiles {
 
 	async readFile(input: { readonly cwd: string; readonly relativePath: string; readonly allowMissing?: boolean }): Promise<ProjectReadFileResult> {
 		const cwd = normalizeCwd(input.cwd);
-		const requested = input.relativePath;
+		// T3's `resolveReadTarget`: a `~/` path is read from the home in place, as an absolute one; here the environment's.
+		const requested = input.relativePath.startsWith("~/") || input.relativePath.startsWith("~\\") ? await expandEnvHome(this.#env, input.relativePath, this.#context) : input.relativePath;
+		if (requested === undefined) throw new FileError("operation_failed", `Workspace file operation 'realpath-target' failed at '${input.relativePath}'.`, { operation: "realpath-target", operationPath: input.relativePath }, new Error("The environment did not say its home directory."));
 		const absolute = isAbsolute(requested);
 		const target = absolute
-			? { absolutePath: resolve(requested), relativePath: toPosix(requested) }
+			? { absolutePath: resolve(requested), relativePath: toPosix(input.relativePath) }
 			: resolveWithinRoot(cwd, requested);
 		if (target === null) throw new FileError("workspace_path_outside_root", `Workspace file path must be relative to the project root: ${input.relativePath}`);
 		let realWorkspaceRootPath: string | undefined;
