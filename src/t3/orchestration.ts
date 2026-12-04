@@ -144,7 +144,8 @@ export class Orchestration {
 	readonly #stop = new AbortController();
 	#stopShells: (() => void) | undefined;
 	#stopOutside: (() => void) | undefined;
-	/** When a person last stopped each thread: a wait of its that the Stop ended asks for no report (`prompt`). */
+	/** When each thread was last stopped as a whole, by a person's Stop or an agent's `t3_thread_interrupt` with `stop`:
+	 * a wait of its that the Stop ended asks for no report (`prompt`). */
 	readonly #personStops = new Map<string, number>();
 	/** The threads whose children a person's Stop is stopping now, so that their own Stops do not start it again. */
 	readonly #stopping = new Set<string>();
