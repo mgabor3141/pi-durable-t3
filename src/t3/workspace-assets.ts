@@ -9,7 +9,7 @@
 // HTML/PDF assets carry their containing folder in the claims, so relative `<link>`, `<script>`, font and image URLs
 // resolve under the same signed token. Images are exact-file claims. Only the extensions T3 previews are served; a
 // text file goes through `projects.readFile` instead.
-import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspaceContextNotFoundError, AssetWorkspacePathValidationError, type AssetCreateUrlResult, type AssetResource } from "@t3tools/contracts";
+import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspaceContextNotFoundError, AssetWorkspaceContextResolutionError, AssetWorkspacePathValidationError, type AssetCreateUrlResult, type AssetResource } from "@t3tools/contracts";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -196,7 +196,10 @@ export class WorkspaceAssets {
 		// A relative path (an image a reply embeds) is in the asking thread's folder, as T3 resolves it there. Like an
 		// absolute one it is not confined to that folder, as in T3.
 		if (!isAbsolute(requested)) {
-			const folder = await this.#threadFolder(resource.threadId);
+			// T3's two refusals (`ws.ts`, `assets.createUrl`): the thread could not be read, or its project is gone.
+			const folder = await this.#threadFolder(resource.threadId).catch((cause: unknown) => {
+				throw new AssetWorkspaceContextResolutionError({ resource, cause });
+			});
 			if (folder === undefined) throw new AssetWorkspaceContextNotFoundError({ resource });
 			requested = resolve(folder, requested);
 		}

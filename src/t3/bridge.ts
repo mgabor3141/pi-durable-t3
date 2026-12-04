@@ -649,9 +649,9 @@ export class Bridge {
 	}
 
 	/** The folder T3 resolves a thread's relative media paths in (`assets.createUrl`, ws.ts): `thread.worktreePath ??
-	 * project.workspaceRoot`. `undefined` for a thread that does not exist. */
+	 * project.workspaceRoot`. `undefined` for a thread whose project is gone; a thread that does not exist is refused, as
+	 * any read of it is. */
 	async threadFolder(threadId: string): Promise<string | undefined> {
-		if (!this.hasThread(threadId)) return undefined;
 		const { thread } = (await this.projection(threadId)).projection;
 		return thread.worktreePath ?? this.#configured().find((project) => project.id === thread.projectId)?.path;
 	}

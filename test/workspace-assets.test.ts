@@ -127,7 +127,7 @@ describe("WorkspaceAssets", () => {
 			expect(await shown(second)).toBe("second thread's chart");
 			expect(await shown(first)).toBe("first thread's chart");
 			expect(await shown(plain)).toBe("project p's chart");
-			await expect(assets.issue({ _tag: "media-file", threadId: "no-such-thread", path: "chart.png" } as never)).rejects.toMatchObject({ _tag: "AssetWorkspaceContextNotFoundError" });
+			await expect(assets.issue({ _tag: "media-file", threadId: "no-such-thread", path: "chart.png" } as never)).rejects.toMatchObject({ _tag: "AssetWorkspaceContextResolutionError" });
 		} finally {
 			await bridge.close();
 		}
