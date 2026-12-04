@@ -165,6 +165,12 @@ function openStaticFile(filePath: string) {
 /** What a browser is told by a host that serves no web app, at any page's address. */
 const NO_WEB_APP = "This host serves no web app, so there is no page here. T3's desktop and phone apps connect to it.";
 
+// The app can approve agents and start threads in one click, so no other site may frame it.
+const SPA_FRAME_HEADERS = {
+	"Content-Security-Policy": "frame-ancestors 'none'",
+	"X-Frame-Options": "DENY",
+};
+
 function makeStaticHandler(staticDir: string) {
 	const staticRoot = resolve(staticDir);
 	const isWithinStaticRoot = (candidate: string) =>
@@ -206,7 +212,7 @@ function makeStaticHandler(staticDir: string) {
 
 		// T3's immutable-asset rule keys on the build's `.vite/manifest.json`, which T3's released client does not ship, so
 		// T3 serves it all `no-cache` with validators; so does this host.
-		const headers: Record<string, string> = { "cache-control": "no-cache" };
+		const headers: Record<string, string> = { "cache-control": "no-cache", ...(isHtml ? SPA_FRAME_HEADERS : {}) };
 		// Deployments can preserve HTML size and mtime while changing its bundle URLs, so HTML carries no validator.
 		const modifiedAt = isHtml ? undefined : info.mtime;
 		const etag = modifiedAt

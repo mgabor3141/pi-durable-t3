@@ -66,6 +66,20 @@ it("serves the web app at /, with the SPA fallback and T3's cache headers", asyn
 	expect(await route.text()).toBe(html);
 }, 30000);
 
+// T3's `SPA_FRAME_HEADERS` (http.ts): the app approves agents in one click, so no other site may frame it.
+it("serves the app's pages with T3's anti-framing headers, and assets without them", async () => {
+	await start();
+	for (const path of ["/", "/settings/connections"]) {
+		const page = await fetch(`${base}${path}`);
+		expect(page.headers.get("content-security-policy"), path).toBe("frame-ancestors 'none'");
+		expect(page.headers.get("x-frame-options"), path).toBe("DENY");
+		await page.body?.cancel();
+	}
+	const asset = await fetch(`${base}${anAsset()}`);
+	expect(asset.headers.get("x-frame-options")).toBeNull();
+	await asset.body?.cancel();
+}, 30000);
+
 it("serves a build asset no-cache, with a W/ ETag and 304 revalidation (as T3 serves its released client)", async () => {
 	await start();
 	const path = anAsset();
