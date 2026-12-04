@@ -1767,8 +1767,8 @@ export class Bridge {
 		}
 	}
 
-	/** T3's `thread.fork`: a new thread continuing from a run's last durable entry (or the head's last entry for a
-	 * `latest_stable` fork). A synthetic run anchored by a compaction summary has no user turn to rewind to, but its
+	/** T3's `thread.fork`: a new thread continuing from a run's last durable entry (for a `latest_stable` fork, the newest
+	 * completed run's). A synthetic run anchored by a compaction summary has no user turn to rewind to, but its
 	 * last kept entry is still a valid fork point. The client names the target id, so a retried command returns the
 	 * same thread. */
 	async forkThread(input: {
@@ -1792,14 +1792,14 @@ export class Bridge {
 			if (record.lineage.relationshipToParent === "subagent") throw new CommandError("A subagent cannot start a side chat.");
 		}
 		const source = await this.projection(input.sourceThreadId);
-		// T3's `latest_stable` for a side chat is the newest completed run; one opened during the first turn has none.
+		// T3's `latest_stable` is the newest completed run; a side chat opened during the first turn has none.
 		const run =
 			input.runId !== undefined
 				? source.forkRuns.find((candidate) => candidate.runId === input.runId)
-				: sideChat
-					? source.forkRuns.findLast((candidate) => candidate.status === "completed")
-					: source.forkRuns.at(-1);
+				: source.forkRuns.findLast((candidate) => candidate.status === "completed");
 		if (run === undefined && !(sideChat && input.runId === undefined)) throw new CommandError(`Unknown run ${input.runId ?? "latest_stable"} on thread ${input.sourceThreadId}.`);
+		// T3's `isForkableSourceRunStatus` and `forkableSourceRunStatusError` (ThreadForkService.ts).
+		if (run !== undefined && !["completed", "waiting", "failed", "interrupted", "cancelled"].includes(run.status)) throw new CommandError(`Fork source run ${run.runId} is ${run.status}; in-progress and rolled-back runs cannot be forked.`);
 		await this.#store.fork({
 			sourceThreadId: input.sourceThreadId,
 			targetThreadId: input.targetThreadId,

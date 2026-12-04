@@ -10,7 +10,7 @@ import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { Orchestration } from "../src/t3/orchestration.ts";
 import { mergeBackContext, sideChatNote } from "../src/t3/side-chats.ts";
-import { createNamed, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
+import { createNamed, gated, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
 
 type Msg = { role: string; content: unknown };
 type Block = { type: string; text?: string; hidden?: boolean; shownAs?: { name: string; input: Record<string, string> } };
@@ -42,7 +42,7 @@ async function setup() {
 		return typeof content === "string" ? [{ type: "text", text: content }] : (content as Block[]);
 	};
 	const texts = (messages: Msg[]) => messages.flatMap((message) => (typeof message.content === "string" ? [message.content] : (message.content as Block[]).filter((block) => block.hidden !== true).map((block) => block.text ?? "")));
-	return { bridge, send, lastUser, seen, texts };
+	return { f, bridge, send, lastUser, seen, texts };
 }
 
 it("a side chat is a hidden fork: its first message tells the model what the main thread did since, and its rows are its own", { timeout: 30_000 }, async () => {
@@ -185,4 +185,27 @@ it("archiving a thread archives its side chats, and unarchiving brings back thos
 	expect(bridge.threadRecord("main")?.archivedAt).toBeUndefined();
 	expect(bridge.threadRecord("kept")?.archivedAt, "archived with it, back with it").toBeUndefined();
 	expect(bridge.threadRecord("earlier")?.archivedAt, "archived on its own before: stays").toBeTypeOf("number");
+});
+
+// T3's `latestStableRun` (Orchestrator.ts:1300-1308) is the newest completed run, and a fork that names a run still in
+// progress is refused (`forkableSourceRunStatusError`, ThreadForkService.ts:35-49): a fork made while the thread works
+// does not take the unfinished run and its unanswered prompt.
+it("a fork while the thread works starts from its newest completed run, and one from the run in progress is refused", { timeout: 30_000 }, async () => {
+	const { f, bridge, send } = await setup();
+	await send("main", "Plan the release", "Here is the plan.");
+	const completed = (await bridge.projection("main")).projection.runs.at(-1)!;
+	const slow = gated("Shipped.");
+	f.model.respond(slow.step);
+	onTestFinished(async () => {
+		slow.release();
+		await idle(f.harness, bridge.threadRecord("main")!.head as never).catch(() => {});
+	});
+	await bridge.sendMessage({ threadId: "main", commandId: "c-busy", messageId: "m-busy", text: "Ship it", mode: "start" });
+	const running = (await bridge.waitFor("main", (projection) => projection.runs.find((run) => run.status === "running"), 15_000))!;
+	await expect(bridge.forkThread({ sourceThreadId: "main", targetThreadId: "from-running", runId: running.id as string })).rejects.toThrow(
+		`Fork source run ${running.id} is running; in-progress and rolled-back runs cannot be forked.`,
+	);
+	expect(bridge.hasThread("from-running")).toBe(false);
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "fork", title: "Fork" });
+	expect(bridge.threadRecord("fork")!.forkedFrom).toEqual({ type: "run", threadId: "main", runId: completed.id });
 });
