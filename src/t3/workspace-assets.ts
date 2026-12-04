@@ -14,6 +14,7 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { ASSET_ROUTE_PREFIX, type Signer } from "./attachments.ts";
+import { expandEnvHome } from "./browse.ts";
 
 /** T3's asset URL lifetime (`ASSET_TOKEN_TTL_MS`). The client re-mints before this expires. */
 const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -184,10 +185,13 @@ export class WorkspaceAssets {
 	}
 
 	async #mediaTarget(resource: Extract<AssetResource, { _tag: "media-file" }>): Promise<{ absolutePath: string }> {
-		if (isAbsolute(resource.path)) {
-			const canonical = await this.#canonical(resource.path);
+		// T3 expands `~/` to the home first (`issueAssetUrl`); here the environment's.
+		const path = await expandEnvHome(this.#env, resource.path, this.#context);
+		if (path === undefined) throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: resource.path });
+		if (isAbsolute(path)) {
+			const canonical = await this.#canonical(path);
 			if (canonical !== null) return { absolutePath: canonical };
-			throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: resource.path });
+			throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: path });
 		}
 		// T3 resolves a relative media path against the thread's workspace; this host has no thread lookup here, so use
 		// the first known root. The file panel always sends an absolute path; this only serves a hand-built client.

@@ -86,6 +86,21 @@ describe("WorkspaceAssets", () => {
 		expect(await assets.resolve(image, "photo.png")).toBeNull();
 	});
 
+	// T3 expands `~/` in a `media-file` path to the home (AssetAccess.ts:636-639), here the environment's.
+	it("reads a `~/` media-file path from the environment's home", async () => {
+		const base = await tempRoot();
+		const home = join(base, "home");
+		const project = join(base, "project");
+		await mkdir(home, { recursive: true });
+		await mkdir(join(project, "~"), { recursive: true });
+		await writeFile(join(home, "shot.png"), "home image");
+		await writeFile(join(project, "~", "shot.png"), "workspace decoy");
+		const assets = new WorkspaceAssets({ env: new NodeExecutionEnv({ cwd: base, shellEnv: { HOME: home } }), roots: () => [project], signer });
+		const issued = await assets.issue({ _tag: "media-file", threadId: "thread-1", path: "~/shot.png" } as never);
+		const served = await assets.resolve(issued.relativeUrl.split("/")[3]!, "shot.png");
+		expect(Buffer.from(served!.bytes).toString()).toBe("home image");
+	});
+
 	it("refuses a text file: the file panel reads that through projects.readFile", async () => {
 		const { root, assets } = await fixture();
 		await expect(assets.issue(workspaceFile(join(root, "secret.txt")))).rejects.toMatchObject({ _tag: "AssetPreviewTypeValidationError" });
