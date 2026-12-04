@@ -4,6 +4,7 @@ import { basename } from "node:path";
 import { advertisedRemoteAccess } from "./remote-access.ts";
 import {
 	AssetAttachmentNotFoundError,
+	AuthOrchestrationOperateScope,
 	SecretRequestError,
 	ProjectListEntriesError,
 	ProjectReadFileError,
@@ -22,6 +23,7 @@ import {
 	ProjectMutationError,
 	type ServerConfig,
 	ScheduledTaskError,
+	type ScheduledTaskListResult,
 	ServerSettingsError,
 	UsageReadError,
 	WsRpcGroup,
@@ -621,11 +623,23 @@ export function makeRpcLayer(deps: RpcDeps) {
 		// shows as a toast.
 		// T3's `subscribeList`: subscribed before the snapshot, so no change falls between; then a fresh list per change.
 		"scheduledTasks.subscribe": () =>
-			fromListener<WsItem<"scheduledTasks.subscribe">>((emit) => {
-				const stop = deps.scheduledTasks.onChange(() => emit(deps.scheduledTasks.list()));
-				emit(deps.scheduledTasks.list());
-				return stop;
-			}),
+			Stream.unwrap(
+				Effect.map(CurrentAuthSession, (currentSession) => {
+					// Webhook URLs start agents; expose them only to operate-scoped sessions while keeping tasks readable.
+					const withVisibleWebhookUrls = (result: ScheduledTaskListResult): ScheduledTaskListResult =>
+						currentSession.scopes.includes(AuthOrchestrationOperateScope)
+							? result
+							: {
+									...result,
+									tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
+								};
+					return fromListener<WsItem<"scheduledTasks.subscribe">>((emit) => {
+						const stop = deps.scheduledTasks.onChange(() => emit(withVisibleWebhookUrls(deps.scheduledTasks.list())));
+						emit(withVisibleWebhookUrls(deps.scheduledTasks.list()));
+						return stop;
+					});
+				}),
+			),
 		"scheduledTasks.upsert": (input) => scheduled(async () => deps.scheduledTasks.upsert(input)),
 		"scheduledTasks.setEnabled": (input) => scheduled(async () => deps.scheduledTasks.setEnabled(input)),
 		"scheduledTasks.delete": (input) => scheduled(async () => deps.scheduledTasks.delete(input)),

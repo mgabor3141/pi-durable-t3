@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { Schema } from "effect";
 import { ScheduledTaskError, ScheduledTaskListResult } from "@t3tools/contracts";
-import { connectWs, exitError, exitValue, pair, waitListening } from "./ws-rpc.ts";
+import { connectWs, exitError, exitValue, pair, postJson, waitListening } from "./ws-rpc.ts";
 import { launch, type Launched, pairCode, t3Dir, seedProjects } from "./host-process-harness.ts";
 
 const PORT = 4986;
@@ -105,3 +105,36 @@ it("subscribe, runNow (launch, then queue on the thread), and a webhook task ove
 		ws.close();
 	}
 }, 90_000);
+
+// T3's `withVisibleWebhookUrls` (ws.ts): a webhook URL starts agent runs, so a session without `orchestration:operate`
+// reads the tasks without it; the owner's session still sees it.
+it("a session without orchestration:operate is sent the tasks without their webhook URL", async () => {
+	expect(await waitListening(PORT), host?.out().slice(-2000)).toBe(true);
+	const full = await pair(PORT, pairCode(root));
+	const ws = await connectWs(PORT, full);
+	const minted = await postJson(PORT, "/api/auth/pairing-token", { scopes: ["orchestration:read"] }, { authorization: `Bearer ${full}` });
+	const reader = await connectWs(PORT, await pair(PORT, String(minted.body["credential"])));
+	try {
+		const providers = exitValue(await ws.call("server.refreshProviders", {}), "server.refreshProviders") as { providers: { instanceId: string; models: { slug: string }[] }[] };
+		const provider = providers.providers.find((p) => p.models.length > 0)!;
+		const modelSelection = { instanceId: provider.instanceId, model: provider.models[0]!.slug };
+		const hook = exitValue(
+			await ws.call("scheduledTasks.upsert", { enabled: true, projectId: "p-alpha", workspaceStrategy: { type: "root" }, modelSelection, runtimeMode: "full-access", interactionMode: "default", creationSource: "web", title: "Hook", prompt: "p", schedule: { type: "webhook", signature: null }, threadId: null }),
+			"upsert webhook",
+		) as { task: { id: string } };
+		const listed = async (client: typeof ws) => {
+			const stream = await client.open("scheduledTasks.subscribe", {});
+			const lists = () => client.chunks(stream).flatMap((frame) => (frame as { values?: unknown[] }).values ?? []) as { tasks: { id: string; webhook?: unknown }[] }[];
+			for (let i = 0; i < 200 && lists().length === 0; i++) await sleep(25);
+			return lists()[0]?.tasks.find((task) => task.id === hook.task.id);
+		};
+		expect((await listed(ws))?.webhook).toMatchObject({ path: expect.stringMatching(/^\/api\/hooks\//) });
+		const read = await listed(reader);
+		expect(read).toBeDefined();
+		expect(read?.webhook).toBeUndefined();
+		exitValue(await ws.call("scheduledTasks.delete", { id: hook.task.id }), "delete webhook");
+	} finally {
+		reader.close();
+		ws.close();
+	}
+}, 60_000);
