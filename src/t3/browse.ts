@@ -181,7 +181,10 @@ export async function filesystemMetadata(env: ExecutionEnv, paths: readonly stri
 	const read = async (requested: string): Promise<FileMetadata | null> => {
 		const path = await expandEnvHome(env, requested, context);
 		if (path === undefined || !path.startsWith("/")) return null;
-		const info = await env.fileInfo(path, context);
+		// T3 asks `stat`, which follows a link: the environment's `fileInfo` does not, so the link is resolved first.
+		const real = await env.canonicalPath(path, context);
+		if (!real.ok) return null;
+		const info = await env.fileInfo(real.value, context);
 		if (!info.ok) return null;
 		if (info.value.kind === "directory") return { kind: "directory" };
 		if (info.value.kind !== "file") return { kind: "other" };
