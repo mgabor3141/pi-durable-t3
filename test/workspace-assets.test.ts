@@ -3,8 +3,10 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { describe, expect, it } from "vitest";
+import { Bridge } from "../src/t3/bridge.ts";
 import { WorkspaceAssets } from "../src/t3/workspace-assets.ts";
 import { tempRoot } from "./temp-root.ts";
+import { bridgeConfig, makeThreads, quietLog } from "./threads-harness.ts";
 
 const signer = {
 	signPayload: (payload: string) => createHmac("sha256", "key").update(payload).digest("base64url"),
@@ -19,7 +21,7 @@ async function fixture() {
 	await writeFile(join(root, "photo.png"), "not really a png");
 	await writeFile(join(root, "secret.txt"), "no preview");
 	const env = new NodeExecutionEnv({ cwd: root });
-	const assets = new WorkspaceAssets({ env, roots: () => [root], signer });
+	const assets = new WorkspaceAssets({ env, roots: () => [root], signer, threadFolder: async () => undefined });
 	return { root, assets };
 }
 
@@ -95,10 +97,40 @@ describe("WorkspaceAssets", () => {
 		await mkdir(join(project, "~"), { recursive: true });
 		await writeFile(join(home, "shot.png"), "home image");
 		await writeFile(join(project, "~", "shot.png"), "workspace decoy");
-		const assets = new WorkspaceAssets({ env: new NodeExecutionEnv({ cwd: base, shellEnv: { HOME: home } }), roots: () => [project], signer });
+		const assets = new WorkspaceAssets({ env: new NodeExecutionEnv({ cwd: base, shellEnv: { HOME: home } }), roots: () => [project], signer, threadFolder: async () => undefined });
 		const issued = await assets.issue({ _tag: "media-file", threadId: "thread-1", path: "~/shot.png" } as never);
 		const served = await assets.resolve(issued.relativeUrl.split("/")[3]!, "shot.png");
 		expect(Buffer.from(served!.bytes).toString()).toBe("home image");
+	});
+
+	// T3 resolves a relative `media-file` path (an image a reply embeds: mediaSource.ts:104-109) in the folder of the thread
+	// the request names, `thread.worktreePath ?? project.workspaceRoot` (ws.ts:3281-3300, AssetAccess.ts:640-652).
+	it("resolves a relative media-file path in the asking thread's folder", async () => {
+		const fixture = await makeThreads({ projects: [{ id: "p" }] });
+		const bridge = new Bridge(bridgeConfig({ stateDir: fixture.root, registry: fixture.registry, scratchDir: join(fixture.root, "scratch") }), quietLog, fixture.threads, fixture.model.models);
+		bridge.start();
+		try {
+			const { projectId } = await bridge.ensureScratch();
+			const first = await bridge.createThread({ projectId, launchText: "first chart" });
+			const second = await bridge.createThread({ projectId, launchText: "second chart" });
+			const plain = await bridge.createThread({ projectId: "p" });
+			const folderOf = async (threadId: string) => (await bridge.projection(threadId)).projection.thread.worktreePath!;
+			await writeFile(join(fixture.projects[0]!.cwd, "chart.png"), "project p's chart");
+			await writeFile(join(await folderOf(first), "chart.png"), "first thread's chart");
+			await writeFile(join(await folderOf(second), "chart.png"), "second thread's chart");
+			// As the host builds it (facet.ts).
+			const assets = new WorkspaceAssets({ env: new NodeExecutionEnv({ cwd: "/" }), roots: () => bridge.workspaceRoots(), signer, threadFolder: (threadId) => bridge.threadFolder(threadId) });
+			const shown = async (threadId: string) => {
+				const issued = await assets.issue({ _tag: "media-file", threadId, path: "chart.png", hostOnly: true } as never);
+				return Buffer.from((await assets.resolve(issued.relativeUrl.split("/")[3]!, "chart.png"))!.bytes).toString();
+			};
+			expect(await shown(second)).toBe("second thread's chart");
+			expect(await shown(first)).toBe("first thread's chart");
+			expect(await shown(plain)).toBe("project p's chart");
+			await expect(assets.issue({ _tag: "media-file", threadId: "no-such-thread", path: "chart.png" } as never)).rejects.toMatchObject({ _tag: "AssetWorkspaceContextNotFoundError" });
+		} finally {
+			await bridge.close();
+		}
 	});
 
 	it("refuses a text file: the file panel reads that through projects.readFile", async () => {

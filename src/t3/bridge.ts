@@ -648,6 +648,14 @@ export class Bridge {
 		return [...roots];
 	}
 
+	/** The folder T3 resolves a thread's relative media paths in (`assets.createUrl`, ws.ts): `thread.worktreePath ??
+	 * project.workspaceRoot`. `undefined` for a thread that does not exist. */
+	async threadFolder(threadId: string): Promise<string | undefined> {
+		if (!this.hasThread(threadId)) return undefined;
+		const { thread } = (await this.projection(threadId)).projection;
+		return thread.worktreePath ?? this.#configured().find((project) => project.id === thread.projectId)?.path;
+	}
+
 	/** The live shell: T3's active threads. An archived thread is not in it (T3's `subscribeShell` snapshot sends
 	 * `archivedThreads: []`); the archive lists it (`archivedShellSnapshot`). */
 	shellSnapshot(): OrchestrationV2ShellSnapshot {

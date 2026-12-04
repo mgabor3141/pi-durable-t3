@@ -120,7 +120,7 @@ it("a tool row shows the images its result holds, and the asset route serves eac
 
 	// `assets.createUrl` signs a URL for each; the asset route resolves it to the image's bytes.
 	const signer = { signPayload: (payload: string) => `sig-${payload.length}`, verifySignature: (payload: string, signature: string) => signature === `sig-${payload.length}` };
-	const assets = new WorkspaceAssets({ env: {} as never, roots: () => [], signer: signer as never, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index) });
+	const assets = new WorkspaceAssets({ env: {} as never, roots: () => [], signer: signer as never, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index), threadFolder: async () => undefined });
 	const minted = await assets.issue({ _tag: "tool-output-image", threadId: "t", itemId: "ti-tcall-img", index: 1 } as never);
 	const [, token, fileName] = /^\/api\/assets\/([^/]+)\/(.+)$/.exec(minted.relativeUrl)!;
 	expect(fileName).toBe("image-2.gif");

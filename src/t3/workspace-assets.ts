@@ -9,10 +9,10 @@
 // HTML/PDF assets carry their containing folder in the claims, so relative `<link>`, `<script>`, font and image URLs
 // resolve under the same signed token. Images are exact-file claims. Only the extensions T3 previews are served; a
 // text file goes through `projects.readFile` instead.
-import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspacePathValidationError, type AssetCreateUrlResult, type AssetResource } from "@t3tools/contracts";
+import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspaceContextNotFoundError, AssetWorkspacePathValidationError, type AssetCreateUrlResult, type AssetResource } from "@t3tools/contracts";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { ASSET_ROUTE_PREFIX, type Signer } from "./attachments.ts";
 import { expandEnvHome } from "./browse.ts";
 
@@ -100,13 +100,17 @@ export class WorkspaceAssets {
 	readonly #roots: () => readonly string[];
 	readonly #signer: Signer;
 	readonly #toolImage: ToolImageLookup;
+	readonly #threadFolder: (threadId: string) => Promise<string | undefined>;
 
-	constructor(options: { readonly env: ExecutionEnv; readonly context?: Context; readonly roots: () => readonly string[]; readonly signer: Signer; readonly toolImage?: ToolImageLookup }) {
+	/** `threadFolder`: the folder T3 resolves a thread's relative media paths in, `thread.worktreePath ??
+	 * project.workspaceRoot`; `undefined` for a thread that does not exist. */
+	constructor(options: { readonly env: ExecutionEnv; readonly context?: Context; readonly roots: () => readonly string[]; readonly signer: Signer; readonly toolImage?: ToolImageLookup; readonly threadFolder: (threadId: string) => Promise<string | undefined> }) {
 		this.#env = options.env;
 		this.#context = options.context ?? BACKGROUND_CONTEXT;
 		this.#roots = options.roots;
 		this.#signer = options.signer;
 		this.#toolImage = options.toolImage ?? (async () => null);
+		this.#threadFolder = options.threadFolder;
 	}
 
 	async #canonical(path: string): Promise<string | null> {
@@ -188,18 +192,17 @@ export class WorkspaceAssets {
 		// T3 expands `~/` to the home first (`issueAssetUrl`); here the environment's.
 		const path = await expandEnvHome(this.#env, resource.path, this.#context);
 		if (path === undefined) throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: resource.path });
-		if (isAbsolute(path)) {
-			const canonical = await this.#canonical(path);
-			if (canonical !== null) return { absolutePath: canonical };
-			throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: path });
+		let requested = path;
+		// A relative path (an image a reply embeds) is in the asking thread's folder, as T3 resolves it there. Like an
+		// absolute one it is not confined to that folder, as in T3.
+		if (!isAbsolute(requested)) {
+			const folder = await this.#threadFolder(resource.threadId);
+			if (folder === undefined) throw new AssetWorkspaceContextNotFoundError({ resource });
+			requested = resolve(folder, requested);
 		}
-		// T3 resolves a relative media path against the thread's workspace; this host has no thread lookup here, so use
-		// the first known root. The file panel always sends an absolute path; this only serves a hand-built client.
-		for (const root of this.#roots()) {
-			const target = await this.#canonical(join(root, resource.path));
-			if (target !== null) return { absolutePath: target };
-		}
-		throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: resource.path });
+		const canonical = await this.#canonical(requested);
+		if (canonical !== null) return { absolutePath: canonical };
+		throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: requested });
 	}
 
 	/** Resolve a signed asset URL to bytes. Null on any failure: the HTTP route answers 404. */
