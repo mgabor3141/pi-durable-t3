@@ -12,11 +12,12 @@
 // the access the user approved; no other credential works here, and a request without one is told where to sign in
 // (T3's `resource_metadata` challenge). Such a client has no calling thread: it reads, and writes as far as its access
 // allows. An agent inside this host acts as its own thread through `T3Attachment.threadTools` instead.
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, type AuthEnvironmentScope, type AuthMcpClientAccess, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, type AuthEnvironmentScope, type AuthMcpClientAccess, OrchestratorMcpFailure, ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
 import { McpProtocol, McpSchema, McpServer, type Tool, Toolkit } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -27,12 +28,12 @@ import type { Bridge } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
 import { OrchestratorToolkit, ProjectToolkit, ThreadToolkit } from "./mcp-toolkit.ts";
 import { advertisedJsonSchema } from "./t3-server.ts";
-import type { Caller, ThreadOps } from "./thread-ops.ts";
+import type { Caller, ClientModes, ThreadOps } from "./thread-ops.ts";
 
 /** The MCP client a request to `/mcp` authenticated as (provided per request by the auth middleware). */
 class McpSession extends Context.Service<
 	McpSession,
-	{ readonly sessionId: string; readonly scopes: readonly string[]; readonly access: AuthMcpClientAccess; readonly webOrigin: string | undefined }
+	{ readonly sessionId: string; readonly scopes: readonly string[]; readonly access: AuthMcpClientAccess; readonly narrowedTo: ClientModes | undefined; readonly webOrigin: string | undefined }
 >()("pi-durable-t3/McpSession") {}
 
 /** The protocols `/mcp` speaks: T3's, in T3's order. */
@@ -50,6 +51,14 @@ const isUndefinedNotification = Effect.fnUntraced(function* (request: HttpServer
 	const message = yield* Effect.orElseSucceed(request.json, () => undefined);
 	return Predicate.isReadonlyObject(message) && message.jsonrpc === "2.0" && message.method === method && !Predicate.hasProperty(message, "id");
 });
+
+// T3's `T3-Mode-Limit: <runtimeMode>/<interactionMode>`: a client caps one request below the access it was approved
+// with; T3's peer client sends it on every call it forwards, with the limits of the agent it calls for.
+const decodeModeLimit = Schema.decodeUnknownOption(Schema.Struct({ runtimeMode: RuntimeMode, interactionMode: ProviderInteractionMode }));
+const parseModeLimit = (value: string) => {
+	const [runtimeMode, interactionMode, ...rest] = value.trim().split("/");
+	return rest.length === 0 ? decodeModeLimit({ runtimeMode, interactionMode }) : Option.none();
+};
 
 /** The tools this host answers; every other tool of the toolkit is refused. */
 const SUPPORTED = new Set([
@@ -157,7 +166,7 @@ export function makeMcpLayer(deps: McpDeps) {
 					return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "This tool changes the environment, and this MCP client was approved for read-only access." }));
 				}
 				if (!session.scopes.includes(scope)) return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: `This client lacks the ${scope} scope ${name} needs.` }));
-				const caller: Caller = { client: { sessionId: session.sessionId, access: session.access }, ...(session.webOrigin === undefined ? {} : { webOrigin: session.webOrigin }) };
+				const caller: Caller = { client: { sessionId: session.sessionId, access: session.access, ...(session.narrowedTo === undefined ? {} : { narrowedTo: session.narrowedTo }) }, ...(session.webOrigin === undefined ? {} : { webOrigin: session.webOrigin }) };
 				return yield* Effect.tryPromise({
 					try: async () => run(caller, input),
 					catch: (error) => (error instanceof OrchestratorMcpFailure ? error : new OrchestratorMcpFailure({ code: "orchestration_error", message: (error as Error).message || String(error) })),
@@ -211,6 +220,16 @@ export function makeMcpLayer(deps: McpDeps) {
 					{ status: 401, headers: { "cache-control": "no-store", "www-authenticate": challenge } },
 				);
 			}
+			// T3's `withModeLimit`: the request is held to the lower of its access and the modes it asks for; a malformed limit
+			// is refused (T3's `invalidModeLimit`).
+			const header = request.headers["t3-mode-limit"];
+			const limit = header === undefined ? undefined : parseModeLimit(header);
+			if (limit !== undefined && Option.isNone(limit)) {
+				return HttpServerResponse.jsonUnsafe(
+					{ error: "invalid_mode_limit", message: "T3-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default." },
+					{ status: 400, headers: { "cache-control": "no-store" } },
+				);
+			}
 			// A peer link whose setting was turned off since it signed in is refused, after its session was renewed, in T3's order.
 			if (session.peerLink === true && !deps.linksEnabled()) {
 				return HttpServerResponse.jsonUnsafe(
@@ -222,7 +241,7 @@ export function makeMcpLayer(deps: McpDeps) {
 			const access: AuthMcpClientAccess = session.access ?? (session.scopes.includes(AuthOrchestrationOperateScope) ? "approval-required" : "read-only");
 			// A peer link's links open in its own environment; any other client's, in this host's web app.
 			const webOrigin = session.peerLink === true ? undefined : deps.originOf(request);
-			const answer = httpEffect.pipe(Effect.provideService(McpSession, { sessionId: session.id, scopes: session.scopes, access, webOrigin }));
+			const answer = httpEffect.pipe(Effect.provideService(McpSession, { sessionId: session.id, scopes: session.scopes, access, narrowedTo: limit === undefined ? undefined : Option.getOrUndefined(limit), webOrigin }));
 			// A peer link is told how long its session now lasts (T3's `t3-link-expires-at`): each use extends it.
 			if (session.peerLink !== true) return yield* answer;
 			return yield* Effect.map(answer, (response) => HttpServerResponse.setHeader(response, "t3-link-expires-at", new Date(session.expiresAt).toISOString()));

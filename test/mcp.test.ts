@@ -24,7 +24,7 @@ afterAll(async () => {
 });
 
 /** One JSON-RPC exchange; the answer may come as JSON or as one SSE event. */
-async function rpc(token: string | undefined, session: string | undefined, body: unknown, port = PORT): Promise<{ status: number; session: string | undefined; message: Record<string, unknown> | undefined; headers: Headers }> {
+async function rpc(token: string | undefined, session: string | undefined, body: unknown, port = PORT, headers: Record<string, string> = {}): Promise<{ status: number; session: string | undefined; message: Record<string, unknown> | undefined; headers: Headers }> {
 	const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
 		method: "POST",
 		headers: {
@@ -33,6 +33,7 @@ async function rpc(token: string | undefined, session: string | undefined, body:
 			"mcp-protocol-version": "2025-06-18",
 			...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
 			...(session === undefined ? {} : { "mcp-session-id": session }),
+			...headers,
 		},
 		body: JSON.stringify(body),
 	});
@@ -303,4 +304,74 @@ it("speaks T3's two protocols, and a restart costs a client its session, never i
 	expect(((await registered.json()) as { client_id: string }).client_id).toBe(clientId);
 	const authorize = await fetch(`${origin}/oauth/mcp/authorize?${new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT_URI, code_challenge: "c".repeat(43), code_challenge_method: "S256" })}`, { redirect: "manual" });
 	expect(authorize.headers.get("location")).toMatch(/^\/connect-agent\?/);
+}, 60_000);
+
+it("holds a request to the lower of its client's access and the T3-Mode-Limit it asks for, and refuses a malformed one (T3's McpHttpServer)", async () => {
+	const port = 4830;
+	const root = join(scratch, "mode-limit-host");
+	const projectId = "c0ffee00-5555-4555-8555-555555555555";
+	await mkdir(join(root, "projects", "m"), { recursive: true });
+	await mkdir(t3Dir(root), { recursive: true });
+	await writeFile(join(root, "config.toml"), `listen = "127.0.0.1:${port}"\n`, "utf8");
+	await seedProjects(root, [{ id: projectId, title: "M", path: join(root, "projects", "m") }]);
+	const host = launch(root, port, {}, join(scratch, "agent"));
+	launched.push(host);
+	expect(await waitListening(port), `the host booted: ${host.out()}`).toBe(true);
+	const ws = await connectWs(port, await pair(port, pairCode(root)));
+	const providers = exitValue(await ws.call("server.refreshProviders", {}), "providers") as { providers: { instanceId: string; models: { slug: string }[] }[] };
+	const model = providers.providers.find((entry) => entry.models.length > 0)!;
+	exitValue(
+		await ws.call("orchestration.dispatchCommand", { type: "thread.create", commandId: "c-lim", threadId: "lim-a", projectId, title: "lim-a", modelSelection: { instanceId: model.instanceId, model: model.models[0]!.slug }, runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null, createdBy: "user", creationSource: "web" }),
+		"create",
+	);
+	ws.close();
+	const origin = `http://127.0.0.1:${port}`;
+	const full = await signInMcpClient(origin, { code: pairCode(root), access: "full-access" });
+	const approver = await signInMcpClient(origin, { code: pairCode(root), access: "approval-required", name: "approver" });
+	const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
+	const begin = async (token: string) => {
+		const session = (await rpc(token, undefined, initialize, port)).session;
+		await rpc(token, session, { jsonrpc: "2.0", method: "notifications/initialized" }, port);
+		return session;
+	};
+	const fullSession = await begin(full.token);
+	const approverSession = await begin(approver.token);
+	let id = 10;
+	const failureOf = async (token: string, session: string | undefined, limit: string | undefined, name: string, args: unknown) => {
+		const answer = await rpc(token, session, { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }, port, limit === undefined ? {} : { "t3-mode-limit": limit });
+		const result = answer.message?.result as { isError?: boolean; content?: { text: string }[] } | undefined;
+		expect(result, JSON.stringify(answer.message)).toBeDefined();
+		return result!.isError === true ? (JSON.parse(result!.content![0]!.text) as { code: string; message: string }) : undefined;
+	};
+	const environmentDenied = { code: "capability_denied", message: "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client." };
+	// Narrowed below full access: the thread (full-access/default) is above the limit, and projects need full access.
+	expect(await failureOf(full.token, fullSession, "approval-required/default", "t3_thread_update", { threadId: "lim-a", action: "rename", title: "narrowed" })).toMatchObject({
+		code: "runtime_mode_escalation_denied",
+		message: expect.stringContaining('Thread "lim-a" runs in full-access/default, above this caller\'s approval-required/default limit.'),
+	});
+	expect(await failureOf(full.token, fullSession, "approval-required/default", "t3_project_update", { projectId, title: "narrowed" })).toEqual(expect.objectContaining(environmentDenied));
+	// Narrowed to plan: T3 holds the interaction mode too.
+	expect(await failureOf(full.token, fullSession, "full-access/plan", "t3_thread_update", { threadId: "lim-a", action: "rename", title: "planned" })).toMatchObject({
+		code: "interaction_mode_escalation_denied",
+		message: expect.stringContaining('Thread "lim-a" runs in full-access/default, above this caller\'s full-access/plan limit.'),
+	});
+	expect(await failureOf(full.token, fullSession, " full-access/plan ", "t3_project_update", { projectId, title: "planned" })).toEqual(expect.objectContaining(environmentDenied));
+	// A narrowed request still reads.
+	expect(await failureOf(full.token, fullSession, "approval-required/plan", "t3_thread_read", { threadId: "lim-a" })).toBeUndefined();
+	// The limit only narrows: the same client at its own level writes, and a client below full access gains nothing by asking for more.
+	expect(await failureOf(full.token, fullSession, "full-access/default", "t3_thread_update", { threadId: "lim-a", action: "rename", title: "at full access" })).toBeUndefined();
+	expect(await failureOf(approver.token, approverSession, "full-access/default", "t3_project_update", { projectId, title: "asked for more" })).toEqual(expect.objectContaining(environmentDenied));
+	// A malformed limit is refused before the call, in T3's words.
+	for (const limit of ["bogus", "auto", "auto/default/x", "everything/default", "auto/everything", ""]) {
+		const refused = await fetch(`${origin}/mcp`, {
+			method: "POST",
+			headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18", authorization: `Bearer ${full.token}`, "mcp-session-id": fullSession!, "t3-mode-limit": limit },
+			body: JSON.stringify({ jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "t3_thread_update", arguments: { threadId: "lim-a", action: "rename", title: "malformed" } } }),
+		});
+		expect(refused.status, limit).toBe(400);
+		expect(refused.headers.get("cache-control")).toBe("no-store");
+		expect(await refused.json()).toEqual({ error: "invalid_mode_limit", message: "T3-Mode-Limit must be <runtimeMode>/<interactionMode>, e.g. auto/default." });
+	}
+	const read = await rpc(full.token, fullSession, { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "t3_thread_read", arguments: { threadId: "lim-a" } } }, port);
+	expect(JSON.stringify(read.message)).not.toContain("malformed");
 }, 60_000);

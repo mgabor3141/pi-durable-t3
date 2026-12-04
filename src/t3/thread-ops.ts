@@ -35,7 +35,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink, hasThreadLinks, parseThreadLinkHref, threadLinkCandidates, threadLinkRefs } from "@t3tools/shared/threadLinks";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
-import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type ProviderInteractionMode, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
 import { WITHHELD, withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import * as DateTime from "effect/DateTime";
 import type { Bridge } from "./bridge.ts";
@@ -59,18 +59,33 @@ import type { Logger } from "./logging.ts";
 import { isSnoozed } from "./sidebar.ts";
 
 /** Who is calling: the thread the call comes from, or the MCP client that signed in over OAuth (`./mcp-oauth.ts`) with
- * the access the user approved; and the web origin its links should open in. */
+ * the access the user approved, and the narrower modes it asked for on this request (T3's `narrowedTo`, from
+ * `T3-Mode-Limit`); and the web origin its links should open in. */
 export type Caller = {
 	readonly threadId?: string;
 	readonly webOrigin?: string;
-	readonly client?: { readonly sessionId: string; readonly access: AuthMcpClientAccess };
+	readonly client?: { readonly sessionId: string; readonly access: AuthMcpClientAccess; readonly narrowedTo?: ClientModes };
 };
+
+/** A runtime and an interaction mode together (T3's `ClientModes`). */
+export type ClientModes = { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode };
 
 /** How much a runtime mode allows, narrowest first (T3's `runtimeModeRank`). */
 const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = { "approval-required": 0, "auto-accept-edits": 1, auto: 2, "full-access": 3 };
+/** How much an interaction mode allows: plan, then default (T3's `interactionModeRank`). */
+const INTERACTION_MODE_RANK: Record<ProviderInteractionMode, number> = { plan: 0, default: 1 };
 
-/** The broadest mode a client may drive (T3's `clientModeCeiling`): its access, or the narrowest for read-only. */
-const clientCeiling = (access: AuthMcpClientAccess): RuntimeMode => (access === "read-only" ? "approval-required" : access);
+/** The modes a client's writes are capped at (T3's `clientModeCeiling`): what it was approved with (the narrowest
+ * runtime mode for read-only), narrowed by what it asked for on this request. */
+const clientCeiling = (client: NonNullable<Caller["client"]>): ClientModes => {
+	const approved: ClientModes = { runtimeMode: client.access === "read-only" ? "approval-required" : client.access, interactionMode: "default" };
+	const asked = client.narrowedTo;
+	if (asked === undefined) return approved;
+	return {
+		runtimeMode: RUNTIME_MODE_RANK[asked.runtimeMode] < RUNTIME_MODE_RANK[approved.runtimeMode] ? asked.runtimeMode : approved.runtimeMode,
+		interactionMode: INTERACTION_MODE_RANK[asked.interactionMode] < INTERACTION_MODE_RANK[approved.interactionMode] ? asked.interactionMode : approved.interactionMode,
+	};
+};
 
 /** The namespace of a caller's request keys (T3's `requestNamespace`): its thread, or `client:<session>`. */
 const namespaceOf = (caller: Caller): string | undefined => caller.threadId ?? (caller.client === undefined ? undefined : `client:${caller.client.sessionId}`);
@@ -283,24 +298,31 @@ export class ThreadOps {
 		if (client.access === "read-only") fail("capability_denied", "This tool changes the environment, and this MCP client was approved for read-only access.");
 		const target = threadId === undefined ? undefined : this.#shell(threadId);
 		if (target === undefined) return;
-		const ceiling = clientCeiling(client.access);
-		if (RUNTIME_MODE_RANK[target.runtimeMode] > RUNTIME_MODE_RANK[ceiling]) {
-			// T3 0.1.11's words for a thread above the caller's limit (`assertTargetWithinLimits`); a client's interaction
-			// limit is `default`.
+		const ceiling = clientCeiling(client);
+		const escalation =
+			RUNTIME_MODE_RANK[target.runtimeMode] > RUNTIME_MODE_RANK[ceiling.runtimeMode]
+				? "runtime_mode_escalation_denied"
+				: INTERACTION_MODE_RANK[target.interactionMode] > INTERACTION_MODE_RANK[ceiling.interactionMode]
+					? "interaction_mode_escalation_denied"
+					: undefined;
+		if (escalation !== undefined) {
+			// T3 0.1.11's words for a thread above the caller's limit (`assertTargetWithinLimits`).
 			fail(
-				"runtime_mode_escalation_denied",
-				`Thread "${target.id}" runs in ${target.runtimeMode}/${target.interactionMode}, above this caller's ${ceiling}/default limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`,
+				escalation,
+				`Thread "${target.id}" runs in ${target.runtimeMode}/${target.interactionMode}, above this caller's ${ceiling.runtimeMode}/${ceiling.interactionMode} limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.`,
 			);
 		}
 	}
 
 	/**
-	 * T3's `writesEnvironment` check: changing projects or running a scheduled task needs a full-access caller. Every
-	 * thread here runs at `full-access`, so only a client approved below it is refused.
+	 * T3's `writesEnvironment` check: changing projects or running a scheduled task needs a full-access/default caller
+	 * (`assertFullAccess`). Every thread here runs at `full-access`, so only a client approved or narrowed below it is
+	 * refused.
 	 */
 	#writesEnvironment(caller: Caller): void {
 		this.#mayWrite(caller, undefined);
-		if (caller.client !== undefined && clientCeiling(caller.client.access) !== "full-access") {
+		const ceiling = caller.client === undefined ? undefined : clientCeiling(caller.client);
+		if (ceiling !== undefined && (ceiling.runtimeMode !== "full-access" || ceiling.interactionMode !== "default")) {
 			fail("capability_denied", "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.");
 		}
 	}
@@ -715,10 +737,10 @@ export class ThreadOps {
 
 	// ---- scheduled tasks (T3's `schedule_task`, `list_scheduled_tasks`, `delete_scheduled_task`) -------------------
 
-	/** The modes a caller may start work at: a thread's own (every thread here runs at full access), a client's
-	 * approved ceiling. */
-	#limits(caller: Caller): RuntimeMode {
-		return caller.client === undefined ? "full-access" : clientCeiling(caller.client.access);
+	/** The modes a caller may start work at: a thread's own (every thread here runs at full-access/default), a client's
+	 * ceiling. */
+	#limits(caller: Caller): ClientModes {
+		return caller.client === undefined ? { runtimeMode: "full-access", interactionMode: "default" } : clientCeiling(caller.client);
 	}
 
 	#tasks(): ScheduledTasks {
@@ -741,9 +763,11 @@ export class ThreadOps {
 	async #ownedTask(caller: Caller, scheduledTaskId: string): Promise<ScheduledTask> {
 		const task = this.#tasks().list().tasks.find((candidate) => candidate.id === scheduledTaskId) ?? fail("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
 		const limit = this.#limits(caller);
-		const modes = [task.runtimeMode, ...(task.threadId !== null && this.#bridge.hasThread(task.threadId) ? [this.#bridge.threadShell(task.threadId).runtimeMode] : [])];
+		const modes: ClientModes[] = [task, ...(task.threadId !== null && this.#bridge.hasThread(task.threadId) ? [this.#bridge.threadShell(task.threadId)] : [])];
+		// T3's `requireScheduledTaskWithinLimits`, in `resolveRuntimeMode`'s and `resolveInteractionMode`'s words.
 		for (const mode of modes) {
-			if (RUNTIME_MODE_RANK[mode] > RUNTIME_MODE_RANK[limit]) fail("runtime_mode_escalation_denied", `Child runtime mode ${mode} is broader than parent mode ${limit}.`);
+			if (RUNTIME_MODE_RANK[mode.runtimeMode] > RUNTIME_MODE_RANK[limit.runtimeMode]) fail("runtime_mode_escalation_denied", `Child runtime mode ${mode.runtimeMode} is broader than parent mode ${limit.runtimeMode}.`);
+			if (INTERACTION_MODE_RANK[mode.interactionMode] > INTERACTION_MODE_RANK[limit.interactionMode]) fail("interaction_mode_escalation_denied", `Child interaction mode ${mode.interactionMode} is broader than parent mode ${limit.interactionMode}.`);
 		}
 		return task;
 	}
@@ -841,8 +865,8 @@ export class ThreadOps {
 				threadMode: bind ? "continue" : "new_thread",
 				workspaceStrategy: { type: "root" },
 				modelSelection,
-				runtimeMode: this.#limits(caller),
-				interactionMode: "default",
+				runtimeMode: this.#limits(caller).runtimeMode,
+				interactionMode: this.#limits(caller).interactionMode,
 				createdBy: "agent",
 				creationSource: "mcp",
 				...(key === undefined ? {} : { commandId: `mcp-${stableId(namespaceOf(caller), key, "schedule-task")}` }),
