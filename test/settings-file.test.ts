@@ -76,6 +76,21 @@ describe("the settings file, as T3 treats it", () => {
 		store.update({ projectSettingsOverrides: { p1: { sidebarAutoSettleAfterDays: 30 }, p2: { sidebarAutoSettleAfterDays: 7 } } } as never);
 		const next = store.update({ projectSettingsOverrides: { p1: null } } as never);
 		expect(next.projectSettingsOverrides).toEqual({ p2: { sidebarAutoSettleAfterDays: 7 } });
+		expect(store.update({ projectSettingsOverrides: { p2: null } } as never).projectSettingsOverrides, "the last one too").toEqual({});
+	});
+
+	// T3 applies a patch by the same function whether or not a provider-instance change comes with it
+	// (`applyServerSettingsPatch`); T3's own clients send no such pair today.
+	it("the patch's rules hold when a provider-instance change comes with it", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		const mutation = { operation: "upsert", instanceId: "pi", instance: { driver: "pi", displayName: "pi", enabled: true } } as never;
+		store.update({ projectSettingsOverrides: { p1: { sidebarAutoSettleAfterDays: 30, defaultAutoPull: true } } } as never);
+		expect(store.updateProviderInstance(mutation, { projectSettingsOverrides: { p1: { defaultAutoPull: true } } } as never).projectSettingsOverrides, "a key left out is reset").toEqual({ p1: { defaultAutoPull: true } });
+		expect(store.updateProviderInstance(mutation, { projectSettingsOverrides: { p1: null } } as never).projectSettingsOverrides, "null removes the entry").toEqual({});
+		const patch: ServerSettingsPatch = { compactIdleThreads: true };
+		const applied = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch);
+		const next = store.updateProviderInstance(mutation, patch);
+		expect([next.idleCompaction, next.compactIdleThreads], "a patch of either idle-compaction field sets both").toEqual([applied.idleCompaction, applied.compactIdleThreads]);
 	});
 
 	// T3 gives the settings `idleCompaction` on every load (`apps/server/src/serverSettings.ts:864-867`: "The defaults

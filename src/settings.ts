@@ -250,6 +250,12 @@ export class ServerSettingsStore {
 	 * the fold. */
 	update(patch: ServerSettingsPatch): ServerSettings {
 		this.#reload();
+		return this.#commit(this.#patched(patch), false);
+	}
+
+	/** The document with a client's patch applied, by T3's rules for a patch as far as they are replicated here
+	 * (`applyServerSettingsPatch`): with or without a provider-instance change beside it. */
+	#patched(patch: ServerSettingsPatch): Record<string, unknown> {
 		const patchForMerge: Record<string, unknown> = { ...patch };
 		for (const key of MODEL_PREF_KEYS) delete patchForMerge[key];
 		// Entry replacement, as T3's: deepMerge would keep keys the client meant to clear.
@@ -258,7 +264,7 @@ export class ServerSettingsStore {
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
 		const next = withIdleCompaction({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides } as ServerSettings, patchedIdleCompaction(this.#full as ServerSettings, patch));
-		return this.#commit(next as Record<string, unknown>, false);
+		return next as Record<string, unknown>;
 	}
 
 	/** `providerInstanceMutation` + patch against one snapshot (T3's `updateProviderInstance`): a `create` for an id
@@ -269,7 +275,7 @@ export class ServerSettingsStore {
 		if (mutation.operation === "create" && instances[mutation.instanceId] !== undefined) throw new ProviderInstanceExists(mutation.instanceId);
 		if (mutation.operation === "upsert" || mutation.operation === "create") instances[mutation.instanceId] = mutation.instance;
 		else delete instances[mutation.instanceId];
-		return this.#commit({ ...deepMerge(this.#full, patch as Record<string, unknown>), providerInstances: instances }, true);
+		return this.#commit({ ...this.#patched(patch), providerInstances: instances }, true);
 	}
 
 	subscribe(listener: () => void): () => void {
