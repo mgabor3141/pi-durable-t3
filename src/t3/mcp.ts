@@ -258,7 +258,7 @@ export function makeMcpLayer(deps: McpDeps) {
 		}),
 	).layer;
 
-	const transport = McpServer.layerHttp({ name: "pi-durable-t3", version: deps.version, path: "/mcp", protocols: PROTOCOLS, allowSessionTermination: true }).pipe(Layer.provide(auth));
+	const transport = McpServer.layerHttp({ name: "T3 Code", version: deps.version, path: "/mcp", protocols: PROTOCOLS, allowSessionTermination: true }).pipe(Layer.provide(auth));
 	const registration = Layer.effectDiscard(withAdvertisedSchemas(ServedToolkit as never, McpServer.registerToolkit(decodeAsAdvertised(ServedToolkit)))).pipe(Layer.provide(handlersLayer));
 	return registration.pipe(Layer.provideMerge(transport));
 }

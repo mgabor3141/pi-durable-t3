@@ -90,6 +90,8 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	const init = await rpc(token, undefined, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
 	expect(init.status).toBe(200);
 	expect((init.message?.result as { protocolVersion: string }).protocolVersion).toBe("2025-06-18");
+	// T3's server name (McpHttpServer.ts `layerMcpTransport`), at the T3 release this host follows.
+	expect((init.message?.result as { serverInfo: unknown }).serverInfo).toEqual({ name: "T3 Code", version: "0.1.13" });
 	const session = init.session;
 	await rpc(token, session, { jsonrpc: "2.0", method: "notifications/initialized" });
 
