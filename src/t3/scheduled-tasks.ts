@@ -588,6 +588,7 @@ export class ScheduledTasks {
 	async runNow(input: { id: string }): Promise<{ task: Task; threadId: string | null }> {
 		if (!this.#ready) await this.load();
 		const task = this.#load(input.id);
+		if (task.schedule.type === "webhook") throw taskError("Webhook tasks run when their URL receives a request.", input.id);
 		try {
 			const ran = await this.#runTask(task, "manual");
 			return { ...ran, task: this.#shown(ran.task) };

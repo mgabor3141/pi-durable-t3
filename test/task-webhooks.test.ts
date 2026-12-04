@@ -245,6 +245,17 @@ it("filters, a replay key and a coalescing window decide which requests run; the
 	expect(again.tasks.listWebhookDeliveries({ id: windowed.id }).deliveries.some((delivery) => delivery.pendingWindow === true)).toBe(false);
 });
 
+// T3 ScheduledTaskService.ts:1775-1779 (runNow): "Webhook tasks run when their URL receives a request." T3's web app hides
+// "Run now" for such a task, but an agent's `run_scheduled_task_now` reaches it.
+it("runNow on a webhook task is refused in T3's words and starts nothing", async () => {
+	const { tasks, calls } = await fixture();
+	const task = (await tasks.upsert(input())).task;
+	const refused = await tasks.runNow({ id: task.id }).catch((error: unknown) => error);
+	expect((refused as Error).message).toBe("Webhook tasks run when their URL receives a request.");
+	expect(calls, "no run with the template unrendered").toEqual([]);
+	expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "never", runCount: 0 });
+});
+
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
 	let fail = true;
 	const launched: string[] = [];
