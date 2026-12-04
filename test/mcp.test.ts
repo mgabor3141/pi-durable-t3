@@ -70,6 +70,12 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 		expect(refused.status).toBe(401);
 		expect(refused.headers.get("www-authenticate")).toContain(`resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`);
 	}
+	// As T3 (McpHttpServer.ts, `presentedToken`), the challenge says `invalid_token` only when a bearer token was presented.
+	for (const [authorization, invalid] of [[`Bearer ${token}`, true], ["Basic Zm9vOmJhcg==", false], [`DPoP ${token}`, false]] as const) {
+		const refused = await fetch(`${origin}/mcp`, { method: "POST", headers: { authorization } });
+		expect(refused.status).toBe(401);
+		expect(refused.headers.get("www-authenticate"), authorization).toBe(`Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"${invalid ? ', error="invalid_token"' : ""}`);
+	}
 	const full = await signInMcpClient(origin, { code: pairCode(root), access: "full-access" });
 	expect(full.scope).toContain("orchestration:operate");
 	// The client's token is for `/mcp` alone (T3's audience check).

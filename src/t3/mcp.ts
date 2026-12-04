@@ -203,7 +203,8 @@ export function makeMcpLayer(deps: McpDeps) {
 			if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
 			const session = deps.resolveClient(request);
 			if (session === undefined) {
-				const presented = request.headers.authorization !== undefined;
+				// T3's `presentedToken`: a non-empty bearer token (`parseBearerToken`), not any `Authorization` header.
+				const presented = /^Bearer \s*\S/i.test(request.headers.authorization ?? "");
 				const challenge = `Bearer resource_metadata="${deps.originOf(request)}/.well-known/oauth-protected-resource/mcp"${presented ? ', error="invalid_token"' : ""}`;
 				return HttpServerResponse.jsonUnsafe(
 					{ error: "invalid_mcp_credential", message: "A valid T3 Code MCP credential is required." },
