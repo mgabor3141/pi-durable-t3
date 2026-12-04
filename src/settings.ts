@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Equal, Schema } from "effect";
-import { DEFAULT_SERVER_SETTINGS, ProviderDriverKind, ServerSettings, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
 import { messageOf } from "./host-errors.ts";
@@ -79,6 +79,35 @@ function applyModelPreferences(current: Record<string, unknown>, patch: ServerSe
 /** The patch keys the model-preference fold consumes per key: never deep-merged into the document (they read the
  * CURRENT lists, not the file), stripped from the merge input symmetrically. */
 const MODEL_PREF_KEYS = ["setModelFavorites", "setModelsHidden", "setProviderModelOrder", "favorites", "providerModelPreferences", "migrateModelPreferences"] as const;
+
+const knownProjectOverrideKeys = new Set(Object.keys(ProjectSettingsOverrides.fields));
+
+function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: boolean) {
+	return Object.fromEntries(Object.entries<unknown>(entry ?? {}).filter(([key]) => knownProjectOverrideKeys.has(key) === known));
+}
+
+/** T3's `mergeProjectSettingsOverridesPatch` (`packages/shared/src/serverSettings.ts`, not exported): each project's
+ * override set is replaced whole and `null` removes it ("Replaces each project's override set; null removes it.");
+ * keys a newer T3 stored and an entry without `providerInstances` keep what is stored. */
+function mergeProjectSettingsOverridesPatch(
+	current: Readonly<Record<string, ProjectSettingsOverrides>>,
+	patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+): Record<string, ProjectSettingsOverrides> {
+	const next = new Map(Object.entries(current));
+	for (const [projectId, entry] of Object.entries(patch)) {
+		if (entry === null) {
+			next.delete(projectId);
+			continue;
+		}
+		const storedProviderInstances = current[projectId]?.providerInstances;
+		next.set(projectId, {
+			...pickOverrideKeys(current[projectId], false),
+			...pickOverrideKeys(entry, true),
+			...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined ? {} : { providerInstances: storedProviderInstances }),
+		});
+	}
+	return Object.fromEntries(next);
+}
 
 /** T3's patch rule (`packages/shared/src/Struct.ts`): recursive plain-object merge; `undefined` keys are skipped,
  * arrays and non-objects (including `null`) replace. */
@@ -207,9 +236,12 @@ export class ServerSettingsStore {
 		this.#reload();
 		const patchForMerge: Record<string, unknown> = { ...patch };
 		for (const key of MODEL_PREF_KEYS) delete patchForMerge[key];
+		// Entry replacement, as T3's: deepMerge would keep keys the client meant to clear.
+		delete patchForMerge.projectSettingsOverrides;
 		const merged = deepMerge(this.#full, patchForMerge);
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
-		return this.#commit({ ...merged, favorites, providerModelPreferences }, false);
+		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
+		return this.#commit({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides }, false);
 	}
 
 	/** `providerInstanceMutation` + patch against one snapshot (T3's `updateProviderInstance`): a `create` for an id

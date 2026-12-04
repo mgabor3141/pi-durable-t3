@@ -55,4 +55,24 @@ describe("the settings file, as T3 treats it", () => {
 		expect(ServerSettingsStore.open(dotfiles.replace(/dotfiles$/, "")).current().responseStreamingMode).toBe("paragraph");
 		expect(await readFile(target, "utf8")).not.toContain("turn");
 	});
+
+	// T3's patch contract (`packages/contracts/src/settings.ts:1944`): "Replaces each project's override set; null removes
+	// it." (`packages/shared/src/serverSettings.ts` `mergeProjectSettingsOverridesPatch`). T3's web app writes a project's
+	// entry whole, and null once its last key is reset.
+	it("a project's override set is replaced whole: a key left out is reset", async () => {
+		const dir = await tempRoot();
+		const store = ServerSettingsStore.open(dir);
+		const model = { instanceId: "pi", model: "anthropic/one" };
+		store.update({ projectSettingsOverrides: { p1: { sidebarAutoSettleAfterDays: 30, defaultModelSelection: model } } } as never);
+		const next = store.update({ projectSettingsOverrides: { p1: { defaultModelSelection: model } } } as never);
+		expect(next.projectSettingsOverrides).toEqual({ p1: { defaultModelSelection: model } });
+		expect(ServerSettingsStore.open(dir).current().projectSettingsOverrides).toEqual({ p1: { defaultModelSelection: model } });
+	});
+
+	it("a project's override set patched to null is removed", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		store.update({ projectSettingsOverrides: { p1: { sidebarAutoSettleAfterDays: 30 }, p2: { sidebarAutoSettleAfterDays: 7 } } } as never);
+		const next = store.update({ projectSettingsOverrides: { p1: null } } as never);
+		expect(next.projectSettingsOverrides).toEqual({ p2: { sidebarAutoSettleAfterDays: 7 } });
+	});
 });
