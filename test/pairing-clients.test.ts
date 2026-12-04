@@ -104,7 +104,19 @@ it("Connections over HTTP: mint a link, exchange it, list devices, scope-gate th
 		expect((await postJson(port, "/api/auth/pairing-token", {})).status).toBe(401);
 		expect(asArray((await listLinks(port, token)).body)).toHaveLength(0);
 
-		// Mint a labelled link.
+		// Scope-gating mirrors T3: a link cannot out-grant the caller, and a grant must be non-empty and a set.
+		expect((await mint(port, token, { scopes: ["review:write"] })).status).toBe(400); // not a grantable scope: the contract refuses it
+		// A caller narrowed to the access scopes cannot hand out orchestration.
+		const narrowCaller = await formPost(port, "/oauth/token", { subject_token: String((await mint(port, token, { scopes: [AuthAccessReadScope, AuthAccessWriteScope] })).body["credential"]) });
+		const narrowToken = String(narrowCaller.body["access_token"]);
+		const outGranted = await mint(port, narrowToken, { scopes: [AuthOrchestrationReadScope] });
+		expect(outGranted.status).toBe(403);
+		expect(outGranted.body["requiredScope"]).toBe(AuthOrchestrationReadScope);
+		expect((await revokeOthers(port, token)).body["revokedCount"]).toBe(1);
+		expect((await mint(port, token, { scopes: [] })).status).toBe(400); // empty grant
+		expect((await mint(port, token, { scopes: [AuthOrchestrationReadScope, AuthOrchestrationReadScope] })).status).toBe(400); // a scope twice
+
+		// Mint a labelled link (after "revoke all others", which burns every unspent link).
 		const minted = await mint(port, token, { label: "phone" });
 		expect(minted.status).toBe(200);
 		expect(decodes(AuthPairingCredentialResult, minted.body)).toBe(true);
@@ -118,17 +130,6 @@ it("Connections over HTTP: mint a link, exchange it, list devices, scope-gate th
 		expect(decodes(Schema.Array(AuthPairingLink), links)).toBe(true);
 		expect(links[0]!["permissions"]).toContain(AuthAccessWriteScope);
 
-		// Scope-gating mirrors T3: a link cannot out-grant the caller, and a grant must be non-empty and a set.
-		expect((await mint(port, token, { scopes: ["review:write"] })).status).toBe(400); // not a grantable scope: the contract refuses it
-		// A caller narrowed to the access scopes cannot hand out orchestration.
-		const narrowCaller = await formPost(port, "/oauth/token", { subject_token: String((await mint(port, token, { scopes: [AuthAccessReadScope, AuthAccessWriteScope] })).body["credential"]) });
-		const narrowToken = String(narrowCaller.body["access_token"]);
-		const outGranted = await mint(port, narrowToken, { scopes: [AuthOrchestrationReadScope] });
-		expect(outGranted.status).toBe(403);
-		expect(outGranted.body["requiredScope"]).toBe(AuthOrchestrationReadScope);
-		expect((await revokeOthers(port, token)).body["revokedCount"]).toBe(1);
-		expect((await mint(port, token, { scopes: [] })).status).toBe(400); // empty grant
-		expect((await mint(port, token, { scopes: [AuthOrchestrationReadScope, AuthOrchestrationReadScope] })).status).toBe(400); // a scope twice
 		// A subset of the caller's scopes is a valid, narrower link.
 		const narrow = await mint(port, token, { scopes: [AuthAccessReadScope] });
 		expect(narrow.status).toBe(200);
@@ -187,9 +188,18 @@ it("Connections over HTTP: mint a link, exchange it, list devices, scope-gate th
 		const peerB = String((await formPost(port, "/oauth/token", { subject_token: (await mint(port, token, { label: "b" })).body["credential"] as string })).body["access_token"]);
 		const peerC = String((await formPost(port, "/oauth/token", { subject_token: (await mint(port, token, { label: "c" })).body["credential"] as string })).body["access_token"]);
 		expect((await listClients(port, token)).body && asArray((await listClients(port, token)).body)).toHaveLength(3); // A, b, c
+		// It also burns every unspent link (T3's `revokeConnectDevicesExcept`), and the access stream says so.
+		const leaked = await mint(port, token, { label: "leaked" });
+		const watcher = await connectWs(port, token);
+		const watched = await watcher.open("subscribeAuthAccess", {});
+		await until("access snapshot", Date.now() + 8000, async () => accessEvents(watcher, watched).some((e) => e.type === "snapshot"));
 		const swept = await revokeOthers(port, token);
 		expect(swept.status).toBe(200);
 		expect(swept.body["revokedCount"]).toBe(2);
+		await until("the link's removal on the access stream", Date.now() + 8000, async () => accessEvents(watcher, watched).some((e) => e.type === "pairingLinkRemoved" && e.payload["id"] === leaked.body["id"]));
+		watcher.close();
+		expect(asArray((await listLinks(port, token)).body)).toHaveLength(0);
+		expect((await formPost(port, "/oauth/token", { subject_token: String(leaked.body["credential"]) })).status).toBe(401);
 		expect(asArray((await listClients(port, token)).body)).toHaveLength(1); // only A remains, and it is current
 		expect((asArray((await listClients(port, token)).body) as Record<string, unknown>[])[0]!["current"]).toBe(true);
 		expect((await getJson(port, "/api/auth/session", auth(token))).body["authenticated"]).toBe(true); // A survives

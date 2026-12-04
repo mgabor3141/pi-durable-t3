@@ -374,14 +374,17 @@ export class AuthStore {
 		return this.#otherSessionRevocations;
 	}
 
-	/** Revoke every session but this one; the count the response carries. */
+	/** Revoke every session but this one, and every unspent pairing link; the count of sessions the response carries. */
 	revokeOtherClientSessions(currentSessionId: string): number {
 		this.#otherSessionRevocations += 1;
 		const now = Date.now();
 		const data = this.#read();
 		const removed = data.tokens.filter((token) => token.id !== currentSessionId && token.expiresAt > now);
-		if (removed.length === 0) return 0;
-		this.#write({ ...data, tokens: data.tokens.filter((token) => token.id === currentSessionId) });
+		// "Revoke all others" promises every other way in is gone, so unspent codes go too.
+		const links = data.pairings;
+		if (removed.length === 0 && links.length === 0) return 0;
+		this.#write({ ...data, pairings: [], tokens: data.tokens.filter((token) => token.id === currentSessionId) });
+		for (const link of links) this.#emit({ type: "pairingLinkRemoved", id: link.id });
 		for (const token of removed) {
 			this.#connected.delete(token.id);
 			this.#emit({ type: "clientRemoved", sessionId: token.id });
