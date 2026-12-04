@@ -354,6 +354,17 @@ describe("listEntries", () => {
 		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
 	});
 
+	it("marks an ignored entry whose name is not ASCII", async () => {
+		const { root, files } = await fixture();
+		const { execFileSync } = await import("node:child_process");
+		execFileSync("git", ["init", "-q"], { cwd: root });
+		await writeFile(join(root, ".gitignore"), "*.log\n");
+		await writeFile(join(root, "árvíztűrő.log"), "x\n");
+		const entries = (await files.list({ cwd: root, directoryPath: "" })).entries;
+		expect(entries.find((entry) => entry.path === "árvíztűrő.log")).toEqual({ path: "árvíztűrő.log", kind: "file", ignored: true });
+		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
+	});
+
 	it("lists a symlink that stays inside the root under its target's kind, but not one to a folder it is inside", async () => {
 		const { root, outside, files } = await fixture();
 		await symlink(join(root, "README.md"), join(root, "readme-link"));

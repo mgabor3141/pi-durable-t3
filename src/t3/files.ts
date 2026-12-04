@@ -251,9 +251,10 @@ async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly strin
 		const chunk = paths.slice(offset, offset + chunkSize);
 		let output = "";
 		// `./` keeps a name that starts with `:` from being read as pathspec magic (T3 0.1.12; `check-ignore` refuses
-		// `--literal-pathspecs`), and is taken off what git answers.
+		// `--literal-pathspecs`), and is taken off what git answers. `core.quotePath=false`: git answers a name outside
+		// ASCII as it is, where it would quote and escape it and the name would match nothing (T3 reads names with `-z`).
 		const run = await env.exec(
-			["git", "-c", "core.fsmonitor=false", "check-ignore", "--", ...chunk.map((path) => `./${path}`)],
+			["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "check-ignore", "--", ...chunk.map((path) => `./${path}`)],
 			{
 				cwd: root,
 				onOutput: (text, _context, info) => {
