@@ -329,10 +329,22 @@ export class ScheduledTasks {
 				}
 			}
 
+			// T3's `WebhookDeliverySkipped`: a delivery that waited is skipped, before anything is written about a run, when the
+			// task was paused, made again under its id, or given another trigger; the reason goes on the delivery alone.
+			if (webhook !== undefined) {
+				const reason =
+					active.createdAt !== task.createdAt
+						? "The task was replaced before this delivery ran."
+						: active.schedule.type !== "webhook"
+							? "The task's trigger changed before this delivery ran."
+							: !active.enabled
+								? "The task was paused before this delivery ran."
+								: null;
+				if (reason !== null) throw new Error(reason);
+			}
+
 			await this.#write({ ...active, updatedAt: startedAtIso, lastRunAt: startedAtIso, lastRunStatus: "running", lastRunError: null });
 
-			// A delivery runs the task as it is now, if it is still a webhook task that is on (T3's `WebhookDeliverySkipped`).
-			if (webhook !== undefined && (!active.enabled || active.schedule.type !== "webhook")) throw taskError(active.enabled ? "Task is no longer a webhook task." : "Task is disabled.", task.id);
 			const fireKey = webhook === undefined ? `${active.id}:${startedAt.getTime()}:${trigger}` : `${active.id}:webhook:${webhook.deliveryId}`;
 			const prompt = webhook?.prompt ?? active.prompt;
 			const commandId = `scheduled-task:${fireKey}`;

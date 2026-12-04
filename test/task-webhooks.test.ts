@@ -16,6 +16,7 @@ import { afterEach, expect, it } from "vitest";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
 import { scheduledTaskOf } from "../src/t3/scheduled-message.ts";
 import { ScheduledTasks, SECRET_REF_UNSUPPORTED, type ScheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
+import type { Logger } from "../src/t3/logging.ts";
 import { loggedPrompt, type WebhookTriggerRequest } from "../src/t3/task-webhooks.ts";
 import { makeThreads } from "./threads-harness.ts";
 import { connectMeasured, succeeded } from "./transfer.ts";
@@ -31,7 +32,7 @@ afterEach(async () => {
 
 type Call = { kind: "launch" | "queue"; commandId: string; messageId: string; text: string };
 
-async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["launch"] } = {}) {
+async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["launch"]; log?: Logger } = {}) {
 	const dir = options.dir ?? (await mkdtemp(join(tmpdir(), "pi-durable-t3-hooks-")));
 	if (options.dir === undefined) dirs.push(dir);
 	const clock = { now: new Date("2026-07-01T12:00:00.000Z") };
@@ -50,7 +51,7 @@ async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["
 	};
 	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "durable.db")), { models: createModels(), registry: createRegistry() }, BACKGROUND_CONTEXT);
 	harnesses.push(harness);
-	const tasks = new ScheduledTasks({ harness, dispatch, now: () => new Date(clock.now), webhookOrigin: () => "https://claw.example/" });
+	const tasks = new ScheduledTasks({ harness, dispatch, now: () => new Date(clock.now), webhookOrigin: () => "https://claw.example/", ...(options.log === undefined ? {} : { log: options.log }) });
 	await tasks.load();
 	const advance = (ms: number) => void (clock.now = new Date(clock.now.getTime() + ms));
 	/** A request to the task's URL, as the route hands it on. */
@@ -254,6 +255,50 @@ it("runNow on a webhook task is refused in T3's words and starts nothing", async
 	expect((refused as Error).message).toBe("Webhook tasks run when their URL receives a request.");
 	expect(calls, "no run with the template unrendered").toEqual([]);
 	expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "never", runCount: 0 });
+});
+
+// T3 ScheduledTaskService.ts:1045-1057 (runTask): "Reject queued deliveries after pause, same-id recreation or trigger
+// changes." The delivery is skipped before the task is marked running, and runWebhookDelivery (:2109-2113) writes the
+// reason on the delivery alone.
+it("a delivery that waited behind a run and finds its task paused, changed or replaced is skipped and leaves the task alone", { timeout: 30_000 }, async () => {
+	const cases: Record<string, { reason: string; change: (tasks: ScheduledTasks, id: string, advance: (ms: number) => void) => Promise<unknown>; after: object }> = {
+		paused: { reason: "The task was paused before this delivery ran.", change: (tasks, id) => tasks.setEnabled({ id, enabled: false }), after: { lastRunStatus: "succeeded", lastRunError: null, runCount: 1 } },
+		changed: { reason: "The task's trigger changed before this delivery ran.", change: (tasks, id) => tasks.upsert(input({ id, requireExisting: true, schedule: { type: "interval", everyMs: 60_000 } } as never)), after: { lastRunStatus: "succeeded", lastRunError: null, runCount: 1 } },
+		replaced: {
+			reason: "The task was replaced before this delivery ran.",
+			change: async (tasks, id, advance) => {
+				await tasks.delete({ id: id as never });
+				advance(1_000);
+				await tasks.upsert(input({ commandId: "hook" as never }));
+			},
+			after: { lastRunStatus: "never", lastRunError: null, runCount: 0 },
+		},
+	};
+	for (const [name, { reason, change, after }] of Object.entries(cases)) {
+		const releases: (() => void)[] = [];
+		const launched: string[] = [];
+		const notStarted: string[] = [];
+		const { tasks, post, advance } = await fixture({
+			launch: (launch) => {
+				launched.push(launch.text);
+				return launched.length === 1 ? new Promise<void>((resolve) => releases.push(resolve)) : Promise.resolve();
+			},
+			log: { info: () => {}, warn: (message, fields) => void (message === "a webhook's run was not started" && notStarted.push(String(fields?.error))) },
+		});
+		const task = (await tasks.upsert(input({ commandId: "hook" as never }))).task;
+		expect(await post(task, PUSH)).toMatchObject({ outcome: "accepted" });
+		await until("the first delivery's run started", () => releases.length === 1);
+		const second = await post(task, PUSH);
+		expect(second, name).toMatchObject({ outcome: "accepted" });
+		await change(tasks, task.id, advance);
+		releases[0]!();
+		await until(`${name}: the waiting delivery is handled`, () => notStarted.length > 0 || launched.length > 1);
+		expect(launched, name).toHaveLength(1);
+		expect(notStarted, name).toEqual([reason]);
+		expect(tasks.list().tasks.find((candidate) => candidate.id === task.id), name).toMatchObject(after);
+		// A task that is no longer a webhook task, or was made again, has no log of the old task's deliveries.
+		if (name === "paused") expect(tasks.getWebhookDelivery({ id: task.id, deliveryId: (second as { deliveryId: string }).deliveryId }).delivery).toMatchObject({ outcome: "dispatch_failed", error: reason });
+	}
 });
 
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
