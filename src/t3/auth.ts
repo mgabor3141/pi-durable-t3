@@ -264,9 +264,9 @@ export class AuthStore {
 		return true;
 	}
 
-	/** Exchange a pairing code for a bearer token. Stored codes are single-use: a grant is consumed before the
-	 * requested scopes are intersected, so a code is spent even when the intersection is empty (the exchange then
-	 * refuses, exactly as T3's does). */
+	/** Exchange a pairing code for a bearer token. Stored codes are single-use. A request none of whose scopes the
+	 * code grants is refused before the code is spent, as T3 refuses it ("Check scopes in the UPDATE so rejected
+	 * requests cannot spend one-time links.", `PairingGrantStore.ts`); the scopes granted are the ones in both. */
 	exchange(
 		code: string,
 		presented: ClientMetadata,
@@ -278,6 +278,7 @@ export class AuthStore {
 		const index = data.pairings.findIndex((pairing) => pairing.expiresAt > now && sameHash(pairing.hash, codeHash));
 		if (index < 0) return { refused: "invalid-credential" }; // refused: the file is left exactly as it was, codes included
 		const grant = data.pairings[index]!;
+		if (requestedScopes !== undefined && !requestedScopes.some((scope) => grant.scopes.includes(scope))) return { refused: "scope-not-granted" };
 		const scopes =
 			requestedScopes === undefined
 				? [...grant.scopes]

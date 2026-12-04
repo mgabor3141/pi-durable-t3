@@ -7,6 +7,7 @@ import { isIP, isIPv4 } from "node:net";
 import {
 	AuthAccessTokenType,
 	AuthAccessWriteScope,
+	AuthGrantScope,
 	AuthMcpApprovalError,
 	type AuthMcpAuthorizationRequest,
 	AuthMcpClientAccess,
@@ -235,7 +236,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 				Effect.gen(function* () {
 					const request = yield* HttpServerRequest.HttpServerRequest;
 					const address = addressOf(request);
-					const requested = payload.scope === undefined ? undefined : parseOAuthScope(payload.scope);
+					const requested = payload.scope === undefined ? undefined : (parseOAuthScope(payload.scope)?.filter(Schema.is(AuthGrantScope)) ?? null);
 					if (requested === null || requested?.length === 0) return yield* invalidRequest("invalid_scope");
 					const userAgent = request.headers["user-agent"];
 					const ipAddress = clientAddressOf(request);
