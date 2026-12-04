@@ -32,12 +32,19 @@ import { HostError, hostError } from "./host-errors.ts";
 import type { Project } from "./config.ts";
 import type { ContentBlock } from "./t3/model-types.ts";
 import { APP_COMPACT_ENTRY, APP_CONTINUE_ENTRY, APP_NOTE_ENTRY, APP_RELOAD_ENTRY } from "./t3/runs.ts";
-import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
+import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import { shownPromptSections } from "./t3/queued-commands.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
 import { type ProjectRegistry, projectsInCommit } from "./registry.ts";
+
+/** How many entries written since a limit was reached `resumeAfterLimit` reads: what starts no turn is little. */
+const RECENT_ENTRIES = 50;
+/** What can be written to a waiting thread without starting a turn: a note, the display-only `/reload` command, the
+ * system message a `/reload` writes, and the integrator's context for the message the limited run was answering, which
+ * waits for the run's next boundary and is placed with the first of them that carries a message. */
+const STARTS_NO_TURN: ReadonlySet<string> = new Set([APP_NOTE_ENTRY, APP_RELOAD_ENTRY, "pi.system", APP_MESSAGE_CONTEXT_ENTRY]);
 
 /** The entry kind a client prompt is placed as, carrying the client's message id in its `data` (state.md: no side
  * store). It must not start with `pi.` — pi-durable's namespace for an input's own entry kinds. */
@@ -1024,9 +1031,10 @@ export class Threads {
 
 	/**
 	 * The limit has reset: continue the run it ended, if the thread is still where the limit left it (nothing written
-	 * since, nothing running). Otherwise someone went on already; what is still queued then starts, as nothing else
-	 * would start it. The recovery is over either way, unless it was called off since it was read here (a Stop, T3's
-	 * "Cancel auto-resume") or a later limit took its place: then nothing is done. Returns what was done.
+	 * since but what starts no turn, nothing running). Otherwise someone went on already; what is still queued then
+	 * starts, as nothing else would start it. The recovery is over either way, unless it was called off since it was
+	 * read here (a Stop, T3's "Cancel auto-resume") or a later limit took its place: then nothing is done. Returns
+	 * what was done.
 	 *
 	 * The commit that continues the run ends the recovery. Ended before it, the thread showed for a moment a failed run
 	 * that nothing waits for, and whoever waits for the thread (a parent) was told that it had failed. The bridge hears
@@ -1040,10 +1048,13 @@ export class Threads {
 		const recovery = waiting?.limitRecovery;
 		if (waiting === undefined || recovery === undefined) return "nothing";
 		const head = await this.#harness.conversation(recovery.head as ConversationId, BACKGROUND_CONTEXT);
-		const newest = head === undefined ? undefined : ((await head.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id ?? null);
+		// A note or a `/reload` written while the thread waited starts no turn: the thread is still where the limit left
+		// it, and the run goes on with the note in its context.
+		const since = await head?.entries({ order: "descending", ...(recovery.at === null ? {} : { minEntryId: ((recovery.at as number) + 1) as EntryId }) }, RECENT_ENTRIES, undefined, BACKGROUND_CONTEXT);
+		const stands = since !== undefined && since.next === undefined && since.items.every((entry) => STARTS_NO_TURN.has(entry.kind));
 		// The recovery as the commit that acts on it finds it: the one read above, and still waited for.
 		const standing = (current: ThreadRecord) => current.limitRecovery?.autoResume === true && current.limitRecovery.runId === recovery.runId && current.limitRecovery.resetAt === recovery.resetAt;
-		if (waiting.deletedAt === null && waiting.head === recovery.head && newest === recovery.at) {
+		if (waiting.deletedAt === null && waiting.head === recovery.head && stands) {
 			try {
 				const continued = await this.#continue({ threadId, conversationId: recovery.head, requestId: `limit-recovery:${recovery.runId}:${recovery.resetAt}` }, async (writes) => {
 					const current = await writes.live(threadId);

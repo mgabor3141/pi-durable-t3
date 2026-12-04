@@ -28,7 +28,7 @@ import { messageOf } from "../host-errors.ts";
  */
 export const MESSAGE_CONTEXT_TIMEOUT_MS = 10_000;
 /** The entry whose context edit adds a message's context to it. No model messages of its own. */
-const APP_MESSAGE_CONTEXT_ENTRY = "app.message-context";
+export const APP_MESSAGE_CONTEXT_ENTRY = "app.message-context";
 /** In a user entry's data: the message gets the integrator's context before a request answers it. */
 export const AWAITS_CONTEXT = "awaitsContext";
 /** How far back a request looks for messages it is the first to answer: a run's tool results lie between. */

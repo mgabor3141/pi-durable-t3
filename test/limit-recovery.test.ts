@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { defineExtension, section } from "@earendil-works/pi-durable";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ServerSettingsStore } from "../src/settings.ts";
 import { Bridge } from "../src/t3/bridge.ts";
+import type { MessageContext } from "../src/t3/message-context.ts";
 import { ProviderLimits } from "../src/t3/provider-limits.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { isActiveIn, isBusy, report } from "../src/t3/reports.ts";
@@ -26,14 +28,15 @@ afterEach(() => vi.restoreAllMocks());
 const limit = (seconds: number) =>
 	fauxAssistantMessage("", { stopReason: "error", errorMessage: `Server requested ${seconds}s retry delay (max: 60s). 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}` });
 
-async function setup(settings: { autoResumeLimitedThreads?: boolean } = {}) {
-	const f = await makeThreads({ projects: [{ id: "p" }] });
+async function setup(settings: { autoResumeLimitedThreads?: boolean } = {}, host: { extensions?: NonNullable<Parameters<typeof makeThreads>[0]>["extensions"]; messageContext?: MessageContext } = {}) {
+	const f = await makeThreads({ projects: [{ id: "p" }], extensions: host.extensions ?? [] });
 	await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p" });
 	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-limit-"));
 	onTestFinished(() => rm(scratch, { recursive: true, force: true }));
 	const store = ServerSettingsStore.open(scratch);
 	if (Object.keys(settings).length > 0) store.update(settings);
 	const bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry, settings: store }), quietLog, f.threads, f.model.models);
+	if (host.messageContext !== undefined) f.tools.install(bridge.messageContexts.extension(host.messageContext));
 	bridge.start();
 	onTestFinished(() => bridge.close());
 	await bridge.loaded();
@@ -296,4 +299,39 @@ it("a wait called off just as the limit resets, on a thread that went on meanwhi
 	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ runId, autoResume: true });
 	expect(await resetWith(f, () => update({ runId, resetAt, autoResume: false }))).toBe("nothing");
 	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ runId, autoResume: false });
+});
+
+it("a note and a /reload written while the thread waits for its limit start no turn and end no wait: the run goes on at the reset, with both", { timeout: 60_000 }, async () => {
+	// A section kept as first shown until the prompt is reloaded, and a context for each message, as claw has them
+	// (its memories). The context of the message the limit cut short is still to be written: it is placed with the note.
+	const source = { value: "one" };
+	const fixed = defineExtension({ name: "fixed", sections: [section("fixed", (input) => input.shown.fixed ?? `value: ${source.value}`, { tag: false })] });
+	const { f, bridge, send, shown } = await setup({}, { extensions: [fixed], messageContext: async () => ({ text: "<memories>\n- remembered\n</memories>", shownAs: { name: "memory_recall", input: { memories: 1 } } }) });
+	const seen: string[] = [];
+	f.model.respond(limit(600), (request: { messages: unknown }) => {
+		seen.push(JSON.stringify(request.messages));
+		return fauxAssistantMessage("the answer");
+	});
+	await send("go");
+	const waiting = await shown(["failed"]);
+	const head = (await f.threads.thread("t"))!.head;
+	const kinds = async () => (await (await f.harness.conversation(head as never, BACKGROUND_CONTEXT))!.entries({ order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT)).items.map((entry) => entry.kind);
+	const before = (await kinds()).length;
+	await bridge.sendMessage({ threadId: "t", commandId: "cn", messageId: "mn", text: "by the way", mode: "queue", note: true });
+	source.value = "two";
+	await send("/reload");
+	expect((await kinds()).slice(before).toSorted(), "what was written while it waited").toEqual(["app.message-context", "app.note", "app.reload", "pi.system"]);
+	expect(seen).toEqual([]);
+
+	// The reset, ten minutes off, as its timer would do it.
+	expect(await f.threads.resumeAfterLimit("t")).toBe("continued");
+	const done = await bridge.waitFor("t", (candidate) => (candidate.runs.every((run) => run.status === "completed") ? candidate : undefined), 15_000);
+	expect(done, "the run went on").toBeDefined();
+	expect(done!.runs.map((run) => run.id)).toEqual([waiting.runs[0]!.id]);
+	expect(seen).toHaveLength(1);
+	expect(seen[0]).toContain("by the way");
+	expect(seen[0]).toContain("value: two");
+	expect(seen[0]).toContain("remembered");
+	expect((await f.threads.thread("t"))!.limitRecovery, "the recovery is over").toBeUndefined();
+	await idle(f.harness, head);
 });
