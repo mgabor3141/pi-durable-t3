@@ -275,7 +275,7 @@ export class ScheduledTasks {
 	/** T3's `listWebhookDeliveries` and `getWebhookDelivery`: the task's last deliveries, newest first, and one in full.
 	 * Without `acceptAnyOutcome` a delivery whose outcome an older client cannot decode is left out, as T3 leaves it. */
 	listWebhookDeliveries(input: { id: string; acceptAnyOutcome?: boolean | undefined }): { deliveries: ReturnType<TaskWebhooks["deliveries"]> } {
-		this.#load(input.id);
+		// T3's list is a plain read by task id: a task that is gone (its Deliveries dialog still open) has none.
 		return { deliveries: this.#webhooks.deliveries(input.id).filter((delivery) => input.acceptAnyOutcome === true || LEGACY_DELIVERY_OUTCOMES.has(delivery.outcome)) };
 	}
 

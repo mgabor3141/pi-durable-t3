@@ -328,6 +328,17 @@ it("deliveries with an outcome older clients cannot decode are left out unless a
 	expect(tasks.getWebhookDelivery({ id: task.id, deliveryId, acceptAnyOutcome: true }).delivery.outcome).toBe("filtered");
 });
 
+// T3 ScheduledTaskService.ts:1833-1851: the list is a plain SELECT by task id, so a task that is gone (deleted while its
+// Deliveries dialog is open) lists no deliveries.
+it("listing the deliveries of a task that is gone answers an empty list", async () => {
+	const { tasks, post } = await fixture();
+	const task = (await tasks.upsert(input())).task;
+	expect(await post(task, PUSH)).toMatchObject({ outcome: "accepted" });
+	await tasks.delete({ id: task.id });
+	expect(tasks.listWebhookDeliveries({ id: task.id })).toEqual({ deliveries: [] });
+	expect(tasks.listWebhookDeliveries({ id: "scheduled-task:never" })).toEqual({ deliveries: [] });
+});
+
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
 	let fail = true;
 	const launched: string[] = [];
