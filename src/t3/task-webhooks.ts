@@ -339,20 +339,23 @@ export class TaskWebhooks {
 		return true;
 	}
 
-	/** Add a delivery to the task's log, or replace the one of that id, and trim the log as T3 does: 50 deliveries,
-	 * with at most 20 filtered and 20 duplicate or coalesced among them. */
+	/** Add a delivery to the task's log, or replace the one of that id, and trim the log as T3 does: each bucket keeps
+	 * its own last rows (T3's `deliveryBucket`: "Each suppression bucket retains its own rows, never real run history"),
+	 * 50 that ran or failed to, 20 filtered, and 20 duplicate, coalesced, rate limited or with a prompt too long. */
 	#record(taskId: string, delivery: Delivery): Promise<void> {
 		return this.#update(taskId, (hook) => {
 			hook.deliveries = [...hook.deliveries.filter((candidate) => candidate.id !== delivery.id), delivery];
-			const keep = (matches: (outcome: string) => boolean, limit: number) => {
-				const extra = hook.deliveries.filter((candidate) => matches(candidate.outcome)).length - limit;
+			const bucket = (candidate: Delivery) =>
+				candidate.outcome === "filtered" ? "filtered" : candidate.outcome === "duplicate" || candidate.outcome === "coalesced" || candidate.outcome === "rate_limited" || candidate.error === PROMPT_TOO_LONG ? "dedupe" : "main";
+			const keep = (kind: ReturnType<typeof bucket>, limit: number) => {
+				const extra = hook.deliveries.filter((candidate) => bucket(candidate) === kind).length - limit;
 				if (extra <= 0) return;
 				let dropped = 0;
-				hook.deliveries = hook.deliveries.filter((candidate) => !(matches(candidate.outcome) && dropped++ < extra));
+				hook.deliveries = hook.deliveries.filter((candidate) => !(bucket(candidate) === kind && dropped++ < extra));
 			};
-			keep((outcome) => outcome === "filtered", FILTERED_DELIVERY_RETENTION);
-			keep((outcome) => outcome === "duplicate" || outcome === "coalesced", DEDUPE_DELIVERY_RETENTION);
-			keep(() => true, DELIVERY_RETENTION);
+			keep("filtered", FILTERED_DELIVERY_RETENTION);
+			keep("dedupe", DEDUPE_DELIVERY_RETENTION);
+			keep("main", DELIVERY_RETENTION);
 		});
 	}
 

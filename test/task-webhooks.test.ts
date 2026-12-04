@@ -351,6 +351,22 @@ it("a logged body cut at 64 KB drops the character the cut splits", async () => 
 	expect(delivery.body).toBe("a".repeat(64 * 1024 - 1));
 });
 
+// T3 ScheduledTaskService.ts:1908-1934 (deliveryBucket, pruneDeliveries): "Each suppression bucket retains its own rows,
+// never real run history." 50 main rows; 20 filtered; 20 duplicate, coalesced, rate_limited or "too long" rows.
+it("deliveries that ran nothing are kept in their own buckets and do not push out the runs", { timeout: 30_000 }, async () => {
+	const { tasks, post, ran, advance } = await fixture();
+	const task = (await tasks.upsert(input({ prompt: "Read {{body.text}}" }))).task;
+	for (let n = 1; n <= 50; n++) {
+		expect(await post(task, { text: `run ${n}` })).toMatchObject({ outcome: "accepted" });
+		await ran(n);
+	}
+	advance(61_000);
+	for (let n = 1; n <= 21; n++) expect(await post(task, { text: "x".repeat(130_000) })).toMatchObject({ outcome: "prompt_too_long" });
+	const errors = tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries.map((delivery) => delivery.error ?? delivery.outcome);
+	expect(errors.filter((error) => error === "accepted")).toHaveLength(50);
+	expect(errors.filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
+});
+
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
 	let fail = true;
 	const launched: string[] = [];
