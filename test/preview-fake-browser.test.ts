@@ -18,8 +18,9 @@ import type { PreviewBrowserSource } from "../src/t3/preview-config.ts";
 import { makePreviewStreamHandler } from "../src/t3/preview-http.ts";
 import { PreviewSessions } from "../src/t3/preview.ts";
 
-/** A browser that answers every call a tab makes and records the ones that matter here. */
-function fakeBrowser() {
+/** A browser that answers every call a tab makes and records the ones that matter here. `loaded`: a page's `goto`
+ * answers only once it has (a page that is still loading). */
+function fakeBrowser(loaded?: Promise<void>) {
 	const calls: string[] = [];
 	const cdp = {
 		send: async (method: string, params?: Record<string, unknown>) => {
@@ -38,6 +39,7 @@ function fakeBrowser() {
 			on: () => undefined,
 			goto: async () => {
 				calls.push("goto");
+				await loaded;
 				return null;
 			},
 			reload: async () => {
@@ -124,6 +126,35 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
+	// A person watches an agent's page load: a viewer is attached and sent the tab's state while the first load is still
+	// under way, as in T3, whose `createTab` starts the first navigation and does not wait for it. The agent's own open
+	// waits for the load.
+	it("a viewer attaches while the agent's page is still loading; the agent's open waits for the load", async () => {
+		let finish = () => {};
+		const { calls, source } = fakeBrowser(new Promise<void>((resolve) => (finish = resolve)));
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			let tabId = "";
+			preview.subscribe((event) => {
+				if (event.type === "opened") tabId = event.tabId;
+			});
+			let opened = false;
+			const agent = preview.openAgentSession("thread", "http://workspace:3000/").then((session) => ((opened = true), session));
+			while (!calls.includes("goto")) await new Promise((resolve) => setTimeout(resolve, 5));
+			const got: unknown[] = [];
+			await preview.attach({ threadId: "thread", tabId, canOperate: false, maxWidth: 800, maxHeight: 600 }, { ...sink, json: (message: unknown) => void got.push(message) });
+			expect(got.length, "the viewer was sent the tab's state").toBeGreaterThan(0);
+			expect(calls).toContain("cdp Page.startScreencast");
+			expect(opened, "the agent still waits for the load").toBe(false);
+			finish();
+			await agent;
+			expect(calls.filter((call) => call === "newPage")).toHaveLength(1);
+		} finally {
+			finish();
+			await preview.closeAll();
+		}
+	});
+
 	// A tab closed while its page opens (newPage takes 10ms here) closes that page, as T3's `closedPendingTabs` does,
 	// instead of leaving it open in the browser.
 	it("a tab closed while its page opens leaves no page open", async () => {
@@ -200,6 +231,9 @@ describe("the preview stream on a recording browser", () => {
 				socket!.once("message", resolve);
 				socket!.once("error", reject);
 			});
+			// The watch looks every two seconds: a stream whose device is not revoked stays open through a look.
+			const kept = await Promise.race([closed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("still open"), 2_500))]);
+			expect(kept).toBe("still open");
 			auth.revokeClientSession(auth.sessionOfTokenHash(hash)!.id);
 			const ended = await Promise.race([closed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("still open"), 6_000))]);
 			expect(ended).toBe("closed");

@@ -196,6 +196,7 @@ class PreviewTab {
 	#frameSessionId: number | undefined;
 	#pageHooks = false;
 	#opening: Promise<void> | undefined;
+	#firstLoad: Promise<void> | undefined;
 	#pageSize: { width: number; height: number } | undefined;
 
 	constructor(owner: PreviewSessions, snapshot: PreviewSessionSnapshot, origin: "agent" | "user") {
@@ -215,6 +216,7 @@ class PreviewTab {
 	/** The page an agent drives. It is the same page T3's preview viewers see. */
 	async agentPage(): Promise<Page> {
 		await this.ensurePage();
+		await this.#firstLoad;
 		if (this.page === undefined) throw new Error("The preview page is closed.");
 		return this.page;
 	}
@@ -262,8 +264,11 @@ class PreviewTab {
 		this.cdp.on("Page.screencastFrame", (event) => this.#onScreencastFrame(event));
 		this.#wirePage();
 		const loading = this.snapshot.navStatus;
-		if (loading._tag === "Loading") await withTimeout(this.#navigate(loading.url), NAVIGATION_TIMEOUT_MS + CDP_TIMEOUT_MS, "preview navigation");
-		else {
+		if (loading._tag === "Loading") {
+			// The first load is not part of the opening (T3's `initialNavigation`): the agent waits for it, a viewer watches it.
+			this.#firstLoad = withTimeout(this.#navigate(loading.url), NAVIGATION_TIMEOUT_MS + CDP_TIMEOUT_MS, "preview navigation");
+			this.#firstLoad.catch(() => undefined);
+		} else {
 			await this.#applyViewport();
 			this.#sendViewportAll();
 		}
