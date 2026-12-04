@@ -391,7 +391,8 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "failed", lastRunError: "Thread t1 was not found in project p.", runCount: 2 });
 	});
 
-	it("runNow while a run is in flight is refused; a paused task is not run by the poll", async () => {
+	// T3 ScheduledTaskService.ts:1780-1786 (runNow) passes a ScheduledTaskError through as it is; the refusal is :1262.
+	it("runNow while a run is in flight is refused in T3's own words; a paused task is not run by the poll", async () => {
 		let release!: () => void;
 		const { tasks, advance } = await fixture({ dispatch: { launch: () => new Promise<void>((resolve) => (release = resolve)) } });
 		const task = (await tasks.upsert(input())).task;
@@ -399,8 +400,7 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(tasks.list().tasks[0]!.lastRunStatus).toBe("running");
 		const second = await tasks.runNow({ id: task.id }).catch((error: unknown) => error);
 		expect(second).toBeInstanceOf(ScheduledTaskError);
-		expect((second as ScheduledTaskError).message).toBe("Could not run schedule task.");
-		expect(((second as ScheduledTaskError).cause as Error).message).toBe("Schedule task is already running.");
+		expect((second as ScheduledTaskError).message).toBe("Schedule task is already running.");
 		// The dispatch starts once the run's mark is stored.
 		while (typeof release !== "function") await new Promise((resolve) => setTimeout(resolve, 5));
 		release();

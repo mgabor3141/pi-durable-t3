@@ -593,7 +593,8 @@ export class ScheduledTasks {
 			const ran = await this.#runTask(task, "manual");
 			return { ...ran, task: this.#shown(ran.task) };
 		} catch (cause) {
-			throw taskError("Could not run schedule task.", input.id, cause);
+			// T3 passes its own refusals through ("Schedule task is already running.") and wraps only other failures.
+			throw cause instanceof ScheduledTaskError ? cause : taskError("Could not run schedule task.", input.id, cause);
 		}
 	}
 
