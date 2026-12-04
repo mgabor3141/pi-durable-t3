@@ -533,7 +533,10 @@ export class AuthStore {
 	 */
 	issueTicket(tokenHash: string, use?: TicketUse): { ticket: string; expiresAt: number } {
 		const ticket = newSecret(24);
-		const expiresAt = Date.now() + (use === "media" ? MEDIA_TICKET_TTL_MS : TICKET_TTL_MS);
+		const now = Date.now();
+		// A client can ask for tickets it never uses: those that have expired go here, not only when one is used.
+		for (const [key, value] of this.#tickets) if (value.expiresAt <= now) this.#tickets.delete(key);
+		const expiresAt = now + (use === "media" ? MEDIA_TICKET_TTL_MS : TICKET_TTL_MS);
 		this.#tickets.set(ticket, { expiresAt, tokenHash, use });
 		return { ticket, expiresAt };
 	}

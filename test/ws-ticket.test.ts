@@ -45,6 +45,21 @@ describe("WebSocket tickets", () => {
 		expect(auth.consumeTicket(auth.issueTicket(hash).ticket, "rpc")).toBe(hash);
 	});
 
+	it("a ticket that is never used is dropped when it has expired and the next one is issued", () => {
+		vi.useFakeTimers({ now: Date.parse("2026-12-01T12:00:00Z"), toFake: ["Date"] });
+		const { auth, hash } = paired();
+		const unused = auth.issueTicket(hash, "rpc");
+		vi.setSystemTime(unused.expiresAt);
+		// The store's map is private: what it drops shows as a `Map.delete` of the ticket.
+		const dropped = vi.spyOn(Map.prototype, "delete");
+		try {
+			auth.issueTicket(hash, "rpc");
+			expect(dropped).toHaveBeenCalledWith(unused.ticket);
+		} finally {
+			dropped.mockRestore();
+		}
+	});
+
 	it("a revoked session's media ticket opens nothing more", () => {
 		const { auth, hash } = paired();
 		const { ticket } = auth.issueTicket(hash, "media");
