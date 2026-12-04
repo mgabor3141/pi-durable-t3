@@ -72,8 +72,9 @@ import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ProjectConflict, ProjectIdConflict } from "../registry.ts";
-import { type AuthStore, type ClientMetadata, offersDpop, type PairingRateLimit, type StoredToken, type TicketUse } from "./auth.ts";
+import { type AuthStore, offersDpop, type PairingRateLimit, type StoredToken, type TicketUse } from "./auth.ts";
 import { type Bridge, CommandError } from "./bridge.ts";
+import { deriveAuthClientMetadata } from "./client-metadata.ts";
 import type { Logger } from "./logging.ts";
 import { InvalidThreadHistoryCursorError, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
 import { boundedSnapshot, historyPage } from "./thread-stream.ts";
@@ -209,10 +210,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 					// A re-pair in one browser replaces the session it is calling with (its own cookie), not a new row.
 					const cookie = request.cookies[deps.sessionCookieName];
 					const previous = cookie === undefined ? undefined : auth.verifySessionToken(cookie);
-					const userAgent = request.headers["user-agent"];
-					const ipAddress = clientAddressOf(request);
-					const presented: ClientMetadata = { ...(ipAddress ? { ipAddress } : {}), label: "browser", ...(userAgent ? { userAgent } : {}), deviceType: "desktop" };
-					const exchanged = auth.createBrowserSession(payload.credential, presented, previous?.id);
+					const exchanged = auth.createBrowserSession(payload.credential, deriveAuthClientMetadata({ request, ipAddress: clientAddressOf(request) }), previous?.id);
 					if (!("session" in exchanged)) {
 						deps.pairingLimit.fail(address);
 						log.warn("pairing rejected", { address, refused: exchanged.refused });
@@ -238,15 +236,15 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 					const address = addressOf(request);
 					const requested = payload.scope === undefined ? undefined : (parseOAuthScope(payload.scope)?.filter(Schema.is(AuthGrantScope)) ?? null);
 					if (requested === null || requested?.length === 0) return yield* invalidRequest("invalid_scope");
-					const userAgent = request.headers["user-agent"];
-					const ipAddress = clientAddressOf(request);
-					const presented: ClientMetadata = {
-						...(ipAddress ? { ipAddress } : {}),
-						...(payload.client_label === undefined ? {} : { label: payload.client_label }),
-						...(userAgent ? { userAgent } : {}),
-						...(payload.client_device_type === undefined ? {} : { deviceType: payload.client_device_type }),
-						...(payload.client_os === undefined ? {} : { os: payload.client_os }),
-					};
+					const presented = deriveAuthClientMetadata({
+						request,
+						ipAddress: clientAddressOf(request),
+						presented: {
+							...(payload.client_label ? { label: payload.client_label } : {}),
+							...(payload.client_device_type ? { deviceType: payload.client_device_type } : {}),
+							...(payload.client_os ? { os: payload.client_os } : {}),
+						},
+					});
 					const exchanged = auth.exchange(payload.subject_token, presented, requested === undefined ? undefined : [...requested]);
 					if (!("session" in exchanged)) {
 						deps.pairingLimit.fail(address);
@@ -491,13 +489,11 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handle("token", ({ payload, request }) =>
 				Effect.gen(function* () {
 					yield* noStore;
-					const userAgent = request.headers["user-agent"];
-					const ipAddress = clientAddressOf(request);
 					const { code, code_verifier: verifier, ...token } = payload;
 					try {
 						const { session: _session, ...result } = oauth.exchangeCode({
 							urls: yield* urls,
-							client: { ...(ipAddress ? { ipAddress } : {}), ...(userAgent ? { userAgent } : {}) },
+							client: deriveAuthClientMetadata({ request, ipAddress: clientAddressOf(request) }),
 							token: {
 								...token,
 								...(code === undefined ? {} : { code: Redacted.value(code) }),

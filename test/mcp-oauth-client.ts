@@ -11,7 +11,7 @@ export interface SignedIn {
 
 export const REDIRECT_URI = "http://127.0.0.1:9/callback";
 
-export async function signInMcpClient(origin: string, options: { code: string; access: string; name?: string; softwareId?: string }): Promise<SignedIn> {
+export async function signInMcpClient(origin: string, options: { code: string; access: string; name?: string; softwareId?: string; userAgent?: string }): Promise<SignedIn> {
 	const challenge = (await fetch(`${origin}/mcp`, { method: "POST" })).headers.get("www-authenticate") ?? "";
 	const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
 	if (metadataUrl === undefined) throw new Error(`no resource_metadata in ${challenge}`);
@@ -50,7 +50,7 @@ export async function signInMcpClient(origin: string, options: { code: string; a
 	const exchanged = (await (
 		await fetch(server.token_endpoint, {
 			method: "POST",
-			headers: { "content-type": "application/x-www-form-urlencoded" },
+			headers: { "content-type": "application/x-www-form-urlencoded", ...(options.userAgent === undefined ? {} : { "user-agent": options.userAgent }) },
 			body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, client_id: registered.client_id, code_verifier: verifier, resource: resource.resource }),
 		})
 	).json()) as { access_token: string; scope: string };
