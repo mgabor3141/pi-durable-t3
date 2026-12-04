@@ -145,6 +145,28 @@ describe("containment", () => {
 		await symlink(join(root, ".git", "hooks"), join(root, "hooks"));
 		expect(((await failure(files.writeFile({ cwd: root, relativePath: "hooks/pre-commit", contents: "#!/bin/sh" }))) as FileError).failure).toBe("resolved_path_outside_root");
 	});
+
+	// T3's `isInGitFolder` (WorkspaceFileSystem.ts:235-251) walks up from the target: a folder git takes for a repository
+	// (HEAD with commondir, or with objects and refs) is refused whatever its name, as a bare repository's config and hooks
+	// can run. The walk stops at a linked worktree's `.git` file, since a worktree can sit inside a bare repository.
+	it("never writes into a bare repository's folder, whatever its name, but does in a worktree inside one", async () => {
+		const { root, files } = await fixture();
+		const bare = join(root, "mirror.git");
+		await mkdir(join(bare, "objects"), { recursive: true });
+		await mkdir(join(bare, "refs"), { recursive: true });
+		await mkdir(join(bare, "hooks"), { recursive: true });
+		await writeFile(join(bare, "HEAD"), "ref: refs/heads/main\n");
+		for (const relativePath of ["mirror.git/hooks/post-update", "mirror.git/config"]) {
+			expect(((await failure(files.writeFile({ cwd: root, relativePath, contents: "#!/bin/sh\necho hi\n" }))) as FileError).failure, relativePath).toBe("resolved_path_outside_root");
+		}
+		await expect(readFile(join(bare, "hooks", "post-update"), "utf8")).rejects.toThrow();
+		await mkdir(join(bare, "checkout"));
+		await writeFile(join(bare, "checkout", ".git"), `gitdir: ${join(bare, "worktrees", "checkout")}\n`);
+		const worktree = new WorkspaceFiles({ env: new NodeExecutionEnv({ cwd: "/" }), roots: () => [join(bare, "checkout")] });
+		opened.push(worktree);
+		await worktree.writeFile({ cwd: join(bare, "checkout"), relativePath: "src/main.ts", contents: "x\n" });
+		await expect(readFile(join(bare, "checkout", "src", "main.ts"), "utf8")).resolves.toBe("x\n");
+	});
 });
 
 describe("readFile", () => {

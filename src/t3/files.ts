@@ -97,8 +97,25 @@ const isGitMetadataName = (segment: string) => {
 	return name === ".GIT" || name === "GIT~1";
 };
 
-/** Whether a path names a git metadata folder; writes never land there. */
-const inGitFolder = (path: string) => path.split(sep).some(isGitMetadataName);
+/** `WorkspaceFileSystem.isInGitFolder`, through the environment: whether a path is in a git folder, by name or as a
+ * folder git takes for a repository (HEAD with commondir, or with objects and refs), so a renamed bare repository, whose
+ * config and hooks can run, is one too. The walk stops at a linked worktree's `.git` file, since worktrees can sit
+ * inside bare repositories. A folder that cannot be looked at throws, so the write is refused. */
+async function inGitFolder(env: ExecutionEnv, path: string, context: Context): Promise<boolean> {
+	if (path.split(sep).some(isGitMetadataName)) return true;
+	for (let folder = dirname(path); ; folder = dirname(folder)) {
+		const [head, commondir, objects, refs, dotGit] = await Promise.all(
+			["HEAD", "commondir", "objects", "refs", ".git"].map(async (name) => {
+				const info = await env.fileInfo(join(folder, name), context);
+				if (info.ok) return info.value;
+				if (info.error.code === "not_found" || info.error.code === "not_directory") return null;
+				throw info.error;
+			}),
+		);
+		if (head && (commondir || (objects && refs))) return true;
+		if (dotGit?.kind === "file" || dirname(folder) === folder) return false;
+	}
+}
 
 type WalkOptions = { readonly maxEntries?: number; readonly skipGit?: boolean };
 /** `links`: the symbolic links met, in walk order, not yet resolved. */
@@ -428,6 +445,15 @@ export class WorkspaceFiles {
 		}
 	}
 
+	/** `inGitFolder` for a write; a folder that cannot be looked at fails the write as T3's `stat` operation does. */
+	async #inGitFolder(checkedPath: string): Promise<boolean> {
+		try {
+			return await inGitFolder(this.#env, checkedPath, this.#context);
+		} catch (cause) {
+			throw new FileError("operation_failed", `Workspace file operation 'stat' failed at '${checkedPath}'.`, { resolvedPath: checkedPath, operation: "stat", operationPath: checkedPath }, cause);
+		}
+	}
+
 	// --- projects.listEntries -----------------------------------------------------------------------------------------
 
 	async list(input: { readonly cwd: string; readonly directoryPath?: string }): Promise<ProjectListEntriesResult> {
@@ -626,7 +652,7 @@ export class WorkspaceFiles {
 		const target = resolveWithinRoot(cwd, input.relativePath);
 		if (target === null) throw new FileError("workspace_path_outside_root", `Workspace file path must be relative to the project root: ${input.relativePath}`);
 		// Git runs config and hooks from its own folders, so a write never lands in one.
-		if (inGitFolder(target.absolutePath)) {
+		if (await this.#inGitFolder(target.absolutePath)) {
 			throw new FileError("resolved_path_outside_root", `Workspace file '${input.relativePath}' resolves outside workspace root '${cwd}': ${target.absolutePath}`, { resolvedPath: target.absolutePath, resolvedWorkspaceRoot: cwd });
 		}
 		const realWorkspaceRoot = await this.#canonical(cwd);
@@ -643,7 +669,7 @@ export class WorkspaceFiles {
 			throw new FileError("resolved_path_outside_root", `Workspace file '${input.relativePath}' resolves outside workspace root '${cwd}': ${realTargetPath}`, { resolvedPath: realTargetPath, resolvedWorkspaceRoot: realWorkspaceRoot.value });
 		}
 		// The lexical guard above cannot see a link's target: check the real path too, so `hooks -> .git/hooks` is refused.
-		if (inGitFolder(realTargetPath)) {
+		if (await this.#inGitFolder(realTargetPath)) {
 			throw new FileError("resolved_path_outside_root", `Workspace file '${input.relativePath}' resolves outside workspace root '${cwd}': ${realTargetPath}`, { resolvedPath: realTargetPath, resolvedWorkspaceRoot: realWorkspaceRoot.value });
 		}
 		// A read decodes a byte-order mark away, so a save from the editor would drop it: keep the one the file has.
