@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { launch, pairCode, t3Dir, type Launched, seedProjects } from "./host-process-harness.ts";
-import { waitListening } from "./ws-rpc.ts";
+import { pair, waitListening } from "./ws-rpc.ts";
 
 const PORT = 4971;
 const base = `http://127.0.0.1:${PORT}`;
@@ -38,9 +38,9 @@ const PROTECTED: Array<[string, string]> = [
 ];
 
 /** The `/ws` upgrade's status: anything but 101 is a refusal. */
-const upgradeStatus = (): Promise<number> =>
+const upgradeStatus = (headers: Record<string, string> = {}): Promise<number> =>
 	new Promise((resolve, reject) => {
-		const req = request(`${base}/ws?orchestrationProtocol=2`, { headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } });
+		const req = request(`${base}/ws?orchestrationProtocol=2`, { headers: { ...headers, connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } });
 		req.on("upgrade", (_res, socket) => (socket.destroy(), resolve(101)));
 		req.on("response", (res) => (res.resume(), resolve(res.statusCode ?? 0)));
 		req.on("error", reject);
@@ -76,4 +76,15 @@ it("every non-public route needs a credential, and the cookie does not count wit
 	const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
 	expect((await fetch(`${base}/api/projects`, { headers: { cookie, origin: base } })).status).toBe(200);
 	expect((await fetch(`${base}/api/projects`, { headers: { cookie, origin: "https://evil.example" } })).status).toBe(401);
+
+	// No session here is bound to a key, so `Authorization: DPoP …` is refused as T3 refuses it for such a session
+	// (EnvironmentAuth.ts, `authenticateRequest`), with the cookie too.
+	const token = await pair(PORT, pairCode(root));
+	expect((await fetch(`${base}/api/projects`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+	const dpop = await fetch(`${base}/api/projects`, { headers: { authorization: `DPoP ${token}` } });
+	expect(dpop.status).toBe(401);
+	expect(await dpop.json()).toMatchObject({ code: "auth_invalid", reason: "invalid_credential", dpopFailureReason: "invalid_proof" });
+	expect((await fetch(`${base}/api/projects`, { headers: { cookie, origin: base, authorization: `DPoP ${token}` } })).status).toBe(401);
+	expect(await upgradeStatus({ authorization: `DPoP ${token}` })).toBe(401);
+	expect(await (await fetch(`${base}/api/auth/session`, { headers: { authorization: `DPoP ${token}` } })).json()).toMatchObject({ authenticated: false });
 }, 60_000);

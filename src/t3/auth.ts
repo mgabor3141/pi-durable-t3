@@ -35,6 +35,13 @@ export interface ClientMetadata {
 	browser?: string;
 }
 
+/**
+ * Whether a request offers `Authorization: DPoP …` (T3's `parseDpopToken`). No session here is bound to a key, so T3's
+ * refusal of a DPoP authorization for a session without one ("DPoP authorization requires a proof-bound access
+ * token.", `dpopFailureReason: "invalid_proof"`) applies to every such request.
+ */
+export const offersDpop = (header: string | undefined): boolean => /^DPoP /i.test(header ?? "");
+
 export interface StoredPairing {
 	/** Stable id (the Connections list revokes by it). */
 	id: string;
@@ -462,7 +469,7 @@ export class AuthStore {
 	}
 
 	#bearer(header: string | undefined): StoredToken | undefined {
-		const match = /^(?:Bearer|DPoP)\s+(.+)$/i.exec(header ?? "");
+		const match = /^Bearer\s+(.+)$/i.exec(header ?? "");
 		if (!match) return undefined;
 		return this.#findByToken(match[1]!.trim());
 	}

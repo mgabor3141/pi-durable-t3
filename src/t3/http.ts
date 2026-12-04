@@ -34,7 +34,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM, splitLargeSocketFrames } from "@t3tools/shared/socketFrameParts";
 import { withSocketHeartbeat } from "@t3tools/t3-server/socketHeartbeat";
 import { WsRpcGroup } from "@t3tools/contracts";
-import { type AuthStore, PairingRateLimit } from "./auth.ts";
+import { type AuthStore, offersDpop, PairingRateLimit } from "./auth.ts";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX, type Attachments } from "./attachments.ts";
 import type { WorkspaceAssets } from "./workspace-assets.ts";
 import type { Bridge } from "./bridge.ts";
@@ -292,9 +292,11 @@ export function makeServerLayer(deps: {
 		return (originHost === firstHost(request.headers.host) || originHost === firstHost(request.headers["x-forwarded-host"]) );
 	};
 
-	// A request's session: a bearer/DPoP access token, else the browser session cookie (same-origin only). The web app
-	// served from this origin sends the cookie on every call; a foreign client (the desktop app) sends the bearer.
+	// A request's session: a bearer access token, else the browser session cookie (same-origin only). The web app
+	// served from this origin sends the cookie on every call; a foreign client (the desktop app) sends the bearer. A
+	// request that offers `Authorization: DPoP` has none, whatever else it carries: no session here is bound to a key.
 	const resolveSession = (request: HttpServerRequest.HttpServerRequest) => {
+		if (offersDpop(request.headers.authorization)) return undefined;
 		const bearer = auth.verifyBearer(request.headers.authorization);
 		if (bearer !== undefined) return bearer;
 		const cookie = request.cookies[SESSION_COOKIE_NAME];
@@ -347,7 +349,7 @@ export function makeServerLayer(deps: {
 				if (session === undefined) {
 					const presented = request.headers.authorization !== undefined || request.cookies[SESSION_COOKIE_NAME] !== undefined;
 					return yield* HttpServerResponse.schemaJson(EnvironmentAuthInvalidError)(
-						new EnvironmentAuthInvalidError({ code: "auth_invalid", reason: presented ? "invalid_credential" : "missing_credential", traceId: randomUUID() }),
+						new EnvironmentAuthInvalidError({ code: "auth_invalid", reason: presented ? "invalid_credential" : "missing_credential", ...(offersDpop(request.headers.authorization) ? { dpopFailureReason: "invalid_proof" } : {}), traceId: randomUUID() }),
 						{ status: 401 },
 					).pipe(Effect.orDie);
 				}
@@ -439,7 +441,7 @@ export function makeServerLayer(deps: {
 				if (tokenHash === undefined) {
 					const presented = url.searchParams.has("wsTicket") || request.headers.authorization !== undefined || request.cookies[SESSION_COOKIE_NAME] !== undefined;
 					return yield* HttpServerResponse.schemaJson(EnvironmentAuthInvalidError)(
-						new EnvironmentAuthInvalidError({ code: "auth_invalid", reason: presented ? "invalid_credential" : "missing_credential", traceId: randomUUID() }),
+						new EnvironmentAuthInvalidError({ code: "auth_invalid", reason: presented ? "invalid_credential" : "missing_credential", ...(offersDpop(request.headers.authorization) ? { dpopFailureReason: "invalid_proof" } : {}), traceId: randomUUID() }),
 						{ status: 401 },
 					).pipe(Effect.orDie);
 				}

@@ -23,6 +23,7 @@ import {
 	EnvironmentAuthenticatedAuth,
 	EnvironmentVoiceBodyLimit,
 	EnvironmentAuthenticatedPrincipal,
+	type DpopFailureReason,
 	EnvironmentAuthInvalidError,
 	EnvironmentHttpApi,
 	EnvironmentId,
@@ -70,7 +71,7 @@ import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ProjectConflict, ProjectIdConflict } from "../registry.ts";
-import type { AuthStore, ClientMetadata, PairingRateLimit, StoredToken, TicketUse } from "./auth.ts";
+import { type AuthStore, type ClientMetadata, offersDpop, type PairingRateLimit, type StoredToken, type TicketUse } from "./auth.ts";
 import { type Bridge, CommandError } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
 import { InvalidThreadHistoryCursorError, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
@@ -110,7 +111,8 @@ export const requestOrigin = (request: HttpServerRequest.HttpServerRequest): str
 
 // T3 stamps its errors with the request's trace id; this host has no tracing, so each error gets a fresh id to quote.
 const traceId = () => randomUUID();
-const authInvalid = (reason: "missing_credential" | "invalid_credential") => Effect.fail(new EnvironmentAuthInvalidError({ code: "auth_invalid", reason, traceId: traceId() }));
+const authInvalid = (reason: "missing_credential" | "invalid_credential", dpopFailureReason?: DpopFailureReason) =>
+	Effect.fail(new EnvironmentAuthInvalidError({ code: "auth_invalid", reason, ...(dpopFailureReason === undefined ? {} : { dpopFailureReason }), traceId: traceId() }));
 const invalidRequest = (reason: EnvironmentRequestInvalidReason) => Effect.fail(new EnvironmentRequestInvalidError({ code: "invalid_request", reason, traceId: traceId() }));
 const scopeRequired = (scope: AuthEnvironmentScope) => Effect.fail(new EnvironmentScopeRequiredError({ code: "insufficient_scope", ...authScopeRequiredResponse(scope), traceId: traceId() }));
 const notFound = () => Effect.fail(new EnvironmentResourceNotFoundError({ code: "not_found", reason: "thread_not_found", traceId: traceId() }));
@@ -155,7 +157,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			const token = deps.resolveSession(request);
 			if (token === undefined) {
 				const presented = request.headers.authorization !== undefined || request.cookies[deps.sessionCookieName] !== undefined;
-				return yield* authInvalid(presented ? "invalid_credential" : "missing_credential");
+				return yield* authInvalid(presented ? "invalid_credential" : "missing_credential", offersDpop(request.headers.authorization) ? "invalid_proof" : undefined);
 			}
 			return yield* httpEffect.pipe(
 				Effect.provideService(EnvironmentAuthenticatedPrincipal, {
