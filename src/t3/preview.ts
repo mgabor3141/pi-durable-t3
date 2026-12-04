@@ -521,7 +521,11 @@ class PreviewTab {
 				else if (message.delta === 1) await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				return;
 			case "reload":
-				await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS, ...(message.ignoreCache === true ? {} : {}) });
+				if (message.ignoreCache === true) {
+					await cdp.send("Page.reload", { ignoreCache: true });
+					return;
+				}
+				await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				return;
 			case "probe": {
 				const x = Number(message.x ?? 0);

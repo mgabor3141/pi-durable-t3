@@ -75,9 +75,9 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
-	// Bug: the stream's `reload` with `ignoreCache: true` (the web app's reload that skips the cache) is a plain reload
-	// here: `preview.ts` spreads `message.ignoreCache === true ? {} : {}`, which is nothing either way.
-	it.fails("a viewer's reload with ignoreCache bypasses the cache, as T3's does", async () => {
+	// The stream's `reload` with `ignoreCache: true` (the web app's reload that skips the cache) sends `Page.reload` with
+	// `ignoreCache: true`, as T3's does (ServerBrowser.ts); `preview.ts` once spread `{}` either way.
+	it("a viewer's reload with ignoreCache bypasses the cache, as T3's does", async () => {
 		const { calls, source } = fakeBrowser();
 		const preview = new PreviewSessions({ source }, nullLogger);
 		try {
