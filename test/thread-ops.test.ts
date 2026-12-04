@@ -291,7 +291,7 @@ async function queuedReport() {
 	const { projection } = await set.bridge.projection("a");
 	const run = projection.runs.find((candidate) => candidate.status === "queued")!;
 	const command = (value: Record<string, unknown>) => dispatchCommand(set.bridge, { commandId: `c-${value["type"]}`, threadId: "a", ...value } as never, { createdBy: "user", creationSource: "web" }, log);
-	return { ...set, projection, run, command };
+	return { ...set, projection, run, command, slow };
 }
 
 // T3's client lists as the user's queue (Edit, Send now, Remove) only the queued runs whose message is not an automatic
@@ -311,9 +311,27 @@ it("a child's queued report cannot be edited or promoted to a steer, in T3's wor
 	const { bridge, run, command } = await queuedReport();
 	await expect(command({ type: "queued-run.edit", runId: run.id, text: "edited", attachments: [] })).rejects.toThrow("Automatic completion deliveries cannot be edited.");
 	await expect(command({ type: "queued-message.promote-to-steer", queuedRunId: run.id, targetRunId: bridge.threadShell("a").activeRunId })).rejects.toThrow("Automatic completion deliveries cannot be promoted to Steer.");
+	// The queue takes a run by its bare number too (`t3_queue` hands such an id on as it gets it): refused the same.
+	const bare = (run.id as string).slice(1);
+	await expect(command({ type: "queued-run.edit", commandId: "c-edit-bare", runId: bare, text: "edited", attachments: [] })).rejects.toThrow("Automatic completion deliveries cannot be edited.");
+	await expect(command({ type: "queued-message.promote-to-steer", commandId: "c-promote-bare", queuedRunId: bare, targetRunId: bridge.threadShell("a").activeRunId })).rejects.toThrow("Automatic completion deliveries cannot be promoted to Steer.");
 	const after = (await bridge.projection("a")).projection;
 	expect(after.runs.find((candidate) => candidate.id === run.id)?.status).toBe("queued");
 	expect(after.messages.find((message) => message.id === "n-report")?.text).toContain("[AGENT]: done");
+});
+
+// T3 refuses `queued-run.start` that names a message with either mark (Orchestrator.ts:16378-16393); its apps show no
+// "Send now" for one. Resume, which names no message, starts the first that is held, a report included.
+it("a child's report held after a Stop cannot be sent now by name, in T3's words; Resume starts it", { timeout: 60_000 }, async () => {
+	const { bridge, run, command, slow } = await queuedReport();
+	await bridge.interrupt("a");
+	slow.release();
+	await until("the stopped run has ended", async () => (await bridge.projection("a")).projection.runs.every((candidate) => candidate.status !== "running"));
+	expect((await bridge.projection("a")).projection.runs.find((candidate) => candidate.id === run.id)).toMatchObject({ status: "queued", queueHeld: true });
+	await expect(command({ type: "queued-run.start", runId: run.id })).rejects.toThrow("A queued user message can only be sent now while the thread is stopped.");
+	expect((await bridge.projection("a")).projection.runs.find((candidate) => candidate.id === run.id)?.status, "still held").toBe("queued");
+	await command({ type: "queue.resume" });
+	await until("the report's turn ran", async () => (await bridge.projection("a")).projection.messages.some((message) => message.text === "read the report"));
 });
 
 it("a retried restart answers restarted while its own run still runs", { timeout: 60_000 }, async () => {

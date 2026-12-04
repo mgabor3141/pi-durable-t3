@@ -48,10 +48,11 @@ function sameSelection(left: { readonly model: string; readonly options?: readon
 
 /** Apply one command once per `commandId` — durably, through the host's receipts — and answer the sequence the client
  * orders its stream by. */
-/** T3's refusal to let a person edit or steer an automatic delivery: a queued run whose message is a child's report or
- * question. */
+/** T3's refusal to let a person edit, steer with or send now an automatic delivery: a queued run whose message is a
+ * child's report or question. The queue takes a run by its bare number as well as by its id (`ThreadQueue`), so either
+ * names it here. */
 function automaticQueued(projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">, runId: string): boolean {
-	const run = projection.runs.find((candidate) => candidate.id === runId && candidate.status === "queued");
+	const run = projection.runs.find((candidate) => (candidate.id === runId || candidate.id === `q${runId}`) && candidate.status === "queued");
 	return run !== undefined && automaticDelivery(projection, run);
 }
 
@@ -117,6 +118,8 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 				await bridge.promoteQueued(command.threadId, command.queuedRunId);
 				break;
 			case "queued-run.start":
+				// T3 refuses "Send now" that names an automatic delivery, in the words of its other refusals of that command.
+				if (automaticQueued((await bridge.projection(command.threadId)).projection, command.runId)) throw new CommandError("A queued user message can only be sent now while the thread is stopped.");
 				await bridge.startQueued(command.threadId, command.runId, command.commandId);
 				break;
 			case "queue.resume":

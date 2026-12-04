@@ -209,3 +209,18 @@ it("a fork while the thread works starts from its newest completed run, and one 
 	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "fork", title: "Fork" });
 	expect(bridge.threadRecord("fork")!.forkedFrom).toEqual({ type: "run", threadId: "main", runId: completed.id });
 });
+
+// T3's refusal when there is no run to fork from (Orchestrator.ts:6176-6183).
+it("a fork of a thread whose first turn is still running is refused in T3's words", { timeout: 30_000 }, async () => {
+	const { f, bridge } = await setup();
+	const slow = gated("Done.");
+	f.model.respond(slow.step);
+	onTestFinished(async () => {
+		slow.release();
+		await idle(f.harness, bridge.threadRecord("main")!.head as never).catch(() => {});
+	});
+	await bridge.sendMessage({ threadId: "main", commandId: "c-first", messageId: "m-first", text: "Start", mode: "start" });
+	await bridge.waitFor("main", (projection) => projection.runs.find((run) => run.status === "running"), 15_000);
+	await expect(bridge.forkThread({ sourceThreadId: "main", targetThreadId: "none" })).rejects.toThrow("No stable source run was found for fork source latest_stable.");
+	expect(bridge.hasThread("none")).toBe(false);
+});

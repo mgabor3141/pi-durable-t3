@@ -1797,7 +1797,7 @@ export class Bridge {
 			input.runId !== undefined
 				? source.forkRuns.find((candidate) => candidate.runId === input.runId)
 				: source.forkRuns.findLast((candidate) => candidate.status === "completed");
-		if (run === undefined && !(sideChat && input.runId === undefined)) throw new CommandError(`Unknown run ${input.runId ?? "latest_stable"} on thread ${input.sourceThreadId}.`);
+		if (run === undefined && !(sideChat && input.runId === undefined)) throw new CommandError(`No stable source run was found for fork source ${input.runId === undefined ? "latest_stable" : "run"}.`);
 		// T3's `isForkableSourceRunStatus` and `forkableSourceRunStatusError` (ThreadForkService.ts).
 		if (run !== undefined && !["completed", "waiting", "failed", "interrupted", "cancelled"].includes(run.status)) throw new CommandError(`Fork source run ${run.runId} is ${run.status}; in-progress and rolled-back runs cannot be forked.`);
 		await this.#store.fork({
