@@ -121,6 +121,11 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	const renamed = await call(8, "t3_thread_update", { threadId: "mcp-b", action: "rename", title: "Renamed by a client" });
 	expect(renamed.isError).toBe(false);
 	expect(renamed.structuredContent).toMatchObject({ threadId: "mcp-b", title: "Renamed by a client" });
+
+	// T3's `advertisedArgumentsOnly`: an argument the tool does not declare is refused by name, and the call does not run.
+	const undeclared = await rpc(token, session, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "t3_thread_update", arguments: { threadId: "mcp-b", action: "rename", title: "Not renamed", timeout: 5_000 } } });
+	expect(JSON.stringify(undeclared.message)).toContain('Unknown argument \\"timeout\\". Accepted arguments: ');
+	expect(JSON.stringify((await call(10, "t3_thread_read", { threadId: "mcp-b" })).structuredContent)).not.toContain("Not renamed");
 	}
 
 	// The access the user approved bounds what each client may do.

@@ -93,9 +93,39 @@ interface McpDeps {
 	readonly linksEnabled: () => boolean;
 }
 
-/** T3's `decodeAsAdvertised`: calls are decoded with the JSON codec of each tool's parameters. */
+const cutText = (text: string, max: number) => {
+	if (text.length <= max) return text;
+	// Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
+	const last = text.charCodeAt(max - 1);
+	return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)}…`;
+};
+
+const MAX_NAMED_ARGUMENTS = 5;
+const MAX_ARGUMENT_NAME_CHARS = 64;
+
+/**
+ * Rejects top-level arguments the advertised schema does not list, naming them. Nested objects stay lenient:
+ * the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
+ */
+const advertisedArgumentsOnly = (tool: Tool.Any) => {
+	const { properties } = advertisedJsonSchema(tool);
+	const accepted = new Set(Predicate.isObject(properties) ? Object.keys(properties) : []);
+	const acceptedText = [...accepted].join(", ") || "none";
+	return Schema.Record(Schema.String, Schema.Unknown).check(
+		Schema.makeFilter((input) => {
+			const unknown = Object.keys(input).filter((key) => !accepted.has(key));
+			if (unknown.length === 0) return undefined;
+			const named = unknown.slice(0, MAX_NAMED_ARGUMENTS).map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
+			const more = unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
+			return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+		}),
+	);
+};
+
+/** T3's `decodeAsAdvertised`: decode with the advertised JSON codec, which permits null for optional fields that the raw
+ * schema rejects, after refusing an argument the tool does not declare. */
 const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(toolkit: Toolkit.Toolkit<Tools>): Toolkit.Toolkit<Tools> =>
-	Toolkit.make(...Object.values(toolkit.tools).map((tool) => tool.setParameters(Schema.toCodecJson(tool.parametersSchema)))) as unknown as Toolkit.Toolkit<Tools>;
+	Toolkit.make(...Object.values(toolkit.tools).map((tool) => tool.setParameters(advertisedArgumentsOnly(tool).pipe(Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema)))))) as unknown as Toolkit.Toolkit<Tools>;
 
 /** T3's `withAdvertisedSchemas`: each tool is listed with T3's compacted input schema. */
 const withAdvertisedSchemas = <A, E, R>(toolkit: Toolkit.Toolkit<Record<string, Tool.Any>>, registration: Effect.Effect<A, E, R>) =>
