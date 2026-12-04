@@ -175,3 +175,19 @@ it("once the limited run is no longer the last that ran, a message someone queue
 	await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "queued") && !projection.runs.some((run) => run.status === "running") ? true : undefined), 10_000);
 	await expect(bridge.sidebar.snooze("t", new Date(Date.now() + 3_600_000).toISOString())).rejects.toThrow("Thread t has a queued run and cannot be snoozed.");
 });
+
+it("a thread continued when its limit has reset is not shown as failed and finished on the way: whoever waits for it is not told it failed", { timeout: 60_000 }, async () => {
+	// The reset is 61 seconds off; continue a second after the limit was reached instead of 30 seconds after the reset.
+	ProviderLimits.resumeMarginMs = -60_000;
+	const { f, bridge, send, shown } = await setup();
+	f.model.respond(limit(61), fauxAssistantMessage("the answer"));
+	await send("go");
+	const waiting = await shown(["failed"]);
+	expect(isBusy(waiting.projection)).toBe(true);
+	// What a parent's follower does (`settledReport`): the first state that is not a working one is what it reports.
+	const settled = await bridge.waitFor("t", (candidate) => (isBusy(candidate) ? undefined : candidate), 15_000);
+	expect(settled, "the thread settled").toBeDefined();
+	expect(settled!.runs.map((run) => run.status), "the first state that is not a working one").toEqual(["completed"]);
+	expect(report(settled!).verdict).toBe("completed");
+	await idle(f.harness, (await f.threads.thread("t"))!.head);
+});

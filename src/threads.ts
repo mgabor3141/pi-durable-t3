@@ -979,13 +979,19 @@ export class Threads {
 	 * `/continue`, shown where it was sent; without one (T3's Resume) nothing is shown.
 	 */
 	async continue(input: { readonly threadId: string; readonly conversationId: number; readonly requestId: string; readonly messageId?: string }): Promise<void> {
+		await this.#continue(input);
+	}
+
+	/** `continue`, with what else its commit writes (`also`) when it continues the run or finds it continued by an earlier try. */
+	async #continue(input: Parameters<Threads["continue"]>[0], also?: (writes: Writes) => Promise<void>): Promise<void> {
 		const conversationId = input.conversationId as ConversationId;
 		const conversation = await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${input.conversationId}`);
 		const { requestId } = input;
 		const last = (await conversation.context(BACKGROUND_CONTEXT)).messages.findLast((message) => message.role !== "system");
 		await this.watermark(input.threadId);
-		await this.#harness.commit(async (tx) => {
+		await this.#commit(async (tx, writes) => {
+			await also?.(writes);
 			if ((await tx.submissionByRequest(conversationId, requestId)) !== undefined) return;
 			const live = await tx.doc(LiveDoc, conversationId);
 			if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) throw hostError("turn_running", "a turn is running");
@@ -994,7 +1000,7 @@ export class Threads {
 			await conversation.admit(tx, { type: "continue", requestId });
 			(await tx.doc(InboxDoc, conversationId)).items.unshift(...held);
 			await tx.appendEntry(conversationId, { kind: APP_CONTINUE_ENTRY, data: { ...(input.messageId === undefined ? {} : { messageId: input.messageId, text: "/continue" }), timestamp: Date.now() } });
-		}, BACKGROUND_CONTEXT);
+		});
 	}
 
 	/**
@@ -1015,26 +1021,39 @@ export class Threads {
 	 * The limit has reset: continue the run it ended, if the thread is still where the limit left it (nothing written
 	 * since, nothing running). Otherwise someone went on already; what is still queued then starts, as nothing else
 	 * would start it. The recovery is over either way. Returns what was done.
+	 *
+	 * The commit that continues the run ends the recovery. Ended before it, the thread showed for a moment a failed run
+	 * that nothing waits for, and whoever waits for the thread (a parent) was told that it had failed. The bridge hears
+	 * of the run through the conversation's watch and of the record through `onChange`, and it must hear of the run
+	 * first. It does, by the order pi-durable publishes a commit in, which pi-durable does not promise: the tests "…is
+	 * not shown as failed and finished on the way" (`limit-recovery.test.ts`) and "a child continued when its provider's
+	 * limit has reset reports…" (`thread-tools.test.ts`) are what notice if that changes.
 	 */
 	async resumeAfterLimit(threadId: string): Promise<"continued" | "queue" | "nothing"> {
-		const recovery = this.#records.get(threadId)?.limitRecovery;
-		if (recovery === undefined) return "nothing";
+		const waiting = this.#records.get(threadId);
+		const recovery = waiting?.limitRecovery;
+		if (waiting === undefined || recovery === undefined) return "nothing";
 		const head = await this.#harness.conversation(recovery.head as ConversationId, BACKGROUND_CONTEXT);
 		const newest = head === undefined ? undefined : ((await head.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id ?? null);
-		const record = await this.updateRecord(threadId, (current) => {
-			if (current.limitRecovery === undefined) return false;
-			delete current.limitRecovery;
-		});
-		if (record.deletedAt !== null) return "nothing";
-		if (record.head === recovery.head && newest === recovery.at) {
+		if (waiting.deletedAt === null && waiting.head === recovery.head && newest === recovery.at) {
 			try {
-				await this.continue({ threadId, conversationId: recovery.head, requestId: `limit-recovery:${recovery.runId}:${recovery.resetAt}` });
+				await this.#continue({ threadId, conversationId: recovery.head, requestId: `limit-recovery:${recovery.runId}:${recovery.resetAt}` }, async (writes) => {
+					const current = await writes.live(threadId);
+					if (current.limitRecovery === undefined) return;
+					delete current.limitRecovery;
+					await writes.putRecord(current);
+				});
 				return "continued";
 			} catch (error) {
 				// Running already, or nothing left to answer: there is nothing to continue.
 				if (!(error instanceof HostError)) throw error;
 			}
 		}
+		const record = await this.updateRecord(threadId, (current) => {
+			if (current.limitRecovery === undefined) return false;
+			delete current.limitRecovery;
+		});
+		if (record.deletedAt !== null) return "nothing";
 		await this.queue.startQueued(threadId, undefined, randomUUID()).catch((error: unknown) => {
 			if (!(error instanceof HostError)) throw error;
 		});

@@ -14,6 +14,7 @@ import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { USER_WEB } from "../src/threads.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { Orchestration } from "../src/t3/orchestration.ts";
+import { ProviderLimits } from "../src/t3/provider-limits.ts";
 import { ScheduledTasks, scheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
 import { ThreadOps } from "../src/t3/thread-ops.ts";
 import { childCardNodeId } from "../src/t3/projection.ts";
@@ -25,6 +26,10 @@ import { until } from "./wait.ts";
 const log: Logger = { info: () => {}, warn: () => {} };
 
 afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	ProviderLimits.resumeMarginMs = 30_000;
+	limitRequests = 0;
+});
 type Msg = { role: string; content: unknown };
 /** A message's own text: the hidden blocks the host adds for the model (who sent it) are not part of what it says. */
 const textOf = (message: Msg | undefined): string =>
@@ -45,11 +50,22 @@ const gate = (name: string) => {
 	return entry;
 };
 
+/** The requests a "Limit: <seconds>" message was answered with: the first reaches the provider's limit, a later one is
+ * the thread going on. */
+let limitRequests = 0;
+
 /** One generation, chosen by the conversation's latest message. */
 const brain: FauxResponseStep = (context, options) => {
 	const messages = context.messages as unknown as Msg[];
 	const last = messages.at(-1)!;
 	const lastText = textOf(last);
+	// A provider's limit that resets in <seconds>: pi-ai's words when it will not wait that long inside the request.
+	const limited = /^Limit: (\d+)/.exec(lastText);
+	if (last.role === "user" && limited !== null) {
+		limitRequests += 1;
+		if (limitRequests > 1) return fauxAssistantMessage("went on");
+		return fauxAssistantMessage("", { stopReason: "error", errorMessage: `Server requested ${limited[1]}s retry delay (max: 60s). 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}` });
+	}
 	// A child: answers the arithmetic it was last asked.
 	const sum = lastText.startsWith("Delegate ") || lastText.startsWith("[Report from thread") ? null : (/What is (\d+)\+(\d+)\?/.exec(lastText) ?? /And (\d+)\+(\d+)\?/.exec(lastText));
 	if (last.role === "user" && sum !== null) return fauxAssistantMessage(String(Number(sum[1]) + Number(sum[2])));
@@ -252,6 +268,18 @@ it("thread_cancel stops a thread and its children, and nobody is woken by the st
 	const head = (await f.threads.thread(grandchild))!.head;
 	const asked = (await (await conversation(f.harness, head)).context(BACKGROUND_CONTEXT)).messages.findLast((message) => message.role === "user")!;
 	expect(asked.content).toBe("What is 1+1?");
+});
+
+it("a child continued when its provider's limit has reset reports to its parent once, and not as failed", { timeout: 60_000 }, async () => {
+	// The reset is 61 seconds off; the child is continued a second after it reached the limit.
+	ProviderLimits.resumeMarginMs = -60_000;
+	const { ask, settled } = await setup();
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Limited" }, message: "Limit: 61", wait: false } });
+	const parent = await settled("a", (projection) => projection.messages.some((message) => message.text.startsWith("Got the report")));
+	const reports = parent!.messages.filter((message) => message.role === "user" && message.text.startsWith("[Report from thread"));
+	expect(reports).toHaveLength(1);
+	expect(reports[0]!.text).toContain("completed]");
+	expect(reports[0]!.text).toContain("[AGENT]: went on");
 });
 
 it("a person's Stop on a parent stops its children too, and no report of theirs wakes it", { timeout: 60_000 }, async () => {
