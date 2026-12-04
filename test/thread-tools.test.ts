@@ -344,6 +344,36 @@ it("a person's Stop on a parent stops its children too, and no report of theirs 
 	for (const title of ["Waited", "Background"]) expect((bridge.threadRecord(child(title)!)?.notify ?? []).length, `${title} owes no report`).toBe(0);
 });
 
+it("T3's t3_thread_interrupt with stop is the thread's Stop: its children are stopped too, with the agent's reason, and no report of theirs wakes it", { timeout: 60_000 }, async () => {
+	const { bridge, ask, ops } = await setup();
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Background" }, message: "Hold on: t2", wait: false } });
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Waited" }, message: "Hold on: t1" } });
+	const child = (title: string) => bridge.threadRecords().find((thread) => thread.lineage.parentThreadId === "a" && thread.title === title)?.threadId;
+	await until("both children", () => child("Waited") !== undefined && child("Background") !== undefined);
+	for (const title of ["Waited", "Background"]) await bridge.waitFor(child(title)!, (projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined), 10_000);
+	const running = (await bridge.projection("a")).projection.runs.find((run) => run.status === "running");
+	const interrupts = vi.spyOn(bridge, "interrupt");
+	// An MCP client outside any thread, as `/mcp` calls it (OrchestratorMcpService.ts `interruptThread`, `stop: true`).
+	const stopped = await ops.interrupt({ client: { sessionId: "s1", access: "full-access" } }, { threadId: "a" as never, stop: true, reason: "enough" });
+	expect(stopped).toEqual({ threadId: "a", runId: running!.id, status: "interrupt_requested" });
+	for (const title of ["Waited", "Background"]) {
+		const ended = await bridge.waitFor(child(title)!, (projection) => (projection.runs.at(-1)?.status === "interrupted" ? true : undefined), 5_000);
+		expect(ended, `${title} was stopped with its parent`).toBe(true);
+		// T3's `stopDelegatedTasks` stops them with the same reason.
+		expect(interrupts.mock.calls.find(([threadId]) => threadId === child(title))?.[1], `${title} was stopped by the agent`).toEqual({ by: "agent", reason: "enough" });
+	}
+	gate("t1").release();
+	gate("t2").release();
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	const after = (await bridge.projection("a")).projection;
+	expect(after.messages.filter((message) => message.text.startsWith("[Report from thread")), "no report woke the stopped parent").toEqual([]);
+	expect(after.runs.filter((run) => run.status === "running" || run.status === "queued")).toEqual([]);
+	for (const title of ["Waited", "Background"]) expect((bridge.threadRecord(child(title)!)?.notify ?? []).length, `${title} owes no report`).toBe(0);
+	// Without `stop`, T3's interrupt is of the turn alone; with it on a thread that has nothing running, the Stop still
+	// happens and says so as T3 does.
+	expect(await ops.interrupt({ client: { sessionId: "s1", access: "full-access" } }, { threadId: "a" as never, stop: true })).toEqual({ threadId: "a", runId: null, status: "no_active_run" });
+});
+
 it("a child that hands work on without waiting reports once that work is done, not when its own turn ends", { timeout: 60_000 }, async () => {
 	const { bridge, ask, settled } = await setup();
 	const inner = JSON.stringify({ name: "thread_prompt", args: { new: { title: "Grandchild" }, message: "Hold on: g1", wait: false } });

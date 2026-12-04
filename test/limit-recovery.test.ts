@@ -16,6 +16,7 @@ import { Bridge } from "../src/t3/bridge.ts";
 import type { MessageContext } from "../src/t3/message-context.ts";
 import { ProviderLimits } from "../src/t3/provider-limits.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
+import { ThreadOps } from "../src/t3/thread-ops.ts";
 import { isActiveIn, isBusy, report } from "../src/t3/reports.ts";
 import { createNamed, gated, idle, makeThreads, bridgeConfig, quietLog } from "./threads-harness.ts";
 
@@ -238,6 +239,28 @@ it("a Stop while the thread waits for its limit calls the wait off: nothing goes
 	expect(done, "continued when asked again").toBeDefined();
 	expect(asked).toBe(2);
 	await idle(f.harness, (await f.threads.thread("t"))!.head);
+});
+
+it("T3's t3_thread_interrupt with stop reaches a thread that waits for its limit, as its Stop button does; without stop it finds no run", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, shown } = await setup();
+	f.model.respond(limit(3600));
+	await send("go");
+	const waiting = await shown(["failed"]);
+	expect(waiting.recovery).toMatchObject({ autoResume: true });
+	await send("queued behind the limit");
+	await shown(["failed", "queued"]);
+	const ops = new ThreadOps(bridge, "env-1", quietLog);
+	const client = { client: { sessionId: "s1", access: "full-access" as const } };
+	// T3 0.1.13's interrupt of the turn: there is none, and the wait goes on.
+	expect(await ops.interrupt(client, { threadId: "t" as never })).toEqual({ threadId: "t", runId: null, status: "no_active_run" });
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ autoResume: true });
+	// `stop: true` is `thread.stop` (OrchestratorMcpService.ts `interruptThread`): it calls the wait off and holds the
+	// queue (Orchestrator.ts `holdStoppedThread`), and interrupted no run.
+	expect(await ops.interrupt(client, { threadId: "t" as never, stop: true, reason: "not today" })).toEqual({ threadId: "t", runId: null, status: "no_active_run" });
+	const stopped = await shown(["failed", "queued"]);
+	expect(stopped.recovery).toEqual({ ...waiting.recovery!, autoResume: false });
+	expect(stopped.runs[1]).toMatchObject({ status: "queued", queueHeld: true });
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ autoResume: false });
 });
 
 it("a Stop leaves a snooze until the reset as it is, as T3's does: the thread wakes then and is not continued", { timeout: 60_000 }, async () => {

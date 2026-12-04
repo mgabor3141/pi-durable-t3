@@ -33,6 +33,7 @@ import type { NotifyRequest, Provenance, Thread } from "../threads.ts";
 import type { Bridge } from "./bridge.ts";
 import { CommandError } from "./errors.ts";
 import type { Logger } from "./logging.ts";
+import type { StopBy } from "./plain-results.ts";
 import { ChildQuestions, pendingQuestions, questionNotice } from "./child-questions.ts";
 import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
@@ -159,7 +160,7 @@ export class Orchestration {
 	/** Resume delivering what the last process owed: every thread whose record keeps a request to be answered. */
 	start(): void {
 		this.#questions.start();
-		this.#stopOutside = this.#bridge.onOutside({ stopped: (threadId) => this.#personStopped(threadId), message: (message) => this.#followUp(message) });
+		this.#stopOutside = this.#bridge.onOutside({ stopped: (threadId, by) => this.#personStopped(threadId, by), message: (message) => this.#followUp(message) });
 		// A child's change can end its parent's wait for it (`#awaitsChildren`); a thread deleted takes its requests along.
 		this.#stopShells = this.#bridge.onShell((item) => {
 			if (item.kind === "thread.removed") for (const threadId of [...this.#nudges.keys()]) this.#nudge(threadId);
@@ -601,12 +602,12 @@ export class Orchestration {
 	}
 
 	/**
-	 * A person stopped `threadId`: stop the work of the threads it started too, and of theirs, as T3's Stop stops a
-	 * thread's delegated tasks (`ThreadManagementService.stopDelegatedTasks`). No report of it reaches the stopped thread
-	 * or goes between them, and reports of theirs still waiting in a queue are taken back: a stopped thread woken by a
-	 * report would start again.
+	 * A person stopped `threadId` (or an agent, with T3's `stop`): stop the work of the threads it started too, and of
+	 * theirs, as T3's Stop stops a thread's delegated tasks (`ThreadManagementService.stopDelegatedTasks`), in the same
+	 * one's name. No report of it reaches the stopped thread or goes between them, and reports of theirs still waiting in
+	 * a queue are taken back: a stopped thread woken by a report would start again.
 	 */
-	#personStopped(threadId: string): void {
+	#personStopped(threadId: string, by: StopBy): void {
 		this.#personStops.set(threadId, Date.now());
 		if (this.#stopping.has(threadId)) return;
 		const subtree = this.#descendants(threadId);
@@ -629,7 +630,7 @@ export class Orchestration {
 				const stopped: string[] = [];
 				for (const id of subtree) {
 					if (!this.#stoppable(id)) continue;
-					await this.#bridge.interrupt(id);
+					await this.#bridge.interrupt(id, by, true);
 					stopped.push(id);
 				}
 				this.#log.info("a person's stop stopped the threads it started", { threadId, stopped });

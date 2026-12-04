@@ -127,10 +127,11 @@ const SILENT_NOTE = `[If this run finds nothing the user needs to see, make the 
 
 const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** What the thread tools hear of a thread's outside world (`Bridge.onOutside`): a person's Stop, before it takes effect;
- * and a message sent from outside them, before it is sent. */
+/** What the thread tools hear of a thread's outside world (`Bridge.onOutside`): a Stop of the thread (a person's, or
+ * T3's `t3_thread_interrupt` with `stop`), before it takes effect, and who asked; and a message sent from outside
+ * them, before it is sent. */
 export interface OutsideListener {
-	readonly stopped?: (threadId: string) => void;
+	readonly stopped?: (threadId: string, by: StopBy) => void;
 	/** `writesMessage`: the message is written and starts or joins a run (not a Resume, which writes none, nor a note).
 	 * Answers what to do once the send has ended, either way. */
 	readonly message?: (message: { readonly threadId: string; readonly messageId: string; readonly text: string; readonly provenance: Provenance; readonly writesMessage: boolean }) => Promise<((sent: boolean) => Promise<void>) | undefined>;
@@ -1614,13 +1615,14 @@ export class Bridge {
 	 * when its tools have returned, which is at once for a tool that listens for its abort. The thread shows "Stopping"
 	 * until then, and "not responding" past `Bridge.stopConfirmMs`. A run whose tasks have all ended already (its state
 	 * written outside pi-durable) has nothing to abort, so Stop ends it (`Threads.endDeadRun`). `by`: who asked, a person
-	 * unless said; T3's banner says it, and so do the calls the stop cuts off (`Stops`).
+	 * unless said; T3's banner says it, and so do the calls the stop cuts off (`Stops`). `thread`: the thread's Stop,
+	 * which stops the work it started too; a person's always is, an agent's when it asks (T3's `stop`).
 	 */
-	async interrupt(threadId: string, by: StopBy = { by: "user" }): Promise<void> {
+	async interrupt(threadId: string, by: StopBy = { by: "user" }, thread = by.by === "user"): Promise<void> {
 		const release = this.acquire(threadId);
-		// A person's Stop stops the work the thread started too (the thread tools' children), as T3's stops its delegated
+		// The thread's Stop stops the work the thread started too (the thread tools' children), as T3's stops its delegated
 		// tasks; told first, so their reports to it are dropped before its own wait for them ends.
-		if (by.by === "user") for (const listener of this.#outsideListeners) listener.stopped?.(threadId);
+		if (thread) for (const listener of this.#outsideListeners) listener.stopped?.(threadId, by);
 		try {
 			// A thread that waits for its provider's limit has no run to end: the Stop ends the wait, or the reset would
 			// continue the thread after it was stopped. First, since it needs the thread's record only, not its view.

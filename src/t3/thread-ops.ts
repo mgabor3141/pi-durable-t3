@@ -672,10 +672,24 @@ export class ThreadOps {
 		return { threadId: input.threadId, runId: run.id, status: run.status, timedOut: ended === undefined } as OrchestratorMcpThreadWaitResult;
 	}
 
-	/** `t3_thread_interrupt`: interrupt the thread's running turn (or the run named, if it is the running one; a queued one is cancelled). */
+	/** `t3_thread_interrupt`: interrupt the thread's running turn (or the run named, if it is the running one; a queued one
+	 * is cancelled); with `stop`, the thread's Stop. */
 	async interrupt(caller: Caller, input: OrchestratorMcpThreadInterruptInput): Promise<OrchestratorMcpThreadInterruptResult> {
 		this.#mayWrite(caller, input.threadId);
 		const projection = await this.#projection(input.threadId);
+		// T3's `stop` is its Stop button (`thread.stop`, then `stopDelegatedTasks`), whether or not a turn runs: the running
+		// turn, the queue held, a wait for the provider's limit called off, the threads it started stopped. `runId` is not used.
+		if (input.stop === true) {
+			const active = latestActiveRun(projection);
+			try {
+				await this.#bridge.interrupt(input.threadId, { by: "agent", ...(input.reason === undefined || input.reason === "" ? {} : { reason: input.reason }) }, true);
+			} catch (error) {
+				// As T3: the cause goes to the log; the caller learns only that the stop failed.
+				this.#log.warn("an agent's stop of a thread failed", { threadId: input.threadId, error: (error as Error).message });
+				fail("orchestration_error", `Unable to stop thread ${input.threadId}.`);
+			}
+			return { threadId: input.threadId, runId: active?.id ?? null, status: active === undefined ? "no_active_run" : "interrupt_requested" } as OrchestratorMcpThreadInterruptResult;
+		}
 		const named = input.runId === undefined ? undefined : projection.runs.find((run) => run.id === input.runId);
 		if (input.runId !== undefined && named === undefined) fail("run_not_found", `Run ${input.runId} was not found on thread ${input.threadId}.`);
 		if (named !== undefined && isTerminal(named)) return { threadId: input.threadId, runId: named.id, status: named.status } as OrchestratorMcpThreadInterruptResult;
