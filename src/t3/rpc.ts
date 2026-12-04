@@ -525,8 +525,11 @@ export function makeRpcLayer(deps: RpcDeps) {
 		// (`completionThenLive(loaded.snapshot.snapshotSequence)`), so none made while the snapshot is on its way is lost.
 		[`orchestration.subscribeShell`]: (input) =>
 			fromListener<WsItem<"orchestration.subscribeShell">>((emit) => {
+				// Read first: a snapshot that cannot be read fails the stream with no listener left behind. Nothing runs
+				// between the read and the listening, so no change falls between them.
+				const snapshot = bridge.shellSnapshot();
 				const stop = bridge.onShell(emit);
-				emit({ kind: "snapshot", snapshot: bridge.shellSnapshot() });
+				emit({ kind: "snapshot", snapshot });
 				if (input.requestCompletionMarker === true) emit({ kind: "synchronized" });
 				return stop;
 			}),
