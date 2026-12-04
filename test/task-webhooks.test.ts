@@ -339,6 +339,18 @@ it("listing the deliveries of a task that is gone answers an empty list", async 
 	expect(tasks.listWebhookDeliveries({ id: "scheduled-task:never" })).toEqual({ deliveries: [] });
 });
 
+// T3 ScheduledTaskService.ts:1886-1897 (deliveryRequestBody): "Streaming decode drops a character the byte limit split,
+// instead of ending in U+FFFD."
+it("a logged body cut at 64 KB drops the character the cut splits", async () => {
+	const { tasks, post } = await fixture();
+	const task = (await tasks.upsert(input({ prompt: "A request came." }))).task;
+	const answer = await post(task, `${"a".repeat(64 * 1024 - 1)}€`);
+	const { delivery } = tasks.getWebhookDelivery({ id: task.id, deliveryId: (answer as { deliveryId: string }).deliveryId });
+	expect(delivery.bodyTruncated).toBe(true);
+	expect(delivery.body.endsWith("\uFFFD"), "no replacement character at the cut").toBe(false);
+	expect(delivery.body).toBe("a".repeat(64 * 1024 - 1));
+});
+
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
 	let fail = true;
 	const launched: string[] = [];

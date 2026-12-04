@@ -407,7 +407,8 @@ function requestFields(request: WebhookTriggerRequest): Pick<Delivery, "method" 
 		bodyBytes: bytes,
 		query: redactQuery(request.query),
 		headers: redactHeaders(request.headers),
-		body: truncated ? new TextDecoder().decode(request.body.subarray(0, LOG_BODY_LIMIT)) : request.bodyText,
+		// Streaming decode drops a character the byte limit split, instead of ending in U+FFFD (T3's words).
+		body: truncated ? new TextDecoder().decode(request.body.subarray(0, LOG_BODY_LIMIT), { stream: true }) : request.bodyText,
 		bodyTruncated: truncated,
 	} as Pick<Delivery, "method" | "contentType" | "bodyBytes" | "query" | "headers" | "body" | "bodyTruncated">;
 }
