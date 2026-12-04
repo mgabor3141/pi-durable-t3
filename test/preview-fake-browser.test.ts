@@ -1,5 +1,6 @@
 // The preview's tab against a browser that only records what it is asked (a host-owned `source`), so what a tab sends
-// can be checked without a Chromium. Two of these show bugs that are not fixed yet; they are `it.fails` until they are.
+// can be checked without a Chromium.
+import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vitest";
 import { nullLogger } from "../src/t3/logging.ts";
 import type { PreviewBrowserSource } from "../src/t3/preview-config.ts";
@@ -33,7 +34,9 @@ function fakeBrowser() {
 			},
 			title: async () => "",
 			url: () => "http://workspace:3000/",
-			close: async () => undefined,
+			close: async () => {
+				calls.push("page.close");
+			},
 			emulateMedia: async () => undefined,
 		};
 		return page;
@@ -91,10 +94,9 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
-	// Bug: `PreviewTab.ensurePage` is not guarded against a second call while the first is opening the page. A viewer
-	// that attaches while the agent's tab opens (the client attaches as soon as it sees the revealed tab) opens a second
-	// page: the first is left open in the browser, and the second gets no page hooks (`#pageHooks` is already set).
-	it.fails("a viewer that attaches while the agent's tab opens shares its page", async () => {
+	// A viewer that attaches while the agent's tab opens (the client attaches as soon as it sees the revealed tab) waits
+	// for the page being opened. A second page would be left open in the browser, the first with the tab's hooks.
+	it("a viewer that attaches while the agent's tab opens shares its page", async () => {
 		const { calls, source } = fakeBrowser();
 		const preview = new PreviewSessions({ source }, nullLogger);
 		try {
@@ -105,6 +107,27 @@ describe("a preview tab on a recording browser", () => {
 			await preview.openAgentSession("thread", "http://workspace:3000/");
 			await attached;
 			expect(calls.filter((call) => call === "newPage")).toHaveLength(1);
+		} finally {
+			await preview.closeAll();
+		}
+	});
+
+	// A tab closed while its page opens (newPage takes 10ms here) closes that page, as T3's `closedPendingTabs` does,
+	// instead of leaving it open in the browser.
+	it("a tab closed while its page opens leaves no page open", async () => {
+		const { calls, source } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			let closing: Promise<void> | undefined;
+			preview.subscribe((event) => {
+				if (event.type === "opened") setTimeout(() => (closing = preview.close({ threadId: ThreadId.make(event.threadId), tabId: event.tabId })), 5);
+			});
+			const opened = await preview.openAgentSession("thread", "http://workspace:3000/").catch((error: Error) => error);
+			await closing;
+			expect(calls.filter((call) => call === "newPage")).toHaveLength(1);
+			expect(calls).toContain("page.close");
+			expect(opened).toBeInstanceOf(Error);
+			expect((opened as Error).message).toBe("The preview tab was closed while it was opening.");
 		} finally {
 			await preview.closeAll();
 		}

@@ -195,6 +195,7 @@ class PreviewTab {
 	#frameWaiters = 0;
 	#frameSessionId: number | undefined;
 	#pageHooks = false;
+	#opening: Promise<void> | undefined;
 	#pageSize: { width: number; height: number } | undefined;
 
 	constructor(owner: PreviewSessions, snapshot: PreviewSessionSnapshot, origin: "agent" | "user") {
@@ -222,9 +223,21 @@ class PreviewTab {
 		this.usedAt = Date.now();
 	}
 
-	/** Keep the page work off the RPC path: a tab with no URL stays a snapshot until a viewer or a navigate needs it. */
+	/**
+	 * Keep the page work off the RPC path: a tab with no URL stays a snapshot until a viewer or a navigate needs it. One
+	 * opening at a time, as T3's `ensureTab` keeps one per tab: a viewer that attaches while the agent's tab opens waits
+	 * for that page instead of opening a second one. An opening that failed may be tried again.
+	 */
 	async ensurePage(): Promise<void> {
 		if (this.#closed) throw new Error("The preview tab is closed.");
+		this.#opening ??= this.#openPage().catch((error: unknown) => {
+			this.#opening = undefined;
+			throw error;
+		});
+		return this.#opening;
+	}
+
+	async #openPage(): Promise<void> {
 		if (this.page !== undefined) return;
 		const size = viewportSize(this.snapshot.viewport) ?? DEFAULT_VIEWPORT;
 		this.context = await withTimeout(this.#owner.context(), PAGE_OPEN_TIMEOUT_MS, "preview context");
@@ -233,6 +246,11 @@ class PreviewTab {
 		// A host-owned browser registers the page before anything loads in it (and may prepare it); a page it refuses is
 		// closed, and the tab gets none.
 		await this.#owner.adoptPage(page);
+		// A tab closed while its page opened has no one to close that page later (T3's `closedPendingTabs`).
+		if (this.#closed) {
+			await withTimeout(page.close(), CDP_TIMEOUT_MS, "preview page close").catch(() => undefined);
+			throw new Error("The preview tab was closed while it was opening.");
+		}
 		this.page = page;
 		this.page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
 		this.page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
