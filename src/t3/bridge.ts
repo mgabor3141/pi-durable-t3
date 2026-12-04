@@ -1614,6 +1614,9 @@ export class Bridge {
 		// tasks; told first, so their reports to it are dropped before its own wait for them ends.
 		if (by.by === "user") for (const listener of this.#outsideListeners) listener.stopped?.(threadId);
 		try {
+			// A thread that waits for its provider's limit has no run to end: the Stop ends the wait, or the reset would
+			// continue the thread after it was stopped. First, since it needs the thread's record only, not its view.
+			await this.#limits.stopped(threadId);
 			const state = this.#viewOf(threadId);
 			// Await the loaded head and let a failure surface, rather than returning quietly and leaving a stale run going.
 			const head = await state.head();

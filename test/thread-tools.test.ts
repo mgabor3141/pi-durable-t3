@@ -282,6 +282,41 @@ it("a child continued when its provider's limit has reset reports to its parent 
 	expect(reports[0]!.text).toContain("[AGENT]: went on");
 });
 
+/** A parent whose child reached its provider's limit and waits for the reset, ten minutes off. */
+async function limitedChild() {
+	const made = await setup();
+	await made.ask("a", { name: "thread_prompt", args: { new: { title: "Limited" }, message: "Limit: 600", wait: false } });
+	const [started] = await made.sawAll(1);
+	const child = started.threadId as string;
+	await until("the child waits for its limit", () => made.bridge.threadRecord(child)?.limitRecovery?.autoResume === true);
+	expect(limitRequests).toBe(1);
+	/** The reset, as its timer would do it: the child does not go on, and its parent hears nothing of it. */
+	const notContinued = async () => {
+		expect(await made.f.threads.resumeAfterLimit(child)).toBe("nothing");
+		expect(limitRequests, "the model was not asked again").toBe(1);
+		expect((await made.bridge.projection(child)).projection.runs.map((run) => run.status)).toEqual(["failed"]);
+		expect((await made.bridge.projection("a")).projection.messages.filter((message) => message.text.startsWith("[Report from thread")), "the parent is told nothing").toEqual([]);
+		expect(made.bridge.threadRecord(child)!.notify ?? [], "the child owes no report").toEqual([]);
+	};
+	return { ...made, child, notContinued };
+}
+
+it("thread_cancel calls off a child's wait for its provider's limit: the child counts as stopped and does not go on when the limit resets", { timeout: 60_000 }, async () => {
+	const { bridge, ask, sawAll, child, notContinued } = await limitedChild();
+	await ask("a", { name: "thread_cancel", args: { threadId: child } });
+	const [, cancelled] = await sawAll(2);
+	expect(cancelled).toEqual({ stopped: [child] });
+	expect(bridge.threadRecord(child)!.limitRecovery).toMatchObject({ autoResume: false });
+	await notContinued();
+});
+
+it("a person's Stop on a parent calls off the wait of a child that waits for its provider's limit", { timeout: 60_000 }, async () => {
+	const { bridge, child, notContinued } = await limitedChild();
+	await bridge.interrupt("a");
+	await until("the child's wait is called off", () => bridge.threadRecord(child)?.limitRecovery?.autoResume === false, 3_000);
+	await notContinued();
+});
+
 it("a person's Stop on a parent stops its children too, and no report of theirs wakes it", { timeout: 60_000 }, async () => {
 	const { bridge, ask } = await setup();
 	// One child the parent waits for, and one it started without waiting, which asked for its report.

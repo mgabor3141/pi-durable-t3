@@ -307,6 +307,12 @@ export class Orchestration {
 		return isActiveShell(this.#bridge.threadShell(threadId));
 	}
 
+	/** Has the thread anything a stop ends: work, or a wait for its provider's limit, at whose reset it would go on
+	 * (`Bridge.interrupt` calls that wait off)? */
+	#stoppable(threadId: string): boolean {
+		return this.#isActive(threadId) || this.#bridge.threadRecord(threadId)?.limitRecovery?.autoResume === true;
+	}
+
 	// ---- waiting ----------------------------------------------------------------------------------------------
 
 	/** Wait for several threads' current activities; a thread with none answers its latest exchange at once. A child of
@@ -586,7 +592,7 @@ export class Orchestration {
 		for (const id of silenced) this.#owedChanged(id);
 		const stopped: string[] = [];
 		for (const id of subtree) {
-			if (!this.#isActive(id)) continue;
+			if (!this.#stoppable(id)) continue;
 			await this.#bridge.interrupt(id, { by: "agent" });
 			stopped.push(id);
 		}
@@ -622,7 +628,7 @@ export class Orchestration {
 				}
 				const stopped: string[] = [];
 				for (const id of subtree) {
-					if (!this.#isActive(id)) continue;
+					if (!this.#stoppable(id)) continue;
 					await this.#bridge.interrupt(id);
 					stopped.push(id);
 				}

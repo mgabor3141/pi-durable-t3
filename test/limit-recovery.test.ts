@@ -9,12 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ServerSettingsStore } from "../src/settings.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { ProviderLimits } from "../src/t3/provider-limits.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
-import { isBusy, report } from "../src/t3/reports.ts";
+import { isActiveIn, isBusy, report } from "../src/t3/reports.ts";
 import { createNamed, gated, idle, makeThreads, bridgeConfig, quietLog } from "./threads-harness.ts";
 
 type Item = { id: string; type: string; runId: string | null; text?: string; status: string; failure?: { class: string; resetAt?: string }; retry?: unknown };
@@ -22,6 +22,7 @@ type Run = { id: string; status: string; userMessageId: string; queueHeld?: bool
 type Recovery = { runId: string; resetAt: string; autoResume: boolean; snooze: boolean } | null;
 
 afterEach(() => void (ProviderLimits.resumeMarginMs = 30_000));
+afterEach(() => vi.restoreAllMocks());
 const limit = (seconds: number) =>
 	fauxAssistantMessage("", { stopReason: "error", errorMessage: `Server requested ${seconds}s retry delay (max: 60s). 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}` });
 
@@ -190,4 +191,109 @@ it("a thread continued when its limit has reset is not shown as failed and finis
 	expect(settled!.runs.map((run) => run.status), "the first state that is not a working one").toEqual(["completed"]);
 	expect(report(settled!).verdict).toBe("completed");
 	await idle(f.harness, (await f.threads.thread("t"))!.head);
+});
+
+it("a Stop while the thread waits for its limit calls the wait off: nothing goes on at the reset, and T3's Resume at reset asks for the wait again", { timeout: 60_000 }, async () => {
+	// The reset is 61 seconds off; the run would be continued four seconds after the limit was reached.
+	ProviderLimits.resumeMarginMs = -57_000;
+	const { f, bridge, send, shown, update } = await setup();
+	let asked = 0;
+	const answer = (text: string) => () => {
+		asked += 1;
+		return fauxAssistantMessage(text);
+	};
+	f.model.respond(limit(61), answer("the answer"), answer("to the one that waited"));
+	await send("go");
+	const waiting = await shown(["failed"]);
+	expect(waiting.recovery).toMatchObject({ autoResume: true });
+	await send("queued behind the limit");
+	await shown(["failed", "queued"]);
+	const due = Date.parse(waiting.recovery!.resetAt) + ProviderLimits.resumeMarginMs;
+
+	// A Stop of the thread, as every stop reaches it (`Bridge.interrupt`: an agent's `thread_cancel`, a person's Stop of
+	// the thread that started it, T3's `thread.stop`). The thread keeps its limit and says when it resets (T3 then shows
+	// "Resets …" with "Resume at reset"), but nobody waits for the reset any more.
+	await bridge.interrupt("t");
+	expect(Date.now(), "stopped before the run would have been continued").toBeLessThan(due);
+	const stopped = await shown(["failed", "queued"]);
+	expect(stopped.recovery).toEqual({ ...waiting.recovery!, autoResume: false });
+	expect(isActiveIn(stopped.projection)(stopped.projection.runs[0]!), "the limited run is no longer work that is waited for").toBe(false);
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ autoResume: false });
+
+	// Past the time the run would have gone on: the model was not asked, and the message that waited still waits, held.
+	await new Promise((resolve) => setTimeout(resolve, due - Date.now() + 700));
+	expect(asked, "nothing went on at the reset").toBe(0);
+	const still = await shown(["failed", "queued"]);
+	expect(still.runs[1]).toMatchObject({ status: "queued", queueHeld: true });
+	expect(still.recovery).toEqual({ ...waiting.recovery!, autoResume: false });
+
+	// "Resume at reset" asks for the wait again; that time has passed here, so the run goes on at once and the message
+	// that waited follows it.
+	const { runId, resetAt } = still.recovery!;
+	await update({ runId, resetAt, autoResume: true });
+	const done = await bridge.waitFor("t", (candidate) => (candidate.runs.length === 2 && candidate.runs.every((run) => run.status === "completed") ? candidate : undefined), 15_000);
+	expect(done, "continued when asked again").toBeDefined();
+	expect(asked).toBe(2);
+	await idle(f.harness, (await f.threads.thread("t"))!.head);
+});
+
+it("a Stop leaves a snooze until the reset as it is, as T3's does: the thread wakes then and is not continued", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, shown, update } = await setup();
+	f.model.respond(limit(600));
+	await send("go");
+	const { runId, resetAt } = (await shown(["failed"])).recovery!;
+	await update({ runId, resetAt, snooze: true });
+	await bridge.interrupt("t");
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ autoResume: false, snooze: true });
+	expect(bridge.threadRecord("t")?.snoozedUntil).toBe(Date.parse(resetAt));
+});
+
+/** The reset's work (`Threads.resumeAfterLimit`), with `meanwhile` done after it has read the thread's record and before
+ * its commit: what a Stop or T3's "Cancel auto-resume" does when it lands just as the limit resets. `late`: at the last
+ * thing the work awaits before the commit that continues the run, instead of the first after its read. */
+async function resetWith(f: Awaited<ReturnType<typeof setup>>["f"], meanwhile: () => Promise<unknown>, late = false) {
+	if (late) {
+		const watermark = f.threads.watermark.bind(f.threads);
+		vi.spyOn(f.threads, "watermark").mockImplementationOnce(async (...args) => {
+			await meanwhile();
+			return watermark(...args);
+		});
+	} else {
+		const conversation = f.harness.conversation.bind(f.harness);
+		vi.spyOn(f.harness, "conversation").mockImplementationOnce(async (...args) => {
+			await meanwhile();
+			return conversation(...args);
+		});
+	}
+	return f.threads.resumeAfterLimit("t");
+}
+
+it("a wait called off just as the limit resets stays called off: the run is not continued", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, shown, update } = await setup();
+	let asked = 0;
+	f.model.respond(limit(600), () => {
+		asked += 1;
+		return fauxAssistantMessage("nobody asked for this");
+	});
+	await send("go");
+	const { runId, resetAt } = (await shown(["failed"])).recovery!;
+	// Called off at the last moment: the commit that would continue the run is the one that has to notice.
+	expect(await resetWith(f, () => update({ runId, resetAt, autoResume: false }), true)).toBe("nothing");
+	expect(bridge.threadRecord("t")?.limitRecovery, "the limit stays on the thread, not waited for").toMatchObject({ runId, autoResume: false });
+	await idle(f.harness, (await f.threads.thread("t"))!.head);
+	expect(asked).toBe(0);
+	expect((await shown(["failed"])).recovery).toMatchObject({ autoResume: false });
+});
+
+it("a wait called off just as the limit resets, on a thread that went on meanwhile, keeps its limit and starts nothing", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, shown, update } = await setup();
+	f.model.respond(limit(600), fauxAssistantMessage("answered at once"));
+	await send("go");
+	const { runId, resetAt } = (await shown(["failed"])).recovery!;
+	// A restart's message does not wait behind the limit: its turn runs now, and the record keeps the limit it stood at.
+	await bridge.sendMessage({ threadId: "t", commandId: "cr", messageId: "mr", text: "instead", mode: "restart" });
+	await shown(["failed", "completed"]);
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ runId, autoResume: true });
+	expect(await resetWith(f, () => update({ runId, resetAt, autoResume: false }))).toBe("nothing");
+	expect(bridge.threadRecord("t")?.limitRecovery).toMatchObject({ runId, autoResume: false });
 });

@@ -116,6 +116,19 @@ export class ProviderLimits {
 		else if (update.snooze === false && snoozed) await this.#sidebar.unsnooze(threadId);
 	}
 
+	/**
+	 * A Stop of the thread: its run is not continued when the limit resets. As T3's Stop (`holdStoppedThread`), which
+	 * turns `autoResume` off and keeps the rest: the thread still says when the limit resets, and "Resume at reset" asks
+	 * for the wait again.
+	 */
+	async stopped(threadId: string): Promise<void> {
+		if (this.#bridge.thread(threadId)?.limitRecovery?.autoResume !== true) return;
+		await this.#bridge.store.updateRecord(threadId, (record) => {
+			if (record.limitRecovery?.autoResume !== true) return false;
+			record.limitRecovery.autoResume = false;
+		});
+	}
+
 	close(): void {
 		this.#timers.close();
 	}
