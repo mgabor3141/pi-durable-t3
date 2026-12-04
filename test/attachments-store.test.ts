@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AuthStore } from "../src/t3/auth.ts";
 import { Attachments, inferImageExtension, parseBase64DataUrl, resolveAttachmentRelativePath, type Signer } from "../src/t3/attachments.ts";
 
@@ -114,11 +114,25 @@ describe("uploads", () => {
 		const token = minted.relativeUrl.slice("/api/attachments/upload/".length);
 		expect(attachments.storeUpload(token, Buffer.from("short"))).toMatchObject({ ok: false, status: 400 });
 		const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
-		expect(attachments.storeUpload(tampered, PNG_BYTES)).toMatchObject({ ok: false, status: 401 });
+		expect(attachments.storeUpload(tampered, PNG_BYTES)).toMatchObject({ ok: false, status: 404 });
 		expect(attachments.storeUpload(token, PNG_BYTES)).toEqual({ ok: true });
 		expect(attachments.storeUpload(token, Buffer.alloc(PNG_BYTES.byteLength))).toMatchObject({ ok: false });
 		attachments.deleteUpload(minted.attachmentId);
 		expect(readdirSync(join(stateDir, "uploads")).some((name) => name.startsWith(minted.attachmentId))).toBe(false);
+	});
+
+	it("answers a bad or an expired upload URL as T3 does: 404 Not Found (T3 apps/server/src/http.ts:586-591)", () => {
+		const minted = attachments.mintUpload({ name: "pic.png", mimeType: "image/png", sizeBytes: PNG_BYTES.byteLength });
+		const token = minted.relativeUrl.slice("/api/attachments/upload/".length);
+		const notFound = { ok: false, status: 404, detail: "Not Found" };
+		expect(attachments.uploadClaims("not-a-token")).toEqual(notFound);
+		expect(attachments.uploadClaims(`${token}x`)).toEqual(notFound);
+		vi.useFakeTimers({ now: minted.expiresAt, toFake: ["Date"] });
+		try {
+			expect(attachments.uploadClaims(token)).toEqual(notFound);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("removes an upload nobody sent within a week, at the next mint", () => {

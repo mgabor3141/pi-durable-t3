@@ -62,7 +62,7 @@ it("an API route stops reading a body past 1 MiB", async () => {
 });
 
 it("the upload route checks its URL before the body, and reads no more than the URL claims", async () => {
-	expect(await postOpen("/api/attachments/upload/not-a-token", 64 * 1024)).toEqual({ status: 400, text: "Invalid upload URL." });
+	expect(await postOpen("/api/attachments/upload/not-a-token", 64 * 1024)).toEqual({ status: 404, text: "Not Found" });
 	const ws = await connectWs(PORT, await pair(PORT, pairCode(root)));
 	try {
 		const mint = async () => (exitValue(await ws.call("attachments.createUploadUrl", { type: "file", name: "a.txt", mimeType: "text/plain", sizeBytes: 100 }), "mint upload") as { relativeUrl: string }).relativeUrl;

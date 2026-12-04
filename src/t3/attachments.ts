@@ -256,15 +256,17 @@ export class Attachments {
 		return { attachmentId, relativeUrl: `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/${payload}.${this.#signer.signPayload(payload)}`, expiresAt };
 	}
 
-	/** What a valid, unexpired upload URL claims, or why it is refused. The route asks before it reads the body. */
+	/** What a valid, unexpired upload URL claims, or its refusal. The route asks before it reads the body. A URL that is
+	 * malformed, not signed here, or expired is one T3 does not know: 404 "Not Found" (T3's upload route, `http.ts`). */
 	uploadClaims(token: string): { readonly ok: true; readonly claims: UploadClaims } | { readonly ok: false; readonly status: number; readonly detail: string } {
+		const notFound = { ok: false, status: 404, detail: "Not Found" } as const;
 		const dot = token.indexOf(".");
-		if (dot <= 0) return { ok: false, status: 400, detail: "Invalid upload URL." };
+		if (dot <= 0) return notFound;
 		const payload = token.slice(0, dot);
 		const signature = token.slice(dot + 1);
-		if (!this.#signer.verifySignature(payload, signature)) return { ok: false, status: 401, detail: "Invalid upload URL." };
+		if (!this.#signer.verifySignature(payload, signature)) return notFound;
 		const claims = decodeUploadClaims(payload);
-		if (claims === null || claims.expiresAt <= Date.now()) return { ok: false, status: 401, detail: "Upload URL expired." };
+		if (claims === null || claims.expiresAt <= Date.now()) return notFound;
 		return { ok: true, claims };
 	}
 
