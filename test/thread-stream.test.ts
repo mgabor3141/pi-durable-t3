@@ -238,3 +238,27 @@ it("one projection that throws does not freeze an open thread: the next value of
 	expect(projection.messages.some((message) => message.text === "second")).toBe(true);
 	expect(watcher.current()!.runs.map((run) => run.status)).toEqual(["completed", "completed"]);
 });
+
+// T3 writes `thread.deleted` to a deleted thread's own events (`orchestration-v2/ThreadDeletion.ts:56-57`), and its
+// client marks the open thread deleted on it (`client-runtime/src/state/threads.ts:612-613`). A stream that only ends
+// leaves the thread on screen as it was.
+it("a thread deleted while it is open sends its subscribers thread.deleted, then ends their stream", { timeout: 60_000 }, async () => {
+	const { f, bridge, idle, send } = await open();
+	f.model.respond(fauxAssistantMessage("first"));
+	await send(1, "hello");
+	await idle();
+	let ended = false;
+	const updates: StreamUpdate[] = [];
+	bridge.subscribeThread("t", undefined, (update) => updates.push(update), () => void (ended = true));
+	for (let i = 0; i < 100 && updates.length === 0; i++) await sleep(20);
+	expect(updates[0]?.kind).toBe("snapshot");
+	await bridge.deleteThread("t");
+	const events = updates.flatMap((update) => (update.kind === "events" ? update.items : []));
+	const last = events.at(-1);
+	expect(last?.kind === "event" ? last.event.type : last?.kind, JSON.stringify(events.map((item) => (item.kind === "event" ? item.event.type : item.kind)))).toBe("thread.deleted");
+	if (last?.kind !== "event" || last.event.type !== "thread.deleted") return;
+	expect(last.event.threadId).toBe("t");
+	expect(last.event.payload.deletedAt).not.toBeNull();
+	expect(() => encodeItem(last as never)).not.toThrow();
+	expect(ended).toBe(true);
+});

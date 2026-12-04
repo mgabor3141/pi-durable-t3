@@ -286,10 +286,17 @@ export class ThreadView {
 		this.#signal();
 	}
 
-	/** The thread no longer exists: release it and end its subscriptions. */
+	/** The thread no longer exists: release it and end its subscriptions. A subscriber that has the thread open is sent
+	 * T3's `thread.deleted` first (`ThreadDeletion.ts`), on which T3's client marks the open thread deleted. */
 	forget(error: Error): void {
 		this.#gone = error;
 		if (this.#idleTimer !== undefined) clearTimeout(this.#idleTimer);
+		const thread = this.#stream?.projection.thread;
+		if (thread !== undefined) {
+			const now = DateTime.makeUnsafe(Date.now());
+			const items = [eventItem(this.#host.nextSequence(), { type: "thread.deleted", threadId: thread.id, providerInstanceId: thread.providerInstanceId, occurredAt: now, payload: { ...thread, deletedAt: thread.deletedAt ?? now, titleRegeneration: null, updatedAt: now } })];
+			for (const subscriber of this.#subscribers) if (subscriber.pending === undefined) subscriber.update({ kind: "events", items });
+		}
 		this.release();
 		for (const end of this.#enders) end();
 		this.#subscribers.clear();
