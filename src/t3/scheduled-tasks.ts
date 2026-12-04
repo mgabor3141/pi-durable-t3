@@ -94,6 +94,10 @@ const ScheduledTasksDoc = defineDoc<{ tasks: JsonValue[] }>({
 	checkpointWhen: () => true,
 });
 
+/** T3's `LEGACY_DELIVERY_OUTCOMES`: the outcomes a client from before `acceptAnyOutcome` decodes. Such a client decodes
+ * a closed list and fails on the whole answer, so the others are sent only to a client that asks for them. */
+const LEGACY_DELIVERY_OUTCOMES: ReadonlySet<string> = new Set(["accepted", "dispatch_failed", "rejected_signature", "disabled", "rate_limited", "expired"]);
+
 function taskError(message: string, taskId?: string, cause?: unknown): ScheduledTaskError {
 	return new ScheduledTaskError({
 		message,
@@ -268,16 +272,17 @@ export class ScheduledTasks {
 		return { task: this.#shown(updated) };
 	}
 
-	/** T3's `listWebhookDeliveries` and `getWebhookDelivery`: the task's last deliveries, newest first, and one in full. */
-	listWebhookDeliveries(input: { id: string }): { deliveries: ReturnType<TaskWebhooks["deliveries"]> } {
+	/** T3's `listWebhookDeliveries` and `getWebhookDelivery`: the task's last deliveries, newest first, and one in full.
+	 * Without `acceptAnyOutcome` a delivery whose outcome an older client cannot decode is left out, as T3 leaves it. */
+	listWebhookDeliveries(input: { id: string; acceptAnyOutcome?: boolean | undefined }): { deliveries: ReturnType<TaskWebhooks["deliveries"]> } {
 		this.#load(input.id);
-		return { deliveries: this.#webhooks.deliveries(input.id) };
+		return { deliveries: this.#webhooks.deliveries(input.id).filter((delivery) => input.acceptAnyOutcome === true || LEGACY_DELIVERY_OUTCOMES.has(delivery.outcome)) };
 	}
 
-	getWebhookDelivery(input: { id: string; deliveryId: string }): { delivery: NonNullable<ReturnType<TaskWebhooks["delivery"]>> } {
+	getWebhookDelivery(input: { id: string; deliveryId: string; acceptAnyOutcome?: boolean | undefined }): { delivery: NonNullable<ReturnType<TaskWebhooks["delivery"]>> } {
 		this.#load(input.id);
 		const delivery = this.#webhooks.delivery(input.id, input.deliveryId);
-		if (delivery === undefined) throw taskError("Webhook delivery not found.", input.id);
+		if (delivery === undefined || (input.acceptAnyOutcome !== true && !LEGACY_DELIVERY_OUTCOMES.has(delivery.outcome))) throw taskError("Webhook delivery not found.", input.id);
 		return { delivery };
 	}
 

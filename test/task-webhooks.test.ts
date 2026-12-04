@@ -202,7 +202,7 @@ it("filters, a replay key and a coalescing window decide which requests run; the
 	// A request the filters do not match is accepted, as T3 answers a sender, and runs nothing.
 	expect(await push("d0", PUSH, "issues")).toMatchObject({ _tag: "accepted", outcome: "filtered" });
 	expect(await push("d0", { repository: { name: "other" }, after: "x" })).toMatchObject({ _tag: "accepted", outcome: "filtered" });
-	expect(tasks.listWebhookDeliveries({ id: task.id }).deliveries[0]).toMatchObject({ outcome: "filtered", error: "Filter 2 (body.repository.name) did not match." });
+	expect(tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries[0]).toMatchObject({ outcome: "filtered", error: "Filter 2 (body.repository.name) did not match." });
 	// A sender's retry of a delivery that ran is a duplicate.
 	expect(await push("d1")).toMatchObject({ outcome: "accepted" });
 	expect(await push("d1")).toMatchObject({ _tag: "accepted", outcome: "duplicate" });
@@ -310,6 +310,22 @@ it("a delivery whose filled-in prompt is too long is logged in T3's words", asyn
 	const { delivery } = tasks.getWebhookDelivery({ id: task.id, deliveryId: (answer as { deliveryId: string }).deliveryId });
 	expect(delivery).toMatchObject({ outcome: "dispatch_failed", error: "The filled-in prompt is too long." });
 	expect(calls).toEqual([]);
+});
+
+// T3 ScheduledTaskService.ts:1846 and :1868-1873: without `acceptAnyOutcome: true` the rows whose outcome is not one of
+// LEGACY_DELIVERY_OUTCOMES (:110-117) are left out, because "Shipped clients decode a closed list and fail on the whole
+// response" (contracts scheduledTask.ts:372-377).
+it("deliveries with an outcome older clients cannot decode are left out unless acceptAnyOutcome", async () => {
+	const { tasks, post } = await fixture();
+	const task = (await tasks.upsert(input({ schedule: { type: "webhook", filters: [{ path: "body.action", op: "equals", value: "opened" }] } } as never))).task;
+	const filtered = await post(task, { action: "closed" });
+	expect(filtered).toMatchObject({ outcome: "filtered" });
+	expect(await post(task, { action: "opened" })).toMatchObject({ outcome: "accepted" });
+	const deliveryId = (filtered as { deliveryId: string }).deliveryId;
+	expect(tasks.listWebhookDeliveries({ id: task.id }).deliveries.map((delivery) => delivery.outcome)).toEqual(["accepted"]);
+	expect(() => tasks.getWebhookDelivery({ id: task.id, deliveryId })).toThrow("Webhook delivery not found.");
+	expect(tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries.map((delivery) => delivery.outcome)).toEqual(["accepted", "filtered"]);
+	expect(tasks.getWebhookDelivery({ id: task.id, deliveryId, acceptAnyOutcome: true }).delivery.outcome).toBe("filtered");
 });
 
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
