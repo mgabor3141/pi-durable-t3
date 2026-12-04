@@ -958,7 +958,7 @@ export class PreviewSessions {
 			...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
 		});
 		if (tab.page !== undefined) {
-			if (input.hardReload === true) await tab.page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }).catch(() => undefined);
+			if (input.hardReload === true) await tab.cdp?.send("Page.reload", { ignoreCache: true }).catch(() => undefined);
 			if (input.clear === "cookies" && tab.context !== undefined) await tab.context.clearCookies().catch(() => undefined);
 			else if (input.clear === "cache") await tab.cdp?.send("Network.clearBrowserCache").catch(() => undefined);
 		}

@@ -61,9 +61,9 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
-	// Bug: T3's "Hard reload" (`preview.adjust` with `hardReload`) reloads bypassing the cache (`Page.reload` with
-	// `ignoreCache: true`, ServerBrowser.ts); this host does a plain `page.reload`, so a hard reload serves cached files.
-	it.fails("a hard reload bypasses the cache, as T3's does", async () => {
+	// T3's "Hard reload" (`preview.adjust` with `hardReload`) reloads bypassing the cache (`Page.reload` with
+	// `ignoreCache: true`, ServerBrowser.ts); a plain `page.reload` would serve cached files.
+	it("a hard reload bypasses the cache, as T3's does", async () => {
 		const { calls, source } = fakeBrowser();
 		const preview = new PreviewSessions({ source }, nullLogger);
 		try {
