@@ -198,6 +198,23 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await expect(tasks.upsert(input({ id: "scheduled-task:gone" as never, requireExisting: true }))).rejects.toThrow("Schedule task not found.");
 	});
 
+	// T3 ScheduledTaskService.ts:567-569: ORDER BY created_at DESC, task_id ASC, "Not updated_at: toggles, runs and edits
+	// rewrite it, and clients render this order as-is, so rows would move under the pointer."
+	it("the list keeps creation order when a toggle, an edit or a run rewrites updatedAt", async () => {
+		const { tasks, advance } = await fixture();
+		const older = (await tasks.upsert(input({ commandId: "older" as never }))).task;
+		advance(1_000);
+		const newer = (await tasks.upsert(input({ commandId: "newer" as never }))).task;
+		expect(tasks.list().tasks.map((task) => task.id)).toEqual([newer.id, older.id]);
+		advance(1_000);
+		await tasks.setEnabled({ id: older.id, enabled: false });
+		advance(1_000);
+		await tasks.upsert(input({ id: older.id, requireExisting: true, title: "Renamed" } as never));
+		advance(1_000);
+		await tasks.runNow({ id: older.id });
+		expect(tasks.list().tasks.map((task) => task.id)).toEqual([newer.id, older.id]);
+	});
+
 	it("a due task with no thread launches a new thread exactly once, then reschedules from the dispatch", async () => {
 		const { tasks, calls, advance } = await fixture();
 		const task = (await tasks.upsert(input())).task;

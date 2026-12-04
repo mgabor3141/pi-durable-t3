@@ -458,12 +458,13 @@ export class ScheduledTasks {
 
 	// ---- the RPCs ---------------------------------------------------------------------------------------------
 
-	/** T3's order: most recently updated first, then id. */
-	/** The tasks, newest change first, and (T3 0.1.11) the zone fixed-time schedules run in: the host's, which T3 shows
+	/** T3's order: most recently created first, then id (not the last change: toggles, runs and edits rewrite it, and
+	 * clients render the order as it is, so rows would move under the pointer). */
+	/** The tasks, newest first, and (T3 0.1.11) the zone fixed-time schedules run in: the host's, which T3 shows
 	 * in a schedule's label. */
 	list(): { tasks: Task[]; timeZone: string } {
 		return {
-			tasks: [...this.#tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)).map((task) => this.#shown(task)),
+			tasks: [...this.#tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)).map((task) => this.#shown(task)),
 			timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
 		};
 	}
