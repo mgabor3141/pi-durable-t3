@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "effect";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { ServerSettingsStore } from "../src/settings.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
@@ -164,6 +164,25 @@ it("a thread whose only queued message is a child's report can be snoozed", { ti
 	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
 	slow.release();
 	await until("the report was read", () => bridge.threadShell("t").latestVisibleMessage?.text === "read the report");
+});
+
+// T3 ends a snooze when a question of the thread is answered (Orchestrator.ts:11989-12001: a completed `user_input`
+// request emits `thread.unsnoozed`); a snooze is allowed while a question waits (:4986-4997 refuses only an approval).
+it("answering a question of a snoozed thread ends the snooze", { timeout: 30_000 }, async () => {
+	const f = await fixture();
+	await f.create({ threadId: "t", projectId: "p" });
+	const bridge = f.bridge();
+	f.tools.install(bridge.userInput.extension());
+	bridge.start();
+	await bridge.loaded();
+	f.model.respond(fauxAssistantMessage([fauxToolCall("ask_user", { questions: [{ header: "Go on?", question: "Should I go on?" }] } as never, { id: "call-1" })], { stopReason: "toolUse" }), fauxAssistantMessage("Going on."));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "Do it.", mode: "start" });
+	await until("the card waits", async () => (await bridge.projection("t")).projection.runtimeRequests.some((request) => request.status === "pending"));
+	await dispatch(bridge, { type: "thread.snooze", threadId: "t", snoozedUntil: new Date(Date.now() + day).toISOString() });
+	expect(bridge.threadShell("t").snoozedUntil).not.toBeNull();
+	await dispatch(bridge, { type: "runtime-request.respond", threadId: "t", requestId: "uq-call-1", answers: { q1: "yes" } });
+	expect([bridge.threadShell("t").snoozedUntil, bridge.threadShell("t").snoozedAt]).toEqual([null, null]);
+	await until("the answer is read", () => bridge.threadShell("t").latestVisibleMessage?.text === "Going on.");
 });
 
 it("the settlement sweep leaves a snoozed thread alone, and counts its wake as activity", { timeout: 30_000 }, async () => {

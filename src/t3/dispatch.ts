@@ -221,6 +221,8 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 					throw new CommandError("attachmentsByQuestionId is not supported by pi-durable-t3: an answer is text. Send the file as a message.");
 				}
 				await bridge.userInput.respond({ threadId: command.threadId, requestId: command.requestId, answers: command.answers });
+				// T3 ends a snooze when a question is answered, as when a secret is saved: the thread's agent goes on.
+				await bridge.sidebar.wakeForSavedSecret(command.threadId);
 				break;
 			}
 			case "thread.user-input.dismiss":

@@ -167,8 +167,8 @@ export class SidebarState {
 		});
 	}
 
-	/** T3's wake on a saved secret (`secret_request.record`, 0.1.9): a snoozed thread whose agent just got what it
-	 * waited for shows again. Only the snooze is cleared: no wake stamp, and a settle override stays. */
+	/** T3's wake on a saved secret (`secret_request.record`, 0.1.9), and on an answered question (`runtime-request.respond`):
+	 * a snoozed thread whose agent just got what it waited for shows again. Only the snooze is cleared: no wake stamp, and a settle override stays. */
 	async wakeForSavedSecret(threadId: string): Promise<void> {
 		if (this.#bridge.thread(threadId)?.snoozedUntil === undefined) return;
 		await this.#bridge.store.updateRecord(threadId, (record) => {
