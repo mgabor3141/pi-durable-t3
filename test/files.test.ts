@@ -319,6 +319,19 @@ describe("listEntries", () => {
 		expect(odd.find((entry) => entry.path === ":!odd")).toEqual({ path: ":!odd", kind: "file" });
 	});
 
+	// T3 runs `git check-ignore` in the listed folder without looking for `.git` there (WorkspaceEntries.ts:546-557), so
+	// git finds a repository above it and its rules apply; outside any repository git's exit code says so.
+	it("marks git-ignored entries in a project that is a folder inside a repository", async () => {
+		const { base, root, files } = await fixture();
+		const { execFileSync } = await import("node:child_process");
+		execFileSync("git", ["init", "-q"], { cwd: base });
+		await writeFile(join(base, ".gitignore"), "*.log\n");
+		await writeFile(join(root, "build.log"), "x\n");
+		const entries = (await files.list({ cwd: root, directoryPath: "" })).entries;
+		expect(entries.find((entry) => entry.path === "build.log")).toEqual({ path: "build.log", kind: "file", ignored: true });
+		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
+	});
+
 	it("lists a symlink that stays inside the root under its target's kind, but not one to a folder it is inside", async () => {
 		const { root, outside, files } = await fixture();
 		await symlink(join(root, "README.md"), join(root, "readme-link"));

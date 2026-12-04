@@ -223,11 +223,11 @@ async function gitIgnoredPaths(env: ExecutionEnv, root: string, context: Context
 	return new Set(output.split("\0").flatMap((path) => (path === "" ? [] : [toPosix(path).replace(/\/$/, "")])));
 }
 
-/** `git check-ignore` over a bounded argv list, through the same environment: the set of ignored relative paths. */
+/** `git check-ignore` over a bounded argv list, through the same environment: the set of ignored relative paths. Run in
+ * the root without looking for `.git` there, as T3 runs it, so a folder inside a repository gets the repository's rules;
+ * git's exit code says when the root is in no repository. */
 async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly string[], context: Context): Promise<ReadonlySet<string>> {
 	if (paths.length === 0) return new Set();
-	const hasGit = await env.exists(`${root}/.git`, context);
-	if (!hasGit.ok || !hasGit.value) return new Set();
 	const ignored = new Set<string>();
 	const chunkSize = 1000;
 	for (let offset = 0; offset < paths.length; offset += chunkSize) {
