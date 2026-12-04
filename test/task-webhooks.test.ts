@@ -301,6 +301,17 @@ it("a delivery that waited behind a run and finds its task paused, changed or re
 	}
 });
 
+// T3 ScheduledTaskService.ts:92 `const PROMPT_TOO_LONG = "The filled-in prompt is too long.";`, logged at :2476-2483.
+it("a delivery whose filled-in prompt is too long is logged in T3's words", async () => {
+	const { tasks, post, calls } = await fixture();
+	const task = (await tasks.upsert(input({ prompt: "Read {{body.text}}" }))).task;
+	const answer = await post(task, { text: "x".repeat(130_000) });
+	expect(answer).toMatchObject({ _tag: "accepted", outcome: "prompt_too_long" });
+	const { delivery } = tasks.getWebhookDelivery({ id: task.id, deliveryId: (answer as { deliveryId: string }).deliveryId });
+	expect(delivery).toMatchObject({ outcome: "dispatch_failed", error: "The filled-in prompt is too long." });
+	expect(calls).toEqual([]);
+});
+
 it("a task takes sixty requests a minute; a run that cannot start is logged, and its sender may try again", { timeout: 30_000 }, async () => {
 	let fail = true;
 	const launched: string[] = [];

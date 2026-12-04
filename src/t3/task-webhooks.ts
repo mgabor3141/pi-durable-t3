@@ -41,7 +41,7 @@ const MAX_QUEUED_PER_TASK = 20;
 const RATE_LIMIT_PER_MINUTE = 60;
 const REPLAY_KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_COALESCE_WINDOW_SECONDS = 120;
-const PROMPT_TOO_LONG = `The rendered prompt is over ${PROVIDER_SEND_TURN_MAX_INPUT_CHARS} characters.`;
+const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 
 /** A request to a hook, as the route read it. */
 export interface WebhookTriggerRequest extends WebhookRequest {
