@@ -289,9 +289,14 @@ export class TaskWebhooks {
 						if (delivery === undefined) return;
 						Object.assign(delivery, { outcome, missingFields: [...(details.missing ?? [])], renderedPrompt: details.renderedPrompt === undefined ? null : loggedPrompt(details.renderedPrompt), error: details.error ?? null });
 						delete (delivery as { pendingWindow?: boolean }).pendingWindow;
+						// A window that closes on a prompt too long moves its row into another bucket (T3's `markDeliveryFailed`).
+						trimDeliveries(stored);
 					});
 				if (current === undefined || current.schedule.type !== "webhook" || !current.enabled) {
-					await log("dispatch_failed", { error: "The task was paused, changed or deleted before its window closed." });
+					// T3 sends a closed window through its run, which gives it `WebhookDeliverySkipped`'s reason. A task that was
+					// deleted or given another trigger took its log with it, so a paused one is what is found here.
+					const reason = current === undefined ? "The task was deleted before this delivery ran." : current.schedule.type !== "webhook" ? "The task's trigger changed before this delivery ran." : "The task was paused before this delivery ran.";
+					await log("dispatch_failed", { error: reason });
 					continue;
 				}
 				await this.#dispatch(current, pending.deliveryId, request, current.schedule.signature !== null, log, run);
@@ -339,23 +344,11 @@ export class TaskWebhooks {
 		return true;
 	}
 
-	/** Add a delivery to the task's log, or replace the one of that id, and trim the log as T3 does: each bucket keeps
-	 * its own last rows (T3's `deliveryBucket`: "Each suppression bucket retains its own rows, never real run history"),
-	 * 50 that ran or failed to, 20 filtered, and 20 duplicate, coalesced, rate limited or with a prompt too long. */
+	/** Add a delivery to the task's log, or replace the one of that id, and trim the log (`trimDeliveries`). */
 	#record(taskId: string, delivery: Delivery): Promise<void> {
 		return this.#update(taskId, (hook) => {
 			hook.deliveries = [...hook.deliveries.filter((candidate) => candidate.id !== delivery.id), delivery];
-			const bucket = (candidate: Delivery) =>
-				candidate.outcome === "filtered" ? "filtered" : candidate.outcome === "duplicate" || candidate.outcome === "coalesced" || candidate.outcome === "rate_limited" || candidate.error === PROMPT_TOO_LONG ? "dedupe" : "main";
-			const keep = (kind: ReturnType<typeof bucket>, limit: number) => {
-				const extra = hook.deliveries.filter((candidate) => bucket(candidate) === kind).length - limit;
-				if (extra <= 0) return;
-				let dropped = 0;
-				hook.deliveries = hook.deliveries.filter((candidate) => !(bucket(candidate) === kind && dropped++ < extra));
-			};
-			keep("filtered", FILTERED_DELIVERY_RETENTION);
-			keep("dedupe", DEDUPE_DELIVERY_RETENTION);
-			keep("main", DELIVERY_RETENTION);
+			trimDeliveries(hook);
 		});
 	}
 
@@ -401,6 +394,23 @@ function claimReplay(hook: Hook, replayKey: string, deliveryId: string, now: num
 }
 
 /** The request as the log keeps it: credentials redacted (T3's `redactHeaders`, `redactQuery`), the body cut at 64 KB. */
+/** Trim a task's log as T3 does: each bucket keeps its own last rows (T3's `deliveryBucket`: "Each suppression bucket
+ * retains its own rows, never real run history"), 20 filtered, 20 duplicate, coalesced, rate limited or with a prompt
+ * too long, and 50 of all the others. */
+function trimDeliveries(hook: Hook): void {
+	const bucket = (candidate: Delivery) =>
+		candidate.outcome === "filtered" ? "filtered" : candidate.outcome === "duplicate" || candidate.outcome === "coalesced" || candidate.outcome === "rate_limited" || candidate.error === PROMPT_TOO_LONG ? "dedupe" : "main";
+	const keep = (kind: ReturnType<typeof bucket>, limit: number) => {
+		const extra = hook.deliveries.filter((candidate) => bucket(candidate) === kind).length - limit;
+		if (extra <= 0) return;
+		let dropped = 0;
+		hook.deliveries = hook.deliveries.filter((candidate) => !(bucket(candidate) === kind && dropped++ < extra));
+	};
+	keep("filtered", FILTERED_DELIVERY_RETENTION);
+	keep("dedupe", DEDUPE_DELIVERY_RETENTION);
+	keep("main", DELIVERY_RETENTION);
+}
+
 function requestFields(request: WebhookTriggerRequest): Pick<Delivery, "method" | "contentType" | "bodyBytes" | "query" | "headers" | "body" | "bodyTruncated"> {
 	const bytes = request.body.byteLength;
 	const truncated = bytes > LOG_BODY_LIMIT;

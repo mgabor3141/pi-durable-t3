@@ -349,6 +349,20 @@ it("one delivery of a task that is gone is not found, in T3's words", async () =
 	expect(() => tasks.getWebhookDelivery({ id: task.id, deliveryId })).toThrow("Webhook delivery not found.");
 });
 
+// T3 does not end a task's open windows when the task is paused: the window closes, goes through the run and gets
+// `WebhookDeliverySkipped`'s reason (ScheduledTaskService.ts:1055, :2661).
+it("a window that closes on a paused task is logged in T3's words and runs nothing", async () => {
+	const { tasks, post, advance, calls } = await fixture();
+	const task = (await tasks.upsert(input({ prompt: "Read {{body.text}}", schedule: { type: "webhook", dedupe: { coalesceKey: "{{body.k}}", coalesceWindowSeconds: 60 } } }))).task;
+	expect(await post(task, { k: "one", text: "hello" })).toMatchObject({ outcome: "accepted" });
+	await tasks.setEnabled({ id: task.id, enabled: false });
+	advance(61_000);
+	await tasks.tick();
+	expect(tasks.listWebhookDeliveries({ id: task.id }).deliveries.map((delivery) => [delivery.outcome, delivery.error, delivery.pendingWindow === true])).toEqual([["dispatch_failed", "The task was paused before this delivery ran.", false]]);
+	expect(calls).toEqual([]);
+	expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "never", runCount: 0 });
+});
+
 // T3 ScheduledTaskService.ts:1886-1897 (deliveryRequestBody): "Streaming decode drops a character the byte limit split,
 // instead of ending in U+FFFD."
 it("a logged body cut at 64 KB drops the character the cut splits", async () => {
@@ -372,10 +386,15 @@ it("deliveries that ran nothing are kept in their own buckets and do not push ou
 	}
 	advance(61_000);
 	for (let n = 1; n <= 21; n++) expect(await post(task, { text: "x".repeat(130_000) })).toMatchObject({ outcome: "prompt_too_long" });
-	const errors = tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries.map((delivery) => delivery.error ?? delivery.outcome);
-	expect(errors.filter((error) => error === "accepted")).toHaveLength(50);
-	expect(errors.filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
-});
+	const errors = () => tasks.listWebhookDeliveries({ id: task.id, acceptAnyOutcome: true }).deliveries.map((delivery) => delivery.error ?? delivery.outcome);
+	expect(errors().filter((error) => error === "accepted")).toHaveLength(50);
+	expect(errors().filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
+
+	// A window that closes on a prompt too long rewrites its row, which moves into that bucket: the bucket is trimmed then
+	// too (T3's `markDeliveryFailed`: "An oversized prompt moves the row into the suppression bucket.").
+	await tasks.upsert(input({ id: task.id, requireExisting: true, prompt: "Read {{body.text}}", schedule: { type: "webhook", dedupe: { coalesceKey: "{{body.k}}", coalesceWindowSeconds: 60 } } }));
+	advance(61_000);
+	for (let n = 1; n <= 5; n++) expect(await post(task, { k: `k${n}`, text: "x".repeat(130_000) })).toMatchObject({ outcome: "accepted" });
 	advance(61_000);
 	await tasks.tick();
 	expect(errors().filter((error) => error === "The filled-in prompt is too long.")).toHaveLength(20);
