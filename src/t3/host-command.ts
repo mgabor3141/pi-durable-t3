@@ -3,8 +3,9 @@
 
 /**
  * A slash command of the integrator's own: listed in T3's composer menu, and answered in the thread it is sent in as
- * `/context` is, shown there and kept nowhere (never sent to the model, gone after a restart). A command that throws
- * is answered with its error's message.
+ * `/context` is, shown there and kept nowhere (never sent to the model, gone after a restart). It runs only for a
+ * message a person typed in a client: from an agent, an outside client or a scheduled task the same text is a message
+ * for the model. A command that throws is answered with its error's message.
  */
 export type HostCommand = {
 	/** Without the slash: lowercase letters, digits and dashes. */

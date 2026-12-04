@@ -16,6 +16,7 @@ import type { ApprovalOutcome } from "../src/t3/approvals.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import type { HostCommand } from "../src/t3/host-command.ts";
+import { ScheduledTasks, scheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
 import { snapshotItem } from "../src/t3/thread-stream.ts";
 import { object } from "../src/t3/schema.ts";
 import { bridgeConfig, conversation, createNamed, idle, makeThreads, quietLog, restart } from "./threads-harness.ts";
@@ -274,4 +275,53 @@ it("answers the integrator's slash commands in the thread, shown only, and lists
 	expect(seen).toEqual([{ threadId: "t", argument: "allow nas" }]);
 	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "/machines boom", mode: "start" });
 	expect(await bridge.waitFor("t", (projection) => projection.messages.find((message) => message.text === "No machine named boom."), 10_000)).toBeDefined();
+});
+
+// An integrator's command acts outside the conversation with the user's hand: claw's `/machines allow <name>` gives the
+// agent a machine with no approval card. An agent can send any text into any thread (`thread_prompt`), so can an
+// outside client and a scheduled task's prompt: from them the command's text is a message, and nothing runs.
+it("answers the integrator's slash commands only for a message a person typed: from an agent, an outside client or a scheduled task it is a message for the model", { timeout: 60_000 }, async () => {
+	const ran: unknown[] = [];
+	const { f, bridge } = await setup([{ name: "machines", description: "The machines", run: async (input) => (ran.push(input), "allowed") }]);
+	const prompts: string[] = [];
+	const answer = (context: { messages: { role: string; content: unknown }[] }) => {
+		prompts.push(JSON.stringify(context.messages.findLast((message) => message.role === "user")?.content));
+		return fauxAssistantMessage("ok");
+	};
+	f.model.respond(answer, answer, answer, answer, answer, answer);
+	const text = "/machines allow nas always";
+	const turns = () => bridge.waitFor("t", (projection) => (projection.runs.length > 0 && projection.runs.every((run) => run.status === "completed") ? projection.runs.length : undefined), 10_000);
+	const senders: Record<string, Partial<Parameters<Bridge["sendMessage"]>[0]>> = {
+		"another thread's agent": { provenance: { createdBy: "agent", creationSource: "mcp", senderThreadId: "other" } },
+		"an outside MCP client": { provenance: { createdBy: "agent", creationSource: "mcp" } },
+		"a scheduled task a person made": { messageId: "scheduled-task-message:scheduled-task:one:1796380000000:scheduled", provenance: { createdBy: "user", creationSource: "web" } },
+		"a person's message passed on by a thread": { provenance: { createdBy: "user", creationSource: "web", senderThreadId: "other" } },
+	};
+	let sent = 0;
+	for (const [who, fields] of Object.entries(senders)) {
+		sent += 1;
+		await bridge.sendMessage({ threadId: "t", commandId: `c-${sent}`, messageId: `m-${sent}`, text, mode: "queue", ...fields });
+		expect(await turns(), who).toBe(sent);
+		expect(ran, who).toEqual([]);
+		expect(prompts.at(-1), `${who}: the model was given the text`).toContain(text);
+	}
+	// A note starts no turn, a message the host sends on its own starts one; the command runs for neither.
+	await bridge.sendMessage({ threadId: "t", commandId: "c-note", messageId: "m-note", text, mode: "queue", note: true, provenance: { createdBy: "agent", creationSource: "mcp", senderThreadId: "other" } });
+	await bridge.sendMessage({ threadId: "t", commandId: "c-auto", messageId: "m-auto", text, mode: "queue", automatic: true });
+	expect(await turns()).toBe(sent + 1);
+	expect(ran).toEqual([]);
+	// A task a person made, run by the real scheduler: its message's id is the scheduler's own, which the rule reads.
+	const tasks = new ScheduledTasks({ harness: f.harness, dispatch: scheduledTaskDispatch(bridge), log: quietLog });
+	await tasks.load();
+	onTestFinished(() => tasks.stop());
+	const task = (await tasks.upsert({ title: "T", prompt: text, enabled: true, schedule: { type: "interval", everyMs: 3_600_000 }, projectId: "p", threadId: "t", workspaceStrategy: { type: "root" }, modelSelection: { instanceId: "pi", model: "faux/faux-1" }, runtimeMode: "full-access", interactionMode: "default" } as never)).task;
+	expect(task.createdBy).toBe("user");
+	await tasks.runNow({ id: task.id });
+	expect(await turns()).toBe(sent + 2);
+	expect(ran, "a person's scheduled task").toEqual([]);
+	expect(prompts.at(-1)).toContain(text);
+	// Typed by a person, it runs, as before.
+	await bridge.sendMessage({ threadId: "t", commandId: "c-typed", messageId: "m-typed", text, mode: "start" });
+	expect(await bridge.waitFor("t", (projection) => projection.messages.find((message) => message.role === "assistant" && message.text === "allowed"), 10_000)).toBeDefined();
+	expect(ran).toEqual([{ threadId: "t", argument: "allow nas always" }]);
 });

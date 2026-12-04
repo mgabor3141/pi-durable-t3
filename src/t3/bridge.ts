@@ -1429,7 +1429,12 @@ export class Bridge {
 			}
 			if (await this.#queuesCommand(input, state, head)) return;
 			// A slash command this host answers itself (`/compact`, `/reload`, `/context`, `/undo`, `/redo`, `/tree`, `/continue`).
-			if (await this.#commands.run(input.threadId, input.messageId, input.text.trim(), state, head)) return;
+			// Did a person type it? The integrator's commands are answered for no one else (`ThreadCommands.run`). Who
+			// made it says most: an agent's and an outside client's messages are an agent's. A scheduled task's prompt
+			// carries the provenance of whoever made the task, so a person's task is told by its message's id. A sending
+			// thread and the host's own messages are an agent's today as well; they are named so that it stays so.
+			const typed = (input.provenance ?? USER_WEB).createdBy === "user" && input.provenance?.senderThreadId === undefined && input.automatic !== true && !SCHEDULED_MESSAGE_ID.test(input.messageId);
+			if (await this.#commands.run(input.threadId, input.messageId, input.text.trim(), state, head, typed)) return;
 			const busy = state.view?.docs["pi.live"]?.run !== undefined;
 			// T3's Orchestrator: the first message's `titleSeed` sets the title and starts an "initial" generation on it.
 			const seed = input.titleSeed?.trim();

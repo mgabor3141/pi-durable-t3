@@ -26,9 +26,13 @@ export class ThreadCommands {
 	}
 
 	/**
-	 * Answer `text` if it is one of the commands; `false`: it is a message for the model.
+	 * Answer `text` if it is one of the commands; `false`: it is a message for the model. `typed`: a person typed it in
+	 * a client. The integrator's commands are answered only then: they act outside the conversation, with the user's hand
+	 * (claw's `/machines allow` gives the agent a machine with no approval card), so the same text from an agent, an
+	 * outside client or a scheduled task is a message like any other. This host's own commands act on the thread's
+	 * conversation alone and are answered whoever sends them, as T3 leaves a provider's slash command to the provider.
 	 */
-	async run(threadId: string, messageId: string, text: string, state: ThreadView, head: number): Promise<boolean> {
+	async run(threadId: string, messageId: string, text: string, state: ThreadView, head: number, typed: boolean): Promise<boolean> {
 		// T3's slash command: `/compact` (with optional guidance) is a compaction task, not a prompt.
 		const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(text);
 		// `/undo` and `/redo`: the thread's head moves back to before a turn or a step, and forward again.
@@ -48,7 +52,7 @@ export class ThreadCommands {
 			// The integrator's own (`HostCommand`), answered as `/context` is.
 			const named = /^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/.exec(text);
 			const command = named === null ? undefined : this.#bridge.config.commands?.find((candidate) => candidate.name === named[1]);
-			if (command === undefined) return false;
+			if (command === undefined || !typed) return false;
 			const answer = await command.run({ threadId, argument: named![2]?.trim() ?? "" }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
 			this.show(threadId, state, { messageId, command: text, answer });
 		}

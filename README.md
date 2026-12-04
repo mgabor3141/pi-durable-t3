@@ -282,7 +282,9 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `routes` (an `attachT3` option, `HostRoute`): HTTP routes of your own under `/host/` on the host's listener, such as
   an OAuth callback. They are public, so they check their callers.
 - `commands` (an `attachT3` option, `HostCommand`): slash commands of your own, listed in T3's composer after this
-  host's and answered in the thread they are sent in, shown there only. A name this host answers itself is refused.
+  host's and answered in the thread they are sent in, shown there only. They run only for a message a person typed in
+  a client, never for one an agent, an outside MCP client or a scheduled task sent, so a command may do what only the
+  user should. A name this host answers itself is refused.
 - `promptUpdateTitle` (an `attachT3` option): your words for a change of the system prompt while a thread goes on,
   given the sections that differ (`PromptSectionChange`); T3 shows it as a quiet row in the run.
 - `notifyUser` (an `attachT3` option, `NotifyUser`): tell a user who is not looking. It is called once, with a
