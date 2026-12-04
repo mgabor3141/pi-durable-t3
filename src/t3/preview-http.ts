@@ -139,7 +139,14 @@ export const makePreviewStreamHandler = (deps: {
 			}
 		});
 
+		// A device whose token stops being active (revoked from the Connections list, expired) loses its stream, as its
+		// `/ws` socket does: T3 ends the stream with its session (`sessions.awaitInvalidation`).
+		const revoked = Effect.gen(function* () {
+			while (deps.auth.isTokenActive(session.hash)) yield* Effect.sleep("2 seconds");
+		});
+
 		return yield* Effect.raceFirst(Effect.forever(receive), send).pipe(
+			Effect.raceFirst(revoked),
 			Effect.catch(() => Effect.void),
 			Effect.ensuring(Effect.sync(() => viewer.close(4404, "viewer gone"))),
 			Effect.as(HttpServerResponse.empty()),

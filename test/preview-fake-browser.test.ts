@@ -1,9 +1,21 @@
 // The preview's tab against a browser that only records what it is asked (a host-owned `source`), so what a tab sends
 // can be checked without a Chromium.
-import { ThreadId } from "@t3tools/contracts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { AuthStandardClientScopes, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as HttpRouter from "effect/http/HttpRouter";
 import { describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { AuthStore } from "../src/t3/auth.ts";
 import { nullLogger } from "../src/t3/logging.ts";
 import type { PreviewBrowserSource } from "../src/t3/preview-config.ts";
+import { makePreviewStreamHandler } from "../src/t3/preview-http.ts";
 import { PreviewSessions } from "../src/t3/preview.ts";
 
 /** A browser that answers every call a tab makes and records the ones that matter here. */
@@ -132,4 +144,44 @@ describe("a preview tab on a recording browser", () => {
 			await preview.closeAll();
 		}
 	});
+});
+
+describe("the preview stream on a recording browser", () => {
+	// T3 ends a preview stream with its session (`sessions.awaitInvalidation`, ServerBrowserStream.ts), as the bridge's
+	// `/ws` ends a socket whose token is no longer active: a device revoked from the Connections list stops seeing (and
+	// driving) the server browser.
+	it("a revoked device's preview stream ends, as its /ws socket does", async () => {
+		const { source } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		const dir = mkdtempSync(join(tmpdir(), "pi-t3-preview-stream-"));
+		const auth = new AuthStore(dir, { tokenTtlSeconds: 3600 });
+		const exchanged = auth.exchange(auth.createPairingLink({ scopes: [...AuthStandardClientScopes] }).credential, {});
+		if ("refused" in exchanged) throw new Error(`exchange refused: ${exchanged.refused}`);
+		const hash = exchanged.session.session.hash;
+		const httpServer = createServer();
+		const listening = new Promise((resolve) => httpServer.once("listening", resolve));
+		const route = HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: () => undefined, log: nullLogger }));
+		const server = Effect.runFork(Layer.launch(HttpRouter.serve(route, { disableLogger: true }).pipe(Layer.provide(NodeHttpServer.layer(() => httpServer, { host: "127.0.0.1", port: 4840 })))) as Effect.Effect<never>);
+		let socket: WebSocket | undefined;
+		try {
+			await listening;
+			const tab = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const { ticket } = auth.issueTicket(hash, "media");
+			socket = new WebSocket(`ws://127.0.0.1:4840/api/preview-stream/ws?threadId=thread&tabId=${tab.id}&wsTicket=${encodeURIComponent(ticket)}`);
+			const closed = new Promise((resolve) => socket!.once("close", resolve));
+			// The tab's control state is the first thing an attached viewer is sent.
+			await new Promise((resolve, reject) => {
+				socket!.once("message", resolve);
+				socket!.once("error", reject);
+			});
+			auth.revokeClientSession(auth.sessionOfTokenHash(hash)!.id);
+			const ended = await Promise.race([closed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("still open"), 6_000))]);
+			expect(ended).toBe("closed");
+		} finally {
+			socket?.terminate();
+			await Effect.runPromise(Fiber.interrupt(server));
+			await preview.closeAll();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
 });
