@@ -74,9 +74,10 @@ describe("the settings store (T3's patch + persistence semantics)", () => {
 		expect(reopened.current().responseStreamingMode).toBe("turn");
 
 		// The bytes are T3's bytes: the file is the materialized document with the defaults stripped, so a key
-		// written back AT its default costs no bytes, and one that differs is stored whole.
+		// written back AT its default costs no bytes, and one that differs is stored whole. The idle compaction mode, which
+		// T3's settings always carry, has no contract default, so it is written too, as T3 writes it.
 		const sparse = JSON.parse(await readFile(join(dir, SETTINGS_FILE), "utf8")) as Record<string, unknown>;
-		expect(Object.keys(sparse).sort(), "only what differs from the contract defaults is written").toEqual(["responseStreamingMode"]);
+		expect(Object.keys(sparse).sort(), "only what differs from the contract defaults is written").toEqual(["idleCompaction", "responseStreamingMode"]);
 		expect(sparse.responseStreamingMode, "the non-default value is stored whole").toBe("turn");
 		expect(JSON.stringify(sparse), "a key written at its default (the re-opened null default model selection) is not written").not.toContain("defaultModelSelection");
 	});

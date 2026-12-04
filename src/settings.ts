@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Equal, Schema } from "effect";
-import { DEFAULT_SERVER_SETTINGS, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
 import { messageOf } from "./host-errors.ts";
@@ -148,8 +148,24 @@ function persisted(merged: Record<string, unknown>, clientWroteInstances: boolea
 	return sparse;
 }
 
+/** The document decoded, with the idle compaction mode in both fields, as T3 has it on every load ("The defaults gain
+ * the field too, which tells clients this server reads modes.") and after every patch. */
 function decodeSettings(raw: Record<string, unknown>): Record<string, unknown> {
-	return Schema.decodeUnknownSync(Schema.toCodecJson(ServerSettings))(raw) as Record<string, unknown>;
+	const settings = Schema.decodeUnknownSync(Schema.toCodecJson(ServerSettings))(raw);
+	return withIdleCompaction(settings, globalIdleCompaction(settings)) as Record<string, unknown>;
+}
+
+/**
+ * T3's `patchedIdleCompaction` (`packages/shared/src/serverSettings.ts`, not exported). A client from before
+ * `idleCompaction` patches the old boolean switch. Turning it off keeps "Never" rather than reverting to the default.
+ */
+function patchedIdleCompaction(current: ServerSettings, patch: ServerSettingsPatch): IdleCompactionMode {
+	if (patch.idleCompaction !== undefined) return patch.idleCompaction;
+	const legacy = patch.compactIdleThreads;
+	if (legacy === undefined) return globalIdleCompaction(current);
+	if (typeof legacy === "string") return legacy;
+	if (legacy) return "beforeCacheExpires";
+	return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
 /** The settings a stored document answers: the decoded document, with the provider facts filled in where the file
@@ -241,7 +257,8 @@ export class ServerSettingsStore {
 		const merged = deepMerge(this.#full, patchForMerge);
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
-		return this.#commit({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides }, false);
+		const next = withIdleCompaction({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides } as ServerSettings, patchedIdleCompaction(this.#full as ServerSettings, patch));
+		return this.#commit(next as Record<string, unknown>, false);
 	}
 
 	/** `providerInstanceMutation` + patch against one snapshot (T3's `updateProviderInstance`): a `create` for an id

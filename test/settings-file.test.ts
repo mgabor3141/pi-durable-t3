@@ -5,6 +5,8 @@
 import { mkdir, readFile, readlink, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_SERVER_SETTINGS, globalIdleCompaction, readsIdleCompactionModes, type ServerSettingsPatch } from "@t3tools/contracts";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { ServerSettingsStore, SETTINGS_FILE, SettingsReadError } from "../src/settings.ts";
 import { tempRoot } from "./temp-root.ts";
 
@@ -53,7 +55,7 @@ describe("the settings file, as T3 treats it", () => {
 		expect(await readlink(join(dir, SETTINGS_FILE))).toBe(target);
 		// The file is sparse ("paragraph" is the default), so read it back as the next boot does.
 		expect(ServerSettingsStore.open(dotfiles.replace(/dotfiles$/, "")).current().responseStreamingMode).toBe("paragraph");
-		expect(await readFile(target, "utf8")).not.toContain("turn");
+		expect(await readFile(target, "utf8")).not.toContain('"turn"');
 	});
 
 	// T3's patch contract (`packages/contracts/src/settings.ts:1944`): "Replaces each project's override set; null removes
@@ -74,5 +76,37 @@ describe("the settings file, as T3 treats it", () => {
 		store.update({ projectSettingsOverrides: { p1: { sidebarAutoSettleAfterDays: 30 }, p2: { sidebarAutoSettleAfterDays: 7 } } } as never);
 		const next = store.update({ projectSettingsOverrides: { p1: null } } as never);
 		expect(next.projectSettingsOverrides).toEqual({ p2: { sidebarAutoSettleAfterDays: 7 } });
+	});
+
+	// T3 gives the settings `idleCompaction` on every load (`apps/server/src/serverSettings.ts:864-867`: "The defaults
+	// gain the field too, which tells clients this server reads modes."), and its Settings offers "Never" only for a
+	// server whose settings read modes (`readsIdleCompactionModes`). A patch of either field sets both
+	// (`packages/shared/src/serverSettings.ts` `patchedIdleCompaction`, then `withIdleCompaction`).
+	it("a fresh host's settings carry idleCompaction, so T3's Settings can offer Never", async () => {
+		const settings = ServerSettingsStore.open(await tempRoot()).current();
+		expect(readsIdleCompactionModes(settings)).toBe(true);
+		expect(settings.idleCompaction).toBe("onReturn");
+		expect(settings.compactIdleThreads).toBe(false);
+	});
+
+	it("a patch of idleCompaction sets the older compactIdleThreads switch with it", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		const patch: ServerSettingsPatch = { idleCompaction: "beforeCacheExpires" };
+		const next = store.update(patch);
+		expect(next.compactIdleThreads).toBe(applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch).compactIdleThreads);
+		expect(next.compactIdleThreads).toBe(true);
+		expect(store.update({ idleCompaction: "off" }).compactIdleThreads).toBe(false);
+	});
+
+	it("an older client's compactIdleThreads patch sets idleCompaction: off keeps Never, true is before the cache expires", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		store.update({ idleCompaction: "beforeCacheExpires" });
+		const t3 = applyServerSettingsPatch(applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "beforeCacheExpires" }), { compactIdleThreads: false });
+		const off = store.update({ compactIdleThreads: false });
+		expect(globalIdleCompaction(off)).toBe("onReturn");
+		expect(off.idleCompaction).toBe(t3.idleCompaction);
+		store.update({ idleCompaction: "off" });
+		expect(store.update({ compactIdleThreads: false }).idleCompaction).toBe("off");
+		expect(store.update({ compactIdleThreads: true }).idleCompaction).toBe("beforeCacheExpires");
 	});
 });
