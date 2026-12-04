@@ -375,3 +375,52 @@ it("holds a request to the lower of its client's access and the T3-Mode-Limit it
 	const read = await rpc(full.token, fullSession, { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "t3_thread_read", arguments: { threadId: "lim-a" } } }, port);
 	expect(JSON.stringify(read.message)).not.toContain("malformed");
 }, 60_000);
+
+it("refuses a call that names another environment, in T3's words, instead of acting here (T3's McpToolAccess `routed`)", async () => {
+	const port = 4831;
+	const root = join(scratch, "environment-host");
+	const projectId = "c0ffee00-6666-4666-8666-666666666666";
+	await mkdir(join(root, "projects", "m"), { recursive: true });
+	await mkdir(t3Dir(root), { recursive: true });
+	await writeFile(join(root, "config.toml"), `listen = "127.0.0.1:${port}"\n`, "utf8");
+	await seedProjects(root, [{ id: projectId, title: "M", path: join(root, "projects", "m") }]);
+	const host = launch(root, port, {}, join(scratch, "agent"));
+	launched.push(host);
+	expect(await waitListening(port), `the host booted: ${host.out()}`).toBe(true);
+	const origin = `http://127.0.0.1:${port}`;
+	const here = ((await (await fetch(`${origin}/.well-known/t3/environment`)).json()) as { environmentId: string }).environmentId;
+	expect(here).toBeTruthy();
+	const full = await signInMcpClient(origin, { code: pairCode(root), access: "full-access" });
+	const reader = await signInMcpClient(origin, { code: pairCode(root), access: "read-only", name: "reader" });
+	let id = 1;
+	const begin = async (token: string) => {
+		const session = (await rpc(token, undefined, { jsonrpc: "2.0", id: id++, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }, port)).session;
+		await rpc(token, session, { jsonrpc: "2.0", method: "notifications/initialized" }, port);
+		return session;
+	};
+	const sessions = new Map([[full.token, await begin(full.token)], [reader.token, await begin(reader.token)]]);
+	const call = async (token: string, name: string, args: unknown) => {
+		const answer = await rpc(token, sessions.get(token), { jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }, port);
+		const result = answer.message?.result as { isError?: boolean; content?: { text: string }[]; structuredContent?: Record<string, unknown> } | undefined;
+		expect(result, JSON.stringify(answer.message)).toBeDefined();
+		return result!.isError === true ? (JSON.parse(result!.content![0]!.text) as { code: string; message: string }) : { ok: result!.structuredContent };
+	};
+	const linksOff = { code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs." };
+	// Linked environments off (the default): another environment's id is refused before anything else, and nothing changes here.
+	expect(await call(full.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(expect.objectContaining(linksOff));
+	expect(await call(full.token, "t3_project_list", { environmentId: "another-environment" })).toEqual(expect.objectContaining(linksOff));
+	expect(await call(reader.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(expect.objectContaining(linksOff));
+	expect(JSON.stringify(await call(full.token, "t3_project_read", { projectId }))).not.toContain("renamed elsewhere");
+	// This environment's own id is served here, as no id is.
+	expect(await call(full.token, "t3_project_update", { environmentId: here, projectId, title: "renamed here" })).toMatchObject({ ok: { title: "renamed here" } });
+	// Linked environments on: this host reaches no linked environment (T3 without its peer forwarding), after the
+	// caller's own checks.
+	const ws = await connectWs(port, await pair(port, pairCode(root)));
+	exitValue(await ws.call("server.updateSettings", { patch: { linkedEnvironmentsEnabled: true } }), "settings");
+	ws.close();
+	expect(await call(reader.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toMatchObject({ code: "capability_denied", message: expect.stringContaining("read-only") });
+	expect(await call(full.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(
+		expect.objectContaining({ code: "orchestration_error", message: "This environment cannot reach linked environments." }),
+	);
+	expect(JSON.stringify(await call(full.token, "t3_project_read", { projectId }))).toContain("renamed here");
+}, 60_000);

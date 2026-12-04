@@ -100,6 +100,8 @@ interface McpDeps {
 	readonly originOf: (request: HttpServerRequest.HttpServerRequest) => string;
 	/** Whether Settings → Labs → Linked environments is on: a peer link is served only then. */
 	readonly linksEnabled: () => boolean;
+	/** This host's environment id: a call that names another goes nowhere (T3's `remoteTarget`). */
+	readonly environmentId: string;
 }
 
 const cutText = (text: string, max: number) => {
@@ -161,11 +163,19 @@ export function makeMcpLayer(deps: McpDeps) {
 		(input: I) =>
 			Effect.gen(function* () {
 				const session = yield* McpSession;
+				// T3's `routed`: a call naming another environment would be forwarded there. This host has no peer forwarding,
+				// so it is refused in T3's words: while Linked environments is off before any check, else after the caller's.
+				const environmentId = (input as { readonly environmentId?: string | undefined }).environmentId;
+				const elsewhere = environmentId !== undefined && environmentId !== deps.environmentId;
+				if (elsewhere && !deps.linksEnabled()) {
+					return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs." }));
+				}
 				const scope: AuthEnvironmentScope = WRITES.has(name) ? AuthOrchestrationOperateScope : AuthOrchestrationReadScope;
 				if (WRITES.has(name) && session.access === "read-only") {
 					return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "This tool changes the environment, and this MCP client was approved for read-only access." }));
 				}
 				if (!session.scopes.includes(scope)) return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: `This client lacks the ${scope} scope ${name} needs.` }));
+				if (elsewhere) return yield* Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "This environment cannot reach linked environments." }));
 				const caller: Caller = { client: { sessionId: session.sessionId, access: session.access, ...(session.narrowedTo === undefined ? {} : { narrowedTo: session.narrowedTo }) }, ...(session.webOrigin === undefined ? {} : { webOrigin: session.webOrigin }) };
 				return yield* Effect.tryPromise({
 					try: async () => run(caller, input),
