@@ -48,6 +48,13 @@ export class ThreadToolError extends Error {}
 /** The most characters of entries one `thread_log` call returns, as T3's `t3_thread_read` caps a page at 30,000 bytes. */
 const LOG_BUDGET = 30_000;
 
+/** An ISO date or time a tool was given, in ms. */
+function dateOf(value: string | undefined): number | undefined {
+	const at = value === undefined ? undefined : Date.parse(value);
+	if (Number.isNaN(at)) throw new ThreadToolError(`Not a date: ${value}.`);
+	return at;
+}
+
 /** How deep children may nest under a thread that is not a child, and how many may be busy under one parent. */
 export const MAX_DEPTH = 3;
 export const MAX_ACTIVE_CHILDREN = 10;
@@ -94,6 +101,7 @@ interface ThreadSummaryRow {
 	readonly parentThreadId: string | null;
 	readonly status: string;
 	readonly updatedAt: string;
+	readonly createdAt: string;
 	readonly lastMessage: string | null;
 }
 
@@ -579,12 +587,7 @@ export class Orchestration {
 	 * `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
 	async search(input: { readonly query: string; readonly threadId?: string; readonly after?: string; readonly before?: string; readonly kinds?: readonly SearchKind[]; readonly limit?: number; readonly offset?: number }) {
 		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) throw new ThreadToolError(`No thread ${input.threadId}.`);
-		const time = (value: string | undefined) => {
-			const at = value === undefined ? undefined : Date.parse(value);
-			if (Number.isNaN(at)) throw new ThreadToolError(`Not a date: ${value}.`);
-			return at;
-		};
-		const [after, before] = [time(input.after), time(input.before)];
+		const [after, before] = [dateOf(input.after), dateOf(input.before)];
 		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
 		const found = await this.#bridge.searchForAgent(input.query, {
 			...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -598,14 +601,19 @@ export class Orchestration {
 		return { matches, more: found.more };
 	}
 
-	list(caller: string | undefined, filter: { readonly parent?: string; readonly status?: "active" | "idle"; readonly projectId?: string; readonly limit?: number }): ThreadSummaryRow[] {
+	/** Threads by last activity, newest first; `before` and `after` (ISO) by last activity, so `before` the last row's
+	 * `updatedAt` pages on. */
+	list(caller: string | undefined, filter: { readonly parent?: string; readonly status?: "active" | "idle"; readonly projectId?: string; readonly before?: string; readonly after?: string; readonly limit?: number }): ThreadSummaryRow[] {
 		const parent = filter.parent === "self" ? caller : filter.parent;
+		const [before, after] = [dateOf(filter.before), dateOf(filter.after)];
 		const rows: ThreadSummaryRow[] = [];
 		for (const thread of [...this.#bridge.threadRecords()].reverse()) {
 			// Side chats live inside their main thread's view, never in lists (T3's `isListedThreadLineage`).
 			if (thread.lineage.sideChat === true) continue;
 			if (parent !== undefined && thread.lineage.parentThreadId !== parent) continue;
 			if (filter.projectId !== undefined && thread.projectId !== filter.projectId) continue;
+			const updatedAt = thread.summary?.updatedAt ?? thread.createdAt;
+			if ((before !== undefined && updatedAt >= before) || (after !== undefined && updatedAt < after)) continue;
 			const active = this.#isActive(thread.threadId);
 			if (filter.status !== undefined && (filter.status === "active") !== active) continue;
 			const latest = thread.summary?.latestVisibleMessage;
@@ -614,12 +622,13 @@ export class Orchestration {
 				title: thread.title,
 				parentThreadId: thread.spawn === undefined ? null : thread.lineage.parentThreadId,
 				status: active ? "active" : (thread.spawn?.outcome?.status ?? "idle"),
-				updatedAt: new Date(thread.summary?.updatedAt ?? thread.createdAt).toISOString(),
+				updatedAt: new Date(updatedAt).toISOString(),
+				createdAt: new Date(thread.createdAt).toISOString(),
 				lastMessage: latest == null ? null : latest.text.slice(0, 200),
 			});
-			if (rows.length >= Math.min(200, Math.max(1, filter.limit ?? 50))) break;
 		}
-		return rows;
+		// A stable sort: threads active at the same time stay newest made first.
+		return rows.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, Math.min(200, Math.max(1, filter.limit ?? 50)));
 	}
 
 	// ---- cancelling -------------------------------------------------------------------------------------------

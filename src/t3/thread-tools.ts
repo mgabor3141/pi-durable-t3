@@ -64,6 +64,8 @@ const list = object({
 	parent: opt(str({ description: 'A thread id, or "self"' })),
 	status: opt(union([literal("active"), literal("idle")])),
 	projectId: opt(str()),
+	before: opt(str()),
+	after: opt(str()),
 	limit: opt(num()),
 });
 const cancel = object({ threadId: str(), cascade: opt(bool({ description: "Default true" })) });
@@ -90,7 +92,7 @@ const logEntryOutput = object({
 	cut: opt(int()),
 });
 const logOutput = object({ threadId: str(), title: str(), entries: arr(logEntryOutput), earlier: bool(), later: bool() });
-const listOutput = object({ threads: arr(object({ threadId: str(), title: str(), parentThreadId: nullable(str()), status: str(), updatedAt: str(), lastMessage: nullable(str()) })) });
+const listOutput = object({ threads: arr(object({ threadId: str(), title: str(), parentThreadId: nullable(str()), status: str(), updatedAt: str(), createdAt: str(), lastMessage: nullable(str()) })) });
 const cancelOutput = object({ stopped: arr(str()) });
 
 /** The output schema T3's `/mcp` lists for a tool: effect's `McpServer` (`toolJsonSchema`) of its success schema. */
@@ -154,7 +156,7 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input), readOutput),
 		tool<Parameters<Orchestration["search"]>[0]>("thread_search", SEARCH, search, false, (_caller, input) => orchestration.search(input), searchOutput),
 		tool<Parameters<Orchestration["log"]>[0]>("thread_log", LOG, log, false, (_caller, input) => orchestration.log(input), logOutput),
-		tool<{ parent?: string; status?: "active" | "idle"; projectId?: string; limit?: number }>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
+		tool<Parameters<Orchestration["list"]>[1]>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
 		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true), cancelOutput),
 	];
 	// T3's tools for scheduled tasks, projects and organizing threads, with T3's names, descriptions and schemas (the

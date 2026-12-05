@@ -233,6 +233,28 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	expect(await orchestration.search({ query: "tea", after: "2026-12-01", before: "2026-12-02T12:00:00Z" })).toEqual({ matches: [], more: false });
 });
 
+it("thread_list lists by last activity, and pages to the end with before; after keeps the recent ones; a row says when the thread was made", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f, create } = await setup();
+	await create({ threadId: "b", projectId: "p", title: "B" });
+	await create({ threadId: "c", projectId: "p", title: "C" });
+	// Made a, b, c; last active a, then c, then b.
+	const t = Date.now() + 60_000;
+	for (const [threadId, at] of [["a", t + 3], ["c", t + 2], ["b", t + 1]] as const) await f.threads.remember(threadId, { updatedAt: at });
+	await until("the summaries", () => bridge.threadRecord("b")!.summary?.updatedAt === t + 1);
+	const pages: string[][] = [];
+	let before: string | undefined;
+	for (;;) {
+		const page = orchestration.list(undefined, { limit: 1, ...(before === undefined ? {} : { before }) });
+		if (page.length === 0) break;
+		pages.push(page.map((row) => row.threadId));
+		before = page.at(-1)!.updatedAt;
+	}
+	expect(pages).toEqual([["a"], ["c"], ["b"]]);
+	expect(orchestration.list(undefined, { after: new Date(t + 2).toISOString() }).map((row) => row.threadId)).toEqual(["a", "c"]);
+	expect(orchestration.list(undefined, { limit: 1 })[0]).toMatchObject({ threadId: "a", updatedAt: new Date(t + 3).toISOString(), createdAt: new Date(bridge.threadRecord("a")!.createdAt).toISOString() });
+	expect(() => orchestration.list(undefined, { before: "soon" })).toThrow("Not a date: soon.");
+});
+
 it("a child started without waiting reports back into its parent, which wakes for it", { timeout: 60_000 }, async () => {
 	const { bridge, ask, settled } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: {}, message: "What is 5+5?", wait: false } });
