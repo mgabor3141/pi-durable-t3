@@ -22,7 +22,7 @@ import {
 	previewHtml,
 } from "./html-render.ts";
 import { APP_HTML_RENDER_ENTRY } from "./runs.ts";
-import { arr, int, opt, str, union } from "@earendil-works/pi-schema";
+import { arr, int, opt, str, tuple, union } from "@earendil-works/pi-schema";
 import { literal, object } from "./schema.ts";
 import { messageOf } from "../host-errors.ts";
 
@@ -54,6 +54,12 @@ const previewParameters = object({
 	width: opt(int({ description: HTML_PREVIEW_WIDTH_DESCRIPTION })),
 	appearance: opt(union([literal("dark"), literal("light")], { description: "Default dark." })),
 });
+// What `html_render`'s text holds, as the value a script gets: the page's reference (its `heights`, [width, height], when a
+// browser measured it) and the line for the agent.
+const RENDER_RESULT_SCHEMA = object({
+	htmlRender: object({ attachmentId: str(), title: str(), height: int(), heights: opt(arr(tuple([int(), int()]))) }),
+	message: str(),
+});
 const consoleMessage = object({ level: union([literal("log"), literal("info"), literal("warning"), literal("error")]), text: str() });
 const PREVIEW_RESULT_SCHEMA = object({
 	width: int(),
@@ -74,6 +80,7 @@ export function htmlToolsExtension(deps: HtmlToolsDeps, options: { readonly call
 		name: HTML_RENDER_TOOL_NAME,
 		description: HTML_RENDER_DESCRIPTION,
 		parameters: renderParameters,
+		structuredOutputSchema: RENDER_RESULT_SCHEMA,
 		callers,
 		// The page's id and the entry's request id come from the call, so a replay writes the same file and entry once.
 		replay: "safe",
@@ -93,8 +100,8 @@ export function htmlToolsExtension(deps: HtmlToolsDeps, options: { readonly call
 			await deps.attachments.writeGenerated(attachmentId, new TextEncoder().encode(page.html));
 			const htmlRender = { attachmentId, title: page.title, height: page.height, ...(page.heights === undefined ? {} : { heights: page.heights }) };
 			await deps.threads.writeDisplayEntry(api.conversationId, key, APP_HTML_RENDER_ENTRY, { ...htmlRender, createdAt: Date.now() });
-			const text = JSON.stringify({ htmlRender, message: HTML_RENDER_MESSAGE });
-			return { output: [{ type: "text" as const, text }] };
+			const result = { htmlRender, message: HTML_RENDER_MESSAGE };
+			return { output: [{ type: "text" as const, text: JSON.stringify(result) }], structuredOutput: result };
 		},
 	};
 	const tools = [render as unknown as ToolRegistration];

@@ -160,14 +160,15 @@ it("a script's html_render (the way an agent that acts through codemode calls it
 	holder.bridge.start();
 	await holder.bridge.loaded();
 
-	const code = 'const r = await tools.html_render({ html: "<p>chart</p>", title: "Chart", height: 200 }); return JSON.parse(r).message;';
+	// The value, as an object: the reference the model reads as JSON, and the line for the agent.
+	const code = 'const r = await tools.html_render({ html: "<p>chart</p>", title: "Chart", height: 200 }); return [typeof r, r.htmlRender.title, r.htmlRender.height, r.message].join(" | ");';
 	f.model.respond(fauxAssistantMessage([fauxToolCall("codemode", { code }, { id: "call-1" })], { stopReason: "toolUse" }), fauxAssistantMessage("Done."));
 	await holder.bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "Chart it.", mode: "start" });
 	await idle(f.harness, thread.head);
 
 	const items = (await holder.bridge.projection("t")).projection.turnItems as unknown as { type: string; toolName?: string; output?: unknown; text?: string }[];
 	const script = items.find((item) => item.type === "dynamic_tool" && item.toolName === "js");
-	expect(String(script?.output)).toContain("Shown to the reader above your reply.");
+	expect(String(script?.output)).toContain("object | Chart | 200 | Shown to the reader above your reply.");
 	const renders = items.filter((item) => item.type === "dynamic_tool" && htmlRenderFromToolItem(item as never) !== undefined);
 	expect(renders.map((item) => htmlRenderFromToolItem(item as never)?.title)).toEqual(["Chart"]);
 	const reply = items.findIndex((item) => item.type === "assistant_message" && item.text === "Done.");
