@@ -3,12 +3,15 @@
 // hit names its entry (`thread_log` opens there) and its kind, a thread shows up to three hits, and the page goes on
 // with `offset`.
 //   matched   — word by word, as T3's (`messageMatcher`): every word of the query in one message; "in quotes": the
-//               words together, as written.
-//   threads   — ranked as T3 ranks an agent's matches today (`rankMessageMatches` without picks or recent use): word
-//               matches first, then the grade, the thread's hits, the newest; `hits` counts a thread's matching entries.
-//   rows      — up to three a thread, best first: the grade, then what a person wrote, then the newest. Rows with the
+//               words together, as written. When that finds fewer threads than asked for (rows, in one thread), entries
+//               with some of the words follow, more words first: a question typed whole still finds something. Each
+//               word graded as T3 grades it; no other ranking.
+//   threads   — more of the words first, then as T3 ranks an agent's matches (`rankMessageMatches` without picks or
+//               recent use): word matches first, then the grade, the thread's hits, the newest; `hits` counts a thread's
+//               entries with its most words.
+//   rows      — up to three a thread, best first: more words, the grade, then what a person wrote, then the newest. Rows with the
 //               same snippet are one, the newest: a scheduled task that says the same thing every day is one row.
-//   filters   — one thread (then every row of it, oldest first, paged by rows), a time range, kinds.
+//   filters   — one thread (then every row of it, oldest first after more words, paged by rows), a time range, kinds.
 import { foldSearchQuery, messageMatcher, messageSearchTokens, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { buildSearchSnippet, type SearchCandidate } from "./thread-search.ts";
 
@@ -44,30 +47,59 @@ export interface AgentSearchFilter {
 /** Search `candidates` for `query`: the threads from `offset` on, at most `limit`, each with its best rows; with
  * `threadId`, that thread's rows from `offset` on, oldest first. `more` when some are left. */
 export function searchForAgent(candidates: readonly SearchCandidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
-	if (messageSearchTokens(query).long.length === 0) return { matches: [], more: false };
-	type Hit = { readonly row: SearchCandidate; readonly quality: number; readonly snippet: string };
-	const matchMessage = messageMatcher(query);
+	const tokens = messageSearchTokens(query);
+	if (tokens.long.length === 0) return { matches: [], more: false };
+	// `words`: how many of the query's words the entry holds.
+	type Hit = { readonly row: SearchCandidate; readonly quality: number; readonly words: number; readonly snippet: string };
 	const { threadId, after, before, kinds } = options;
 	// An entry with no time is outside every range.
 	const inRange = (at: number | null) => (after === undefined && before === undefined) || (at !== null && at >= (after ?? -Infinity) && at < (before ?? Infinity));
-	const wanted = (row: SearchCandidate) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt);
+	const wanted = candidates.filter((row) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt));
 	const newest = (left: { row: SearchCandidate }, right: { row: SearchCandidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
-	const found = candidates
-		.flatMap((row) => {
-			if (!wanted(row)) return [];
-			const match = matchMessage(row.text);
-			return match === null ? [] : [{ row, ...match }];
-		})
-		.sort(newest)
-		.slice(0, HIT_LIMIT)
-		.map(({ row, quality, offset }): Hit => ({ row, quality, snippet: buildSearchSnippet(row.text, offset) }));
+	const pass = (match: (text: string) => { readonly quality: number; readonly offset: number; readonly words: number } | null): Hit[] =>
+		wanted
+			.flatMap((row) => {
+				const found = match(row.text);
+				return found === null ? [] : [{ row, ...found }];
+			})
+			.sort(newest)
+			.slice(0, HIT_LIMIT)
+			.map(({ row, quality, words, offset }) => ({ row, quality, words, snippet: buildSearchSnippet(row.text, offset) }));
+	const every = messageMatcher(query);
+	const found = pass((text) => {
+		const match = every(text);
+		return match === null ? null : { ...match, words: tokens.long.length };
+	});
+	// Too little with every word: entries with some of the words follow, more words first. Not for "words in quotes".
+	const enough = options.offset + options.limit;
+	if (!tokens.exact && tokens.long.length > 1 && (threadId === undefined ? new Set(found.map((hit) => hit.row.threadId)).size : found.length) < enough) {
+		const each = tokens.long.map((word) => messageMatcher(word));
+		found.push(
+			...pass((text) => {
+				let some: { quality: number; offset: number; words: number } | null = null;
+				for (const word of each) {
+					const match = word(text);
+					if (match === null) continue;
+					if (some === null) some = { ...match, words: 0 };
+					else if (match.quality > some.quality) some = { ...match, words: some.words };
+					some.words += 1;
+				}
+				// One with every word was found above, or was not one T3's matcher takes.
+				return some === null || some.words === tokens.long.length ? null : some;
+			}),
+		);
+	}
+	// A thread's hits are its entries with its most words, as T3 counts a thread's hits at its best grade.
+	const most = new Map<string, number>();
+	for (const hit of found) most.set(hit.row.threadId, Math.max(most.get(hit.row.threadId) ?? 0, hit.words));
 	const hits = new Map<string, number>();
-	for (const hit of found) hits.set(hit.row.threadId, (hits.get(hit.row.threadId) ?? 0) + 1);
-	// Newest first, so the row kept of those with one snippet is the newest.
+	for (const hit of found) if (hit.words === most.get(hit.row.threadId)) hits.set(hit.row.threadId, (hits.get(hit.row.threadId) ?? 0) + 1);
+	// Every word first, then newest first: the row kept of those with one snippet is the newest.
 	const seen = new Set<string>();
 	const byThread = new Map<string, Hit[]>();
 	for (const hit of found) {
-		if (seen.has(hit.snippet)) continue;
+		// A thread shows only its entries with its most words; one thread shows them all.
+		if (seen.has(hit.snippet) || (threadId === undefined && hit.words < most.get(hit.row.threadId)!)) continue;
 		seen.add(hit.snippet);
 		const rows = byThread.get(hit.row.threadId);
 		if (rows === undefined) byThread.set(hit.row.threadId, [hit]);
@@ -75,23 +107,18 @@ export function searchForAgent(candidates: readonly SearchCandidate[], query: st
 	}
 	const match = (hit: Hit, hits: number): AgentSearchMatch => ({ threadId: hit.row.threadId, kind: kindOf(hit.row), snippet: hit.snippet, at: hit.row.messageCreatedAt, entry: hit.row.entryId, hits });
 	if (threadId !== undefined) {
-		const rows = [...(byThread.get(threadId) ?? [])].reverse();
-		return { matches: rows.slice(options.offset, options.offset + options.limit).map((hit) => match(hit, hits.get(threadId)!)), more: rows.length > options.offset + options.limit };
+		const rows = (byThread.get(threadId) ?? []).toSorted((left, right) => right.words - left.words || newest(right, left));
+		return { matches: rows.slice(options.offset, enough).map((hit) => match(hit, hits.get(threadId)!)), more: rows.length > enough };
 	}
-	const best = (left: Hit, right: Hit) => right.quality - left.quality || Number(kindOf(left.row) !== "user") - Number(kindOf(right.row) !== "user") || newest(left, right);
-	const threads = rankMessageMatches(
-		[...byThread.values()].map((rows) => {
-			const top = rows.toSorted(best);
-			return { rows: top.slice(0, THREAD_ROWS), quality: top[0]!.quality, hits: hits.get(top[0]!.row.threadId)!, messageCreatedAt: top[0]!.row.messageCreatedAt === null ? null : new Date(top[0]!.row.messageCreatedAt).toISOString() };
-		}),
-		() => ({ title: "", activityAt: null, opens: null }),
-		foldSearchQuery(query),
-		now,
-		{ picks: false },
-	);
-	const page = threads.slice(options.offset, options.offset + options.limit);
-	return {
-		matches: page.flatMap((thread) => thread.rows.map((hit) => match(hit, thread.hits))),
-		more: threads.length > options.offset + options.limit,
-	};
+	const best = (left: Hit, right: Hit) => right.words - left.words || right.quality - left.quality || Number(kindOf(left.row) !== "user") - Number(kindOf(right.row) !== "user") || newest(left, right);
+	const summaries = [...byThread.values()].map((rows) => {
+		const top = rows.toSorted(best);
+		return { rows: top.slice(0, THREAD_ROWS), words: top[0]!.words, quality: top[0]!.quality, hits: hits.get(top[0]!.row.threadId)!, messageCreatedAt: top[0]!.row.messageCreatedAt === null ? null : new Date(top[0]!.row.messageCreatedAt).toISOString() };
+	});
+	// Threads with more of the words first, each group ranked as T3 ranks matches.
+	const threads = [...new Set(summaries.map((thread) => thread.words))]
+		.sort((left, right) => right - left)
+		.flatMap((words) => rankMessageMatches(summaries.filter((thread) => thread.words === words), () => ({ title: "", activityAt: null, opens: null }), foldSearchQuery(query), now, { picks: false }));
+	const page = threads.slice(options.offset, enough);
+	return { matches: page.flatMap((thread) => thread.rows.map((hit) => match(hit, thread.hits))), more: threads.length > enough };
 }

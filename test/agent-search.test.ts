@@ -70,4 +70,24 @@ describe("an agent's search", () => {
 		expect(kinds("prompt")).toEqual(["prompt"]);
 		expect(kinds("user", "assistant")).toEqual(["assistant", "user"]);
 	});
+
+	it("when every word finds too few threads, entries with some of the words follow, more words first", () => {
+		const two = c({ threadId: "tea", text: "Gábor a jázmin teát szereti" });
+		const one = c({ threadId: "like", text: "I like the new sidebar" });
+		const all = c({ threadId: "all", text: "Gábor would like tea" });
+		const threads = (candidates: readonly SearchCandidate[], query: string, limit = 10) => search(candidates, query, { limit }).matches.map((match) => match.threadId);
+		expect(threads([two, one], "which tea does Gabor like")).toEqual(["tea", "like"]);
+		expect(threads([one, two, all], "gabor tea like")).toEqual(["all", "tea", "like"]);
+		// A thread found with every word gets no rows with some of them; a full page asks for none.
+		expect(search([all, c({ threadId: "all", text: "tea again" })], "gabor tea like").matches.map((match) => match.snippet)).toEqual(["Gábor would like tea"]);
+		expect(threads([one, two, all], "gabor tea like", 1)).toEqual(["all"]);
+		// In one thread, its rows with some of the words follow those with every word.
+		expect(search([all, c({ threadId: "all", text: "tea again" })], "gabor tea like", { threadId: "all" }).matches.map((match) => match.snippet)).toEqual(["Gábor would like tea", "tea again"]);
+	});
+
+	it("words in quotes match only together, as written, with nothing for some of them", () => {
+		const candidates = [c({ threadId: "a", text: "Earl Grey, hot" }), c({ threadId: "b", text: "grey skies, the earl said" })];
+		expect(search(candidates, '"earl grey"').matches.map((match) => match.threadId)).toEqual(["a"]);
+		expect(search(candidates, '"grey earl"').matches).toEqual([]);
+	});
 });
