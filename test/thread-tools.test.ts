@@ -9,6 +9,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { GenerationTask } from "@earendil-works/pi-durable";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { Bridge } from "../src/t3/bridge.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { USER_WEB } from "../src/threads.ts";
@@ -90,14 +92,15 @@ const brain: FauxResponseStep = (context, options) => {
 	return fauxAssistantMessage("ok");
 };
 
-async function setup(options: { readonly webhookOrigin?: () => string } = {}) {
+async function setup(options: { readonly webhookOrigin?: () => string; readonly codemode?: boolean } = {}) {
 	let bridge: Bridge | undefined;
 	const late = new Proxy({} as Bridge, { get: (_target, key) => (bridge as unknown as Record<string | symbol, unknown>)[key] instanceof Function ? (bridge as never as Record<string | symbol, (...args: unknown[]) => unknown>)[key]!.bind(bridge) : (bridge as unknown as Record<string | symbol, unknown>)[key] });
 	const orchestration = new Orchestration(late, log);
 	let tasks: ScheduledTasks | undefined;
 	const lateTasks = new Proxy({} as ScheduledTasks, { get: (_target, key) => { const value = (tasks as unknown as Record<string | symbol, unknown>)[key]; return value instanceof Function ? value.bind(tasks) : value; } });
 	const ops = new ThreadOps(late, "env-1", log, lateTasks);
-	const f = await makeThreads({ projects: [{ id: "p" }], extensions: [threadToolsExtension(late, orchestration, { ops })] });
+	const codemode = options.codemode === true ? [createCodemodeExtension({ sandbox: new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 }) }) as never] : [];
+	const f = await makeThreads({ projects: [{ id: "p" }], extensions: [...codemode, threadToolsExtension(late, orchestration, { ops })] });
 	f.model.respond(...Array.from({ length: 60 }, () => brain));
 	const create = createNamed(f.threads, f.harness, f.model);
 	await create({ threadId: "a", projectId: "p", title: "Parent" });
@@ -238,6 +241,39 @@ it("a note joins a thread's context without starting work; reads, lists and the 
 	expect(woke).toBeDefined();
 	expect(bridge.threadRecord(childId)!.notify ?? []).toEqual([]);
 	void f;
+});
+
+it("a script gets each thread tool's value as an object, the same the model reads as JSON; a refusal rejects with its text", { timeout: 60_000 }, async () => {
+	const { ask, sawAll, settled } = await setup({ codemode: true });
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Child" }, message: "What is 1+1?" } });
+	await ask("a", { name: "thread_list", args: { parent: "self" } });
+	const [prompted, listed] = await sawAll(2);
+	const child = prompted.threadId as string;
+	const code = [
+		"const out = {};",
+		'out.list = await tools.thread_list({ parent: "self" });',
+		`out.prompt = await tools.thread_prompt({ threadId: "${child}", message: "And 2+2?" });`,
+		`out.wait = await tools.thread_wait({ threadIds: ["${child}"] });`,
+		`out.read = await tools.thread_read({ threadId: "${child}" });`,
+		'out.search = await tools.thread_search({ query: "1+1" });',
+		`out.cancel = await tools.thread_cancel({ threadId: "${child}" });`,
+		'try { await tools.thread_read({ threadId: "nope" }); } catch (error) { out.refused = error.message; }',
+		"text(JSON.stringify(out));",
+	].join("\n");
+	await ask("a", { name: "codemode", args: { code } });
+	const parent = await settled("a", (projection) => projection.messages.filter((message) => message.text.startsWith("Parent saw:")).length >= 3);
+	const said = parent!.messages.filter((message) => message.text.startsWith("Parent saw:"))[2]!.text.slice("Parent saw: ".length);
+	expect(said, said).toMatch(/^Script completed\n/);
+	const script = JSON.parse(said.slice(said.indexOf("Output:\n") + "Output:\n".length));
+	expect(script.list, "the text the model read of the same call").toEqual(listed);
+	expect(script.list.threads).toEqual([expect.objectContaining({ threadId: child, title: "Child", parentThreadId: "a" })]);
+	expect(script.prompt).toMatchObject({ threadId: child, notify: false, verdict: "completed", truncated: false, report: expect.stringContaining("[AGENT]: 4") });
+	expect(script.wait).toMatchObject({ verdict: "completed", reports: [{ threadId: child, verdict: "completed" }] });
+	expect(script.read).toMatchObject({ threadId: child, title: "Child", earlier: 1, text: expect.stringContaining("[AGENT]: 4") });
+	// The script's own text is a match too.
+	expect(script.search.matches).toContainEqual({ threadId: child, title: "Child", snippet: "What is 1+1?", at: expect.any(String) });
+	expect(script.cancel).toEqual({ stopped: [] });
+	expect(script.refused).toBe(JSON.stringify({ error: "No thread nope." }));
 });
 
 it("thread_cancel stops a thread and its children, and nobody is woken by the stopped work", { timeout: 60_000 }, async () => {

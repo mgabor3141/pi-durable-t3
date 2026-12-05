@@ -23,7 +23,7 @@ import type { ThreadOps } from "./thread-ops.ts";
 import type { Bridge } from "./bridge.ts";
 import { MAX_ACTIVE_CHILDREN, MAX_DEPTH, type Orchestration, ThreadToolError } from "./orchestration.ts";
 import type { Report } from "./reports.ts";
-import { arr, bool, num, opt, str, type Schema as ToolSchema, union } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, num, opt, str, type Schema as ToolSchema, union } from "@earendil-works/pi-schema";
 import { literal, object } from "./schema.ts";
 
 type Callers = readonly ("model" | "tools")[];
@@ -64,6 +64,17 @@ const list = object({
 });
 const cancel = object({ threadId: str(), cascade: opt(bool({ description: "Default true" })) });
 
+// What each tool's text holds, as the value a script gets (`reportJson`, `Orchestration`'s results).
+const verdict = union([literal("completed"), literal("interrupted"), literal("failed"), literal("active")]);
+const reportOutput = object({ threadId: str(), title: str(), runId: nullable(str()), verdict, toolCalls: int(), truncated: bool(), report: str(), pendingRequestIds: opt(arr(str())) });
+// A prompt that did not wait has no report.
+const promptOutput = object({ threadId: str(), notify: bool(), title: opt(str()), runId: opt(nullable(str())), verdict: opt(verdict), toolCalls: opt(int()), truncated: opt(bool()), report: opt(str()), pendingRequestIds: opt(arr(str())) });
+const waitOutput = object({ verdict, reports: arr(reportOutput) });
+const readOutput = object({ threadId: str(), title: str(), text: str(), earlier: int(), oldestOrdinal: nullable(int()) });
+const searchOutput = object({ matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()) })) });
+const listOutput = object({ threads: arr(object({ threadId: str(), title: str(), parentThreadId: nullable(str()), status: str(), updatedAt: str(), lastMessage: nullable(str()) })) });
+const cancelOutput = object({ stopped: arr(str()) });
+
 const reportJson = (entry: Report) => ({
 	threadId: entry.threadId,
 	title: entry.title,
@@ -79,15 +90,21 @@ const reportJson = (entry: Report) => ({
 export function threadToolsExtension(bridge: Bridge, orchestration: Orchestration, options: { readonly callers?: Callers; readonly ops?: ThreadOps } = {}): Extension {
 	const callers = options.callers ?? ["model", "tools"];
 	// A call's Stop arrives on `context.abortSignal`; a wait passes it on, so a stopped run does not wait for its child.
-	const tool = <I>(name: string, description: string, parameters: ToolSchema, writes: boolean, run: (caller: string | undefined, input: I, api: Api, signal: AbortSignal | undefined) => Promise<unknown> | unknown): ToolRegistration =>
+	// `output`: the schema of the value, which a script gets as an object; the text is that value as JSON. An error has
+	// only its text, which a script's call rejects with.
+	const tool = <I>(name: string, description: string, parameters: ToolSchema, writes: boolean, run: (caller: string | undefined, input: I, api: Api, signal: AbortSignal | undefined) => Promise<unknown> | unknown, output?: object): ToolRegistration =>
 		({
 			name,
 			description,
 			parameters,
+			...(output === undefined ? {} : { structuredOutputSchema: output }),
 			callers,
 			replay: "safe",
 			async execute(args: unknown, api: Api, context: Context) {
-				const answer = (value: unknown, isError = false) => ({ output: [{ type: "text" as const, text: JSON.stringify(value) }], ...(isError ? { isError: true } : {}) });
+				const answer = (value: unknown, isError = false) => {
+					const text = JSON.stringify(value);
+					return { output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : output === undefined ? {} : { structuredOutput: JSON.parse(text) }) };
+				};
 				try {
 					const input = { ...(args as Record<string, unknown>) };
 					if (writes && input.clientRequestId === undefined) input.clientRequestId = `call:${String(api.taskId)}:${api.callId}`;
@@ -103,15 +120,15 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 		tool<Parameters<Orchestration["prompt"]>[1]>("thread_prompt", PROMPT, prompt, true, async (caller, input, _api, signal) => {
 			const result = await orchestration.prompt(caller, input, signal);
 			return { threadId: result.threadId, notify: result.notify, ...(result.report === undefined ? {} : reportJson(result.report)) };
-		}),
+		}, promptOutput),
 		tool<{ threadIds: string[]; timeoutMs?: number }>("thread_wait", WAIT, wait, false, async (caller, input, _api, signal) => {
 			const result = await orchestration.wait(caller, input.threadIds, input.timeoutMs, signal);
 			return { verdict: result.verdict, reports: result.reports.map(reportJson) };
-		}),
-		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input)),
-		tool<{ query: string; limit?: number }>("thread_search", SEARCH, search, false, async (_caller, input) => ({ matches: await orchestration.search(input.query, input.limit) })),
-		tool<{ parent?: string; status?: "active" | "idle"; projectId?: string; limit?: number }>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) })),
-		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true)),
+		}, waitOutput),
+		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input), readOutput),
+		tool<{ query: string; limit?: number }>("thread_search", SEARCH, search, false, async (_caller, input) => ({ matches: await orchestration.search(input.query, input.limit) }), searchOutput),
+		tool<{ parent?: string; status?: "active" | "idle"; projectId?: string; limit?: number }>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
+		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true), cancelOutput),
 	];
 	// T3's tools for scheduled tasks, projects and organizing threads, with T3's names, descriptions and schemas (the
 	// same operations `/mcp` serves).
