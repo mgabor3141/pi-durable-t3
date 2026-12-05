@@ -75,6 +75,14 @@ const searchOutput = object({ matches: arr(object({ threadId: str(), title: str(
 const listOutput = object({ threads: arr(object({ threadId: str(), title: str(), parentThreadId: nullable(str()), status: str(), updatedAt: str(), lastMessage: nullable(str()) })) });
 const cancelOutput = object({ stopped: arr(str()) });
 
+/** The output schema T3's `/mcp` lists for a tool: effect's `McpServer` (`toolJsonSchema`) of its success schema. */
+function outputJsonSchema(schema: Schema.Top): object {
+	const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty: "ignore" });
+	// effect resolves a root that is a reference; none of T3's tools here has one.
+	if (typeof document.schema.$ref === "string") throw new Error(`An output schema whose root is a reference (${document.schema.$ref}) is not supported`);
+	return Object.keys(document.definitions).length === 0 ? document.schema : { ...document.schema, $defs: document.definitions };
+}
+
 const reportJson = (entry: Report) => ({
 	threadId: entry.threadId,
 	title: entry.title,
@@ -172,7 +180,7 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 						if (error instanceof OrchestratorMcpFailure) throw new ThreadToolError(`${error.code}: ${error.message}`);
 						throw error;
 					}
-				}),
+				}, outputJsonSchema(contract.successSchema as Schema.Top)),
 			);
 		}
 	}

@@ -276,6 +276,50 @@ it("a script gets each thread tool's value as an object, the same the model read
 	expect(script.refused).toBe(JSON.stringify({ error: "No thread nope." }));
 });
 
+it("a script gets the value of each of T3's tools as an object, the same the model reads as JSON; a refusal rejects with its text", { timeout: 60_000 }, async () => {
+	const { ask, sawAll, settled, f } = await setup({ codemode: true });
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Helper" }, message: "What is 1+2?" } });
+	await ask("a", { name: "t3_project_list", args: {} });
+	const [started, listed] = await sawAll(2);
+	const child = started.threadId as string;
+	const code = [
+		"const out = {};",
+		"out.projects = await tools.t3_project_list({});",
+		'out.project = await tools.t3_project_read({ projectId: "p" });',
+		'out.created = await tools.schedule_task({ prompt: "Check the build", schedule: { type: "interval", everyMs: 3600000 } });',
+		"out.tasks = await tools.list_scheduled_tasks({});",
+		"out.deleted = await tools.delete_scheduled_task({ scheduledTaskId: out.created.scheduledTaskId });",
+		`out.made = await tools.t3_project_create({ title: "Made", workspaceRoot: ${JSON.stringify(join(f.root, "made"))}, createWorkspaceRootIfMissing: true });`,
+		'out.updated = await tools.t3_project_update({ projectId: out.made.id, title: "Made, renamed" });',
+		"out.removed = await tools.t3_project_delete({ projectId: out.made.id });",
+		'out.renamed = await tools.t3_thread_update({ action: "rename", title: "Parent, renamed" });',
+		`out.pinned = await tools.t3_thread_organize({ threadId: "${child}", action: "pin" });`,
+		`out.pending = await tools.t3_pending_request({ threadId: "${child}", action: "list" });`,
+		`out.queue = await tools.t3_queue({ threadId: "${child}", action: "list" });`,
+		'try { await tools.t3_project_read({ projectId: "nope" }); } catch (error) { out.refused = error.message; }',
+		"text(JSON.stringify(out));",
+	].join("\n");
+	await ask("a", { name: "codemode", args: { code } });
+	const parent = await settled("a", (projection) => projection.messages.filter((message) => message.text.startsWith("Parent saw:")).length >= 3);
+	const said = parent!.messages.filter((message) => message.text.startsWith("Parent saw:"))[2]!.text.slice("Parent saw: ".length);
+	expect(said, said).toMatch(/^Script completed\n/);
+	const script = JSON.parse(said.slice(said.indexOf("Output:\n") + "Output:\n".length));
+	// A thread's activity moves its project's `updatedAt`.
+	expect(script.projects, "the text the model read of the same call").toEqual({ ...listed, projects: listed.projects.map((project: object) => ({ ...project, updatedAt: expect.any(String) })) });
+	expect(script.project).toMatchObject({ id: "p" });
+	expect(script.created).toMatchObject({ title: "Check the build", schedule: { type: "interval", everyMs: 3_600_000 } });
+	expect(script.tasks.tasks).toEqual([expect.objectContaining({ scheduledTaskId: script.created.scheduledTaskId })]);
+	expect(script.deleted).toEqual({ scheduledTaskId: script.created.scheduledTaskId, deleted: true });
+	expect(script.made).toMatchObject({ title: "Made", deletedAt: null });
+	expect(script.updated).toMatchObject({ id: script.made.id, title: "Made, renamed" });
+	expect(script.removed).toMatchObject({ id: script.made.id, deletedAt: expect.any(String) });
+	expect(script.renamed).toMatchObject({ threadId: "a", title: "Parent, renamed" });
+	expect(script.pinned).toEqual({ sequence: expect.any(Number) });
+	expect(script.pending).toEqual({ requestIds: [] });
+	expect(script.queue).toMatchObject({ items: [] });
+	expect(script.refused).toBe(JSON.stringify({ error: "invalid_request: The project was not found." }));
+});
+
 it("thread_cancel stops a thread and its children, and nobody is woken by the stopped work", { timeout: 60_000 }, async () => {
 	const { bridge, f, ask, sawAll, settled } = await setup();
 	// The child starts a grandchild that holds, without waiting, then finishes its own turn; it still waits for the
