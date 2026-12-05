@@ -57,7 +57,8 @@ const prompt = object({
 });
 const wait = object({ threadIds: arr(str(), { minItems: 1, maxItems: 20 }), timeoutMs: opt(num({ description: "Default: until they settle" })) });
 const read = object({ threadId: opt(str()), last: opt(num()), before: opt(num()) });
-const search = object({ query: str(), limit: opt(num()), offset: opt(num()) });
+const searchKind = union([literal("user"), literal("prompt"), literal("assistant")]);
+const search = object({ query: str(), threadId: opt(str()), after: opt(str()), before: opt(str()), kinds: opt(arr(searchKind)), limit: opt(num()), offset: opt(num()) });
 const log = object({ threadId: str(), at: opt(num()), before: opt(num()), after: opt(num()), maxChars: opt(num()) });
 const list = object({
 	parent: opt(str({ description: 'A thread id, or "self"' })),
@@ -75,7 +76,7 @@ const promptOutput = object({ threadId: str(), notify: bool(), title: opt(str())
 const waitOutput = object({ verdict, reports: arr(reportOutput) });
 const readOutput = object({ threadId: str(), title: str(), text: str(), earlier: int(), oldestOrdinal: nullable(int()) });
 const searchOutput = object({
-	matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()), kind: union([literal("user"), literal("prompt"), literal("assistant")]), entry: int(), hits: int() })),
+	matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()), kind: searchKind, entry: int(), hits: int() })),
 	more: bool(),
 });
 const logEntryOutput = object({

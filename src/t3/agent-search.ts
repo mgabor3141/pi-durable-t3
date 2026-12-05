@@ -8,6 +8,7 @@
 //               matches first, then the grade, the thread's hits, the newest; `hits` counts a thread's matching entries.
 //   rows      — up to three a thread, best first: the grade, then what a person wrote, then the newest. Rows with the
 //               same snippet are one, the newest: a scheduled task that says the same thing every day is one row.
+//   filters   — one thread (then every row of it, oldest first, paged by rows), a time range, kinds.
 import { foldSearchQuery, messageMatcher, messageSearchTokens, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { buildSearchSnippet, type SearchCandidate } from "./thread-search.ts";
 
@@ -32,15 +33,28 @@ const THREAD_ROWS = 3;
 
 const kindOf = (candidate: SearchCandidate): SearchKind => (candidate.source === "assistant" ? "assistant" : candidate.byAgent === true ? "prompt" : "user");
 
-/** Search `candidates` for `query`: the threads from `offset` on, at most `limit`, each with its best rows; `more`
- * when threads are left. */
-export function searchForAgent(candidates: readonly SearchCandidate[], query: string, options: { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
+/** What a search looks in: one thread, entries written at or after `after` and before `before` (ms), these kinds. */
+export interface AgentSearchFilter {
+	readonly threadId?: string;
+	readonly after?: number;
+	readonly before?: number;
+	readonly kinds?: readonly SearchKind[];
+}
+
+/** Search `candidates` for `query`: the threads from `offset` on, at most `limit`, each with its best rows; with
+ * `threadId`, that thread's rows from `offset` on, oldest first. `more` when some are left. */
+export function searchForAgent(candidates: readonly SearchCandidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
 	if (messageSearchTokens(query).long.length === 0) return { matches: [], more: false };
 	type Hit = { readonly row: SearchCandidate; readonly quality: number; readonly snippet: string };
 	const matchMessage = messageMatcher(query);
+	const { threadId, after, before, kinds } = options;
+	// An entry with no time is outside every range.
+	const inRange = (at: number | null) => (after === undefined && before === undefined) || (at !== null && at >= (after ?? -Infinity) && at < (before ?? Infinity));
+	const wanted = (row: SearchCandidate) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt);
 	const newest = (left: { row: SearchCandidate }, right: { row: SearchCandidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
 	const found = candidates
 		.flatMap((row) => {
+			if (!wanted(row)) return [];
 			const match = matchMessage(row.text);
 			return match === null ? [] : [{ row, ...match }];
 		})
@@ -59,6 +73,11 @@ export function searchForAgent(candidates: readonly SearchCandidate[], query: st
 		if (rows === undefined) byThread.set(hit.row.threadId, [hit]);
 		else rows.push(hit);
 	}
+	const match = (hit: Hit, hits: number): AgentSearchMatch => ({ threadId: hit.row.threadId, kind: kindOf(hit.row), snippet: hit.snippet, at: hit.row.messageCreatedAt, entry: hit.row.entryId, hits });
+	if (threadId !== undefined) {
+		const rows = [...(byThread.get(threadId) ?? [])].reverse();
+		return { matches: rows.slice(options.offset, options.offset + options.limit).map((hit) => match(hit, hits.get(threadId)!)), more: rows.length > options.offset + options.limit };
+	}
 	const best = (left: Hit, right: Hit) => right.quality - left.quality || Number(kindOf(left.row) !== "user") - Number(kindOf(right.row) !== "user") || newest(left, right);
 	const threads = rankMessageMatches(
 		[...byThread.values()].map((rows) => {
@@ -72,7 +91,7 @@ export function searchForAgent(candidates: readonly SearchCandidate[], query: st
 	);
 	const page = threads.slice(options.offset, options.offset + options.limit);
 	return {
-		matches: page.flatMap((thread) => thread.rows.map(({ row, snippet }) => ({ threadId: row.threadId, kind: kindOf(row), snippet, at: row.messageCreatedAt, entry: row.entryId, hits: thread.hits }))),
+		matches: page.flatMap((thread) => thread.rows.map((hit) => match(hit, thread.hits))),
 		more: threads.length > options.offset + options.limit,
 	};
 }

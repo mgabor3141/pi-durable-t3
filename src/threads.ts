@@ -36,7 +36,7 @@ import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts
 import { shownPromptSections } from "./t3/queued-commands.ts";
 import { scheduledTaskOf } from "./t3/scheduled-message.ts";
 import type { Message } from "@earendil-works/pi-ai";
-import { searchForAgent } from "./t3/agent-search.ts";
+import { type AgentSearchFilter, searchForAgent } from "./t3/agent-search.ts";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
 import { type ProjectRegistry, projectsInCommit } from "./registry.ts";
@@ -484,11 +484,12 @@ export class Threads {
 	 * An agent's `thread_search` (`t3/agent-search.ts`), this host's tool: every thread, archived ones, subagents and side
 	 * chats too, and every message but the web app's attachment-only placeholder, from the same reads T3's search keeps.
 	 */
-	async searchForAgent(query: string, options: { readonly limit: number; readonly offset: number }): Promise<ReturnType<typeof searchForAgent>> {
+	async searchForAgent(query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }): Promise<ReturnType<typeof searchForAgent>> {
 		const candidates: SearchCandidate[] = [];
 		const heads = new Set<number>();
 		for (const thread of await this.list()) {
 			heads.add(thread.head);
+			if (options.threadId !== undefined && thread.threadId !== options.threadId) continue;
 			candidates.push(...((await this.#searchable(thread))?.candidates ?? []));
 		}
 		this.#forget(heads);

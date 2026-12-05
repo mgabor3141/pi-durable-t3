@@ -39,6 +39,7 @@ import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
 import { awaitsChildren, exchanges, isActiveIn, isActiveRun, isActiveShell, isBusy, type Report, report, settledReport, takesSteer, type Verdict, worstVerdict } from "./reports.ts";
 import { subagentThreadTitle } from "./child-title.ts";
+import type { SearchKind } from "./agent-search.ts";
 import { messageOf } from "../host-errors.ts";
 
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
@@ -574,9 +575,25 @@ export class Orchestration {
 		return { threadId, title, entries, earlier: earlier.length > before, later: later.length > after + 1 || entries.length < window.length };
 	}
 
-	/** An agent's search (`agent-search.ts`): `limit` threads (default 10, at most 50) from `offset` on. */
-	async search(input: { readonly query: string; readonly limit?: number; readonly offset?: number }) {
-		const found = await this.#bridge.searchForAgent(input.query, { limit: Math.min(50, Math.max(1, Math.floor(input.limit ?? 10))), offset: Math.max(0, Math.floor(input.offset ?? 0)) });
+	/** An agent's search (`agent-search.ts`): `limit` threads (default 10, at most 50) from `offset` on; in one thread,
+	 * `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
+	async search(input: { readonly query: string; readonly threadId?: string; readonly after?: string; readonly before?: string; readonly kinds?: readonly SearchKind[]; readonly limit?: number; readonly offset?: number }) {
+		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) throw new ThreadToolError(`No thread ${input.threadId}.`);
+		const time = (value: string | undefined) => {
+			const at = value === undefined ? undefined : Date.parse(value);
+			if (Number.isNaN(at)) throw new ThreadToolError(`Not a date: ${value}.`);
+			return at;
+		};
+		const [after, before] = [time(input.after), time(input.before)];
+		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
+		const found = await this.#bridge.searchForAgent(input.query, {
+			...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+			...(after === undefined ? {} : { after }),
+			...(before === undefined ? {} : { before }),
+			...(input.kinds === undefined ? {} : { kinds: input.kinds }),
+			limit: Math.min(most, Math.max(1, Math.floor(input.limit ?? limit))),
+			offset: Math.max(0, Math.floor(input.offset ?? 0)),
+		});
 		const matches = found.matches.map((match) => ({ threadId: match.threadId, title: this.#bridge.threadRecord(match.threadId)?.title ?? "", snippet: match.snippet, at: match.at === null ? null : new Date(match.at).toISOString(), kind: match.kind, entry: match.entry, hits: match.hits }));
 		return { matches, more: found.more };
 	}

@@ -226,6 +226,13 @@ it("thread_log reads a thread's log around an entry: a tool call and its result,
 	await expect(orchestration.log({ threadId: "nope" })).rejects.toThrow("No thread nope.");
 });
 
+it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
+	const { orchestration } = await setup();
+	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
+	await expect(orchestration.search({ query: "tea", threadId: "nope" })).rejects.toThrow("No thread nope.");
+	expect(await orchestration.search({ query: "tea", after: "2026-12-01", before: "2026-12-02T12:00:00Z" })).toEqual({ matches: [], more: false });
+});
+
 it("a child started without waiting reports back into its parent, which wakes for it", { timeout: 60_000 }, async () => {
 	const { bridge, ask, settled } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: {}, message: "What is 5+5?", wait: false } });

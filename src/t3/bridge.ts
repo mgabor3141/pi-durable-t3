@@ -45,6 +45,7 @@ import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, 
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
 import { USER_ENTRY_KINDS } from "./runs.ts";
 import { type LogEntry, logEntry } from "./thread-log.ts";
+import type { AgentSearchFilter } from "./agent-search.ts";
 import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { HostError, messageOf } from "../host-errors.ts";
 import { undoTarget } from "./undo.ts";
@@ -2043,7 +2044,7 @@ export class Bridge {
 	}
 
 	/** An agent's `thread_search` (`Threads.searchForAgent`). */
-	searchForAgent(query: string, options: { readonly limit: number; readonly offset: number }) {
+	searchForAgent(query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }) {
 		return this.#store.searchForAgent(query, options);
 	}
 

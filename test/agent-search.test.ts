@@ -42,4 +42,32 @@ describe("an agent's search", () => {
 		expect(second.more).toBe(false);
 		expect([...first.matches, ...second.matches].map((match) => match.threadId).toSorted()).toEqual(["x", "y", "z"]);
 	});
+
+	it("after and before keep the entries written in that time; an entry with no time is outside every range", () => {
+		const old = c({ threadId: "a", text: "unraid disk", messageCreatedAt: NOW - 10 * DAY });
+		const recent = c({ threadId: "a", text: "unraid parity", messageCreatedAt: NOW - DAY });
+		const untimed = c({ threadId: "b", text: "unraid share", messageCreatedAt: null });
+		const entries = (options: Partial<Parameters<typeof searchForAgent>[2]>) => search([old, recent, untimed], "unraid", options).matches.map((match) => match.entry).toSorted();
+		expect(entries({})).toEqual([old.entryId, recent.entryId, untimed.entryId]);
+		expect(entries({ after: NOW - 7 * DAY })).toEqual([recent.entryId]);
+		expect(entries({ before: NOW - DAY })).toEqual([old.entryId]);
+		expect(entries({ after: NOW - 10 * DAY, before: NOW - DAY })).toEqual([old.entryId]);
+	});
+
+	it("in one thread: every row, oldest first, paged by rows", () => {
+		const rows = [1, 2, 3, 4, 5].map((n) => c({ threadId: "a", text: `hindsight version ${n}`, messageCreatedAt: NOW - (10 - n) * DAY }));
+		const other = c({ threadId: "b", text: "hindsight version 9" });
+		const first = search([...rows, other], "hindsight version", { threadId: "a", limit: 4 });
+		expect(first.matches.map((match) => match.entry)).toEqual(rows.slice(0, 4).map((row) => row.entryId));
+		expect(first.matches.every((match) => match.hits === 5)).toBe(true);
+		expect(first.more).toBe(true);
+		expect(search([...rows, other], "hindsight version", { threadId: "a", limit: 4, offset: 4 })).toMatchObject({ matches: [{ entry: rows[4]!.entryId }], more: false });
+	});
+
+	it("kinds keeps the kinds named", () => {
+		const candidates = [c({ threadId: "a", text: "okapi said" }), c({ threadId: "b", text: "okapi asked", byAgent: true }), c({ threadId: "c", source: "assistant", text: "okapi answered" })];
+		const kinds = (...wanted: ("user" | "prompt" | "assistant")[]) => search(candidates, "okapi", { kinds: wanted }).matches.map((match) => match.kind).toSorted();
+		expect(kinds("prompt")).toEqual(["prompt"]);
+		expect(kinds("user", "assistant")).toEqual(["assistant", "user"]);
+	});
 });
