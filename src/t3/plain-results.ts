@@ -32,6 +32,9 @@ const DEFAULT_MAX_BYTES = 50 * 1024;
 /** The tools whose result is a command's: its notes say "Command ...", and no output is said in words. */
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
 const CODEMODE_TOOL = "codemode";
+/** The bridge's tools whose value says `truncated` of a report or a queued message that was cut to fit, which their text
+ * says itself: not of output dropped as it streamed, as a command's does. */
+const CUT_TO_FIT_TOOLS: ReadonlySet<string> = new Set(["thread_prompt", "t3_queue"]);
 
 /** The lines of a text, a last one without its newline counted too. */
 const lineCount = (text: string): number => (text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
@@ -99,7 +102,7 @@ export function plainResult(call: ToolHookCall, result: ToolExecutionResult, aro
 	// A command that printed nothing says so, as pi coding agent's does; one that was cut off says only that.
 	const empty = command && whole === "" && notes.every((note) => note.code === "exit_code" || note.severity !== "error") ? "(no output)" : "";
 	const spilled = notes.some((note) => note.code === "full_output");
-	const dropped = around.dropped === true || (result.structuredOutput as { truncated?: unknown } | undefined)?.truncated === true;
+	const dropped = around.dropped === true || (!CUT_TO_FIT_TOOLS.has(call.name) && (result.structuredOutput as { truncated?: unknown } | undefined)?.truncated === true);
 	const { limits } = around;
 	const over = boundOutput(whole, limits).droppedBytes > 0;
 	if (notes.length === 0 && empty === "" && !over && !dropped) return undefined;

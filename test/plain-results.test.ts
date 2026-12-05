@@ -197,6 +197,15 @@ describe("any tool's result", () => {
 		);
 	});
 
+	it("of a thread report or a queued message that was cut to fit stands as it is: its value's `truncated` is not output dropped as it streamed", () => {
+		const report = JSON.stringify({ threadId: "c", verdict: "completed", truncated: true, report: "[AGENT, truncated]: 4\n[The answer was cut; read it whole with thread_read]" });
+		expect(plainResult(call("thread_prompt"), { output: text(report), structuredOutput: JSON.parse(report) }, { limits: HEAD })).toBeUndefined();
+		const queued = JSON.stringify({ queuedRunId: "q", text: "abc", truncated: true });
+		expect(plainResult(call("t3_queue"), { output: text(queued), structuredOutput: JSON.parse(queued) }, { limits: HEAD })).toBeUndefined();
+		// A command's value says it of its output.
+		expect(said(plainResult(call("ssh"), { output: text("tail\n"), structuredOutput: { output: "tail\n", truncated: true, exitCode: 0 } }, { limits: TAIL }))).toBe("tail\n\n[Showing the last 1 line; earlier output is not shown.]");
+	});
+
 	it("is left in pi-durable's form when its details are no object to keep the notes in", () => {
 		expect(plainResult(call("odd"), { isError: true, details: "a string", diagnostics: [note("tool_error", "failed")] }, { limits: HEAD })).toBeUndefined();
 	});
