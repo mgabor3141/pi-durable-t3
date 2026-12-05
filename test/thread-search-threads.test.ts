@@ -47,7 +47,7 @@ describe("Threads.search", () => {
 		expect(await threads.search("fix sidebar", 50)).toEqual([]);
 	});
 
-	it("an agent's thread_search (forAgent) searches archived threads, subagents, side chats and agents' prompts; T3's search does not", async () => {
+	it("an agent's thread_search (searchForAgent) searches archived threads, subagents, side chats and agents' prompts; T3's search does not", async () => {
 		const { threads, harness, model } = await makeThreads();
 		const create = createNamed(threads, harness, model);
 		const send = async (threadId: string, message: string, provenance?: { createdBy: "agent"; creationSource: "mcp" }) => {
@@ -70,9 +70,9 @@ describe("Threads.search", () => {
 		await threads.updateRecord("side", (record) => {
 			record.lineage = { parentThreadId: "plain", relationshipToParent: "fork", rootThreadId: "plain", sideChat: true };
 		});
-		const found = async (forAgent: boolean) => (await threads.search("walrus", 50, forAgent)).map((hit) => hit.threadId).toSorted();
-		expect(await found(true)).toEqual(["archived", "child", "plain", "prompted", "side"]);
-		expect(await found(false)).toEqual(["plain"]);
+		const agent = async () => (await threads.searchForAgent("walrus", { limit: 50, offset: 0 })).matches.map((hit) => hit.threadId);
+		expect((await agent()).toSorted()).toEqual(["archived", "child", "plain", "prompted", "side"]);
+		expect((await threads.search("walrus", 50)).map((hit) => hit.threadId)).toEqual(["plain"]);
 		// The agent's ranking has no palette part: a thread the user picked for the query does not come first.
 		await threads.updateRecord("archived", (record) => {
 			record.opens = { openedAt: Date.now(), score: 5, picks: [{ query: "walrus", at: Date.now() }] };
@@ -80,15 +80,15 @@ describe("Threads.search", () => {
 		await threads.updateRecord("plain", (record) => {
 			record.opens = { openedAt: Date.now(), score: 5, picks: [{ query: "walrus", at: Date.now() }] };
 		});
-		expect((await threads.search("walrus", 50, false))[0]?.threadId).toBe("plain");
-		const agentOrder = (await threads.search("walrus", 50, true)).map((hit) => hit.threadId);
+		expect((await threads.search("walrus", 50))[0]?.threadId).toBe("plain");
+		const agentOrder = await agent();
 		await threads.updateRecord("archived", (record) => {
 			delete record.opens;
 		});
 		await threads.updateRecord("plain", (record) => {
 			delete record.opens;
 		});
-		expect((await threads.search("walrus", 50, true)).map((hit) => hit.threadId)).toEqual(agentOrder);
+		expect(await agent()).toEqual(agentOrder);
 	});
 
 	it("T3's search keeps what the agent's search read of a thread it passes over", async () => {
@@ -103,7 +103,7 @@ describe("Threads.search", () => {
 		await threads.updateRecord("archived", (record) => {
 			record.archivedAt = Date.now();
 		});
-		await threads.search("kept words", 50, true);
+		await threads.searchForAgent("kept words", { limit: 50, offset: 0 });
 		const read = threads.searchChars();
 		await threads.search("kept words", 50);
 		expect(threads.searchChars()).toBe(read);
@@ -154,8 +154,8 @@ describe("Threads.search", () => {
 		const unscoped = await threads.search("plover", 3);
 		expect(unscoped).toHaveLength(3);
 		expect(unscoped.map((hit) => hit.threadId)).not.toContain("recent");
-		expect((await threads.search("plover", 3, false, ["one"])).map((hit) => hit.threadId)).toEqual(["recent"]);
-		expect(await threads.search("plover", 3, false, [])).toEqual([]);
+		expect((await threads.search("plover", 3, ["one"])).map((hit) => hit.threadId)).toEqual(["recent"]);
+		expect(await threads.search("plover", 3, [])).toEqual([]);
 	});
 
 	it("T3 0.1.14: demotes untouched user-created scheduled threads below normal threads", async () => {

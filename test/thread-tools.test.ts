@@ -302,6 +302,8 @@ it("a script gets each thread tool's value as an object, the same the model read
 		`out.wait = await tools.thread_wait({ threadIds: ["${child}"] });`,
 		`out.read = await tools.thread_read({ threadId: "${child}" });`,
 		'out.search = await tools.thread_search({ query: "1+1" });',
+		`const hit = out.search.matches.find((match) => match.threadId === "${child}");`,
+		"out.opened = await tools.thread_log({ threadId: hit.threadId, at: hit.entry, before: 0, after: 0 });",
 		`out.log = await tools.thread_log({ threadId: "${child}", at: 0, after: 1 });`,
 		`out.cancel = await tools.thread_cancel({ threadId: "${child}" });`,
 		'try { await tools.thread_read({ threadId: "nope" }); } catch (error) { out.refused = error.message; }',
@@ -318,7 +320,10 @@ it("a script gets each thread tool's value as an object, the same the model read
 	expect(script.wait).toMatchObject({ verdict: "completed", reports: [{ threadId: child, verdict: "completed" }] });
 	expect(script.read).toMatchObject({ threadId: child, title: "Child", earlier: 1, text: expect.stringContaining("[AGENT]: 4") });
 	// The script's own text is a match too.
-	expect(script.search.matches).toContainEqual({ threadId: child, title: "Child", snippet: "What is 1+1?", at: expect.any(String) });
+	expect(script.search.matches).toContainEqual({ threadId: child, title: "Child", snippet: "What is 1+1?", at: expect.any(String), kind: "prompt", entry: expect.any(Number), hits: 1 });
+	expect(script.search.more).toBe(false);
+	// A hit's entry is where thread_log opens.
+	expect(script.opened.entries).toEqual([expect.objectContaining({ kind: "prompt", text: "What is 1+1?" })]);
 	expect(script.log).toEqual({ threadId: child, title: "Child", entries: [expect.objectContaining({ kind: "prompt", text: "What is 1+1?" }), expect.objectContaining({ kind: "assistant", text: "2" })], earlier: false, later: true });
 	expect(script.cancel).toEqual({ stopped: [] });
 	expect(script.refused).toBe(JSON.stringify({ error: "No thread nope." }));

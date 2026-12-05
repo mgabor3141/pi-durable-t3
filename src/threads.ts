@@ -36,6 +36,7 @@ import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts
 import { shownPromptSections } from "./t3/queued-commands.ts";
 import { scheduledTaskOf } from "./t3/scheduled-message.ts";
 import type { Message } from "@earendil-works/pi-ai";
+import { searchForAgent } from "./t3/agent-search.ts";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
 import { type ProjectRegistry, projectsInCommit } from "./registry.ts";
@@ -450,12 +451,10 @@ export class Threads {
 	 * match per thread is ranked as T3's clients rank them, capped at `limit`. A thread is searched by its HEAD
 	 * conversation — the sidebar's live thread — and by its whole transcript. Deleted threads are absent from the
 	 * document, so a search never names one (design.md, Invariants); archived ones, subagents, side chats and messages an
-	 * agent wrote are not searched, as in T3. `forAgent` (an agent's `thread_search`, this host's tool) searches them all,
-	 * and ranks without the user's palette picks and recent use, which say nothing about what an agent looks for.
-	 * `projectIds` (T3 0.1.14) leaves other projects' threads out before anything is matched, so their stronger matches
-	 * cannot use up the limit.
+	 * agent wrote are not searched, as in T3. An agent's `thread_search` is `searchForAgent`. `projectIds` (T3 0.1.14)
+	 * leaves other projects' threads out before anything is matched, so their stronger matches cannot use up the limit.
 	 */
-	async search(query: string, limit: number, forAgent = false, projectIds?: readonly string[]): Promise<ThreadSearchMatch[]> {
+	async search(query: string, limit: number, projectIds?: readonly string[]): Promise<ThreadSearchMatch[]> {
 		const threads = await this.list();
 		const subjects = new Map<string, SearchSubject>();
 		const candidates: SearchCandidate[] = [];
@@ -464,13 +463,9 @@ export class Threads {
 			// A live thread's read is kept even when this search passes it over: the agent's search reads it next.
 			heads.add(thread.head);
 			if (projectIds !== undefined && !projectIds.includes(thread.projectId)) continue;
-			if (!forAgent && (thread.archivedAt !== undefined || thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)) continue;
+			if (thread.archivedAt !== undefined || thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) continue;
 			const read = await this.#searchable(thread);
 			if (read === undefined) continue;
-			if (forAgent) {
-				candidates.push(...read.candidates);
-				continue;
-			}
 			// T3 ranks by when a person last wrote in the thread (since 0.1.14 else when it began), and by how often and for
 			// what it was opened. An agent's or a scheduled task's thread nobody opened or wrote in ranks below, a pinned
 			// one ahead and a settled one behind (T3 0.1.14's `isUntouchedAutomated`, `settled`, `pinned`).
@@ -481,8 +476,28 @@ export class Threads {
 			subjects.set(thread.threadId, { activityAt: written ?? thread.createdAt, opens, untouchedAutomated, settled: thread.settledOverride === "settled", pinned: thread.pinnedAt !== undefined });
 			candidates.push(...read.candidates.filter((candidate) => candidate.byAgent !== true));
 		}
+		this.#forget(heads);
+		return searchThreads(candidates, subjects, query, limit, Date.now());
+	}
+
+	/**
+	 * An agent's `thread_search` (`t3/agent-search.ts`), this host's tool: every thread, archived ones, subagents and side
+	 * chats too, and every message but the web app's attachment-only placeholder, from the same reads T3's search keeps.
+	 */
+	async searchForAgent(query: string, options: { readonly limit: number; readonly offset: number }): Promise<ReturnType<typeof searchForAgent>> {
+		const candidates: SearchCandidate[] = [];
+		const heads = new Set<number>();
+		for (const thread of await this.list()) {
+			heads.add(thread.head);
+			candidates.push(...((await this.#searchable(thread))?.candidates ?? []));
+		}
+		this.#forget(heads);
+		return searchForAgent(candidates, query, options, Date.now());
+	}
+
+	/** Search's reads of the heads that are no longer a live thread's are dropped. */
+	#forget(heads: ReadonlySet<number>): void {
 		for (const head of this.#searched.keys()) if (!heads.has(head)) this.#searched.delete(head);
-		return searchThreads(candidates, subjects, query, limit, Date.now(), !forAgent);
 	}
 
 	/** The characters search keeps of the threads it has read (the memory log). */

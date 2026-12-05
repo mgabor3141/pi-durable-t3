@@ -719,7 +719,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 		// limit it to `projectIds`.
 		[`orchestration.searchThreads`]: (input) =>
 			toPromiseEffect(
-				() => bridge.searchThreads(input.query, input.limit ?? 50, false, input.projectIds),
+				() => bridge.searchThreads(input.query, input.limit ?? 50, input.projectIds),
 				(message) => new OrchestrationSearchThreadsError({ message }),
 			),
 	};

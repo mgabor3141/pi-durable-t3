@@ -574,9 +574,11 @@ export class Orchestration {
 		return { threadId, title, entries, earlier: earlier.length > before, later: later.length > after + 1 || entries.length < window.length };
 	}
 
-	async search(query: string, limit = 20) {
-		const found = await this.#bridge.searchThreads(query, Math.min(100, Math.max(1, limit)), true);
-		return found.matches.map((match) => ({ threadId: match.threadId as string, title: this.#bridge.threadRecord(match.threadId as string)?.title ?? "", snippet: match.snippet, at: match.messageCreatedAt }));
+	/** An agent's search (`agent-search.ts`): `limit` threads (default 10, at most 50) from `offset` on. */
+	async search(input: { readonly query: string; readonly limit?: number; readonly offset?: number }) {
+		const found = await this.#bridge.searchForAgent(input.query, { limit: Math.min(50, Math.max(1, Math.floor(input.limit ?? 10))), offset: Math.max(0, Math.floor(input.offset ?? 0)) });
+		const matches = found.matches.map((match) => ({ threadId: match.threadId, title: this.#bridge.threadRecord(match.threadId)?.title ?? "", snippet: match.snippet, at: match.at === null ? null : new Date(match.at).toISOString(), kind: match.kind, entry: match.entry, hits: match.hits }));
+		return { matches, more: found.more };
 	}
 
 	list(caller: string | undefined, filter: { readonly parent?: string; readonly status?: "active" | "idle"; readonly projectId?: string; readonly limit?: number }): ThreadSummaryRow[] {

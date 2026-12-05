@@ -57,7 +57,7 @@ const prompt = object({
 });
 const wait = object({ threadIds: arr(str(), { minItems: 1, maxItems: 20 }), timeoutMs: opt(num({ description: "Default: until they settle" })) });
 const read = object({ threadId: opt(str()), last: opt(num()), before: opt(num()) });
-const search = object({ query: str(), limit: opt(num()) });
+const search = object({ query: str(), limit: opt(num()), offset: opt(num()) });
 const log = object({ threadId: str(), at: opt(num()), before: opt(num()), after: opt(num()), maxChars: opt(num()) });
 const list = object({
 	parent: opt(str({ description: 'A thread id, or "self"' })),
@@ -74,7 +74,10 @@ const reportOutput = object({ threadId: str(), title: str(), runId: nullable(str
 const promptOutput = object({ threadId: str(), notify: bool(), title: opt(str()), runId: opt(nullable(str())), verdict: opt(verdict), toolCalls: opt(int()), truncated: opt(bool()), report: opt(str()), pendingRequestIds: opt(arr(str())) });
 const waitOutput = object({ verdict, reports: arr(reportOutput) });
 const readOutput = object({ threadId: str(), title: str(), text: str(), earlier: int(), oldestOrdinal: nullable(int()) });
-const searchOutput = object({ matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()) })) });
+const searchOutput = object({
+	matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()), kind: union([literal("user"), literal("prompt"), literal("assistant")]), entry: int(), hits: int() })),
+	more: bool(),
+});
 const logEntryOutput = object({
 	entry: int(),
 	at: nullable(str()),
@@ -148,7 +151,7 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 			return { verdict: result.verdict, reports: result.reports.map(reportJson) };
 		}, waitOutput),
 		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input), readOutput),
-		tool<{ query: string; limit?: number }>("thread_search", SEARCH, search, false, async (_caller, input) => ({ matches: await orchestration.search(input.query, input.limit) }), searchOutput),
+		tool<Parameters<Orchestration["search"]>[0]>("thread_search", SEARCH, search, false, (_caller, input) => orchestration.search(input), searchOutput),
 		tool<Parameters<Orchestration["log"]>[0]>("thread_log", LOG, log, false, (_caller, input) => orchestration.log(input), logOutput),
 		tool<{ parent?: string; status?: "active" | "idle"; projectId?: string; limit?: number }>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
 		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true), cancelOutput),
