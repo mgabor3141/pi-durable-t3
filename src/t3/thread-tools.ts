@@ -37,7 +37,7 @@ const SEARCH =
 	'Search every thread\'s messages (full text). Also what was done: tool calls, and compaction summaries. A word matches words that start with it; threads with every word come first, then those with some; "in quotes" is an exact phrase. Up to three hits a thread, each with its time, kind and `entry`: read around it with thread_log. threadId: every hit in one thread. after/before: ISO dates. Lexical: try the other language and other words before giving up.';
 const LOG =
 	"Read a thread's log around a point: every message, tool call and tool result in order, as written. at: an `entry` from thread_search (default: the newest); before/after: how many entries around it; maxChars: per entry. Reading never starts anything.";
-const LIST = 'List threads, newest first. parent: "self" lists your children; status filters active or idle ones. before/after: ISO dates, by last activity; page with before.';
+const LIST = 'List threads, newest first. parent: "self" lists your children. before/after: ISO dates, by last activity; page with before.';
 const CANCEL = "Stop a thread's work, its queued messages and (by default) its children's work. You will not get reports for threads you stopped.";
 
 const prompt = object({
