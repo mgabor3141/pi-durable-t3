@@ -100,18 +100,18 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 	// A call's Stop arrives on `context.abortSignal`; a wait passes it on, so a stopped run does not wait for its child.
 	// `output`: the schema of the value, which a script gets as an object; the text is that value as JSON. An error has
 	// only its text, which a script's call rejects with.
-	const tool = <I>(name: string, description: string, parameters: ToolSchema, writes: boolean, run: (caller: string | undefined, input: I, api: Api, signal: AbortSignal | undefined) => Promise<unknown> | unknown, output?: object): ToolRegistration =>
+	const tool = <I>(name: string, description: string, parameters: ToolSchema, writes: boolean, run: (caller: string | undefined, input: I, api: Api, signal: AbortSignal | undefined) => Promise<unknown> | unknown, output: object): ToolRegistration =>
 		({
 			name,
 			description,
 			parameters,
-			...(output === undefined ? {} : { structuredOutputSchema: output }),
+			structuredOutputSchema: output,
 			callers,
 			replay: "safe",
 			async execute(args: unknown, api: Api, context: Context) {
 				const answer = (value: unknown, isError = false) => {
 					const text = JSON.stringify(value);
-					return { output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : output === undefined ? {} : { structuredOutput: JSON.parse(text) }) };
+					return { output: [{ type: "text" as const, text }], ...(isError ? { isError: true } : { structuredOutput: JSON.parse(text) }) };
 				};
 				try {
 					const input = { ...(args as Record<string, unknown>) };
