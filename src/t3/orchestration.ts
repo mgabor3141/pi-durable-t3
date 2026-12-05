@@ -44,6 +44,9 @@ import { messageOf } from "../host-errors.ts";
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
 export class ThreadToolError extends Error {}
 
+/** The most characters of entries one `thread_log` call returns, as T3's `t3_thread_read` caps a page at 30,000 bytes. */
+const LOG_BUDGET = 30_000;
+
 /** How deep children may nest under a thread that is not a child, and how many may be busy under one parent. */
 export const MAX_DEPTH = 3;
 export const MAX_ACTIVE_CHILDREN = 10;
@@ -538,6 +541,37 @@ export class Orchestration {
 		const parts = read.reports.map((entry) => `=== exchange ${entry.ordinal} (${entry.verdict}) ===\n${entry.text}`);
 		if (read.earlier > 0) parts.unshift(`[${read.earlier} earlier exchange${read.earlier === 1 ? "" : "s"}; pass before: ${read.reports[0]?.ordinal} to read them]`);
 		return { threadId, title: projection.thread.title, text: parts.join("\n\n") || "[No exchanges yet]", earlier: read.earlier, oldestOrdinal: read.reports[0]?.ordinal ?? null };
+	}
+
+	/**
+	 * A window of a thread's log (`thread-log.ts`): `before` entries before `at` (default: the newest entry), and the
+	 * entry at it with `after` more. Each text and call is cut at `maxChars`, and one call holds at most
+	 * `LOG_BUDGET` characters (at least one entry), as T3's thread read caps a page; what did not fit is `later`.
+	 */
+	async log(input: { readonly threadId: string; readonly at?: number; readonly before?: number; readonly after?: number; readonly maxChars?: number }) {
+		const threadId = input.threadId;
+		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(`No thread ${threadId}.`);
+		const title = this.#bridge.threadRecord(threadId)?.title ?? "";
+		const count = (value: number | undefined, fallback: number) => Math.min(50, Math.max(0, Math.floor(value ?? fallback)));
+		const [before, after] = [count(input.before, 2), count(input.after, 8)];
+		const maxChars = Math.min(50_000, Math.max(1, Math.floor(input.maxChars ?? 2_000)));
+		const at = input.at ?? (await this.#bridge.threadLog(threadId, { order: "descending" }, 1))[0]?.entry;
+		if (at === undefined) return { threadId, title, entries: [], earlier: false, later: false };
+		// One more each way says whether there is more.
+		const earlier = await this.#bridge.threadLog(threadId, { maxEntryId: at - 1, order: "descending" }, before + 1);
+		const later = await this.#bridge.threadLog(threadId, { minEntryId: at, order: "ascending" }, after + 2);
+		const window = [...earlier.slice(0, before).reverse(), ...later.slice(0, after + 1)];
+		const entries = [];
+		let total = 0;
+		for (const { entry, at: time, kind, tool, error, text, calls } of window) {
+			const shownCalls = calls?.map((call) => ({ tool: call.tool, input: call.input.slice(0, maxChars) }));
+			const chars = Math.min(text.length, maxChars) + (shownCalls ?? []).reduce((sum, call) => sum + call.input.length, 0);
+			if (entries.length > 0 && total + chars > LOG_BUDGET) break;
+			total += chars;
+			const cut = text.length + (calls ?? []).reduce((sum, call) => sum + call.input.length, 0) - chars;
+			entries.push({ entry, at: time === null ? null : new Date(time).toISOString(), kind, ...(tool === undefined ? {} : { tool }), ...(error === undefined ? {} : { error }), text: text.slice(0, maxChars), ...(shownCalls === undefined ? {} : { calls: shownCalls }), ...(cut > 0 ? { cut } : {}) });
+		}
+		return { threadId, title, entries, earlier: earlier.length > before, later: later.length > after + 1 || entries.length < window.length };
 	}
 
 	async search(query: string, limit = 20) {

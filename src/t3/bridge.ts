@@ -44,6 +44,7 @@ import type { TextGenerationModel } from "./title-thread.ts";
 import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, PROVIDER_INSTANCE_ID, SILENT_REPLY } from "./projection.ts";
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
 import { USER_ENTRY_KINDS } from "./runs.ts";
+import { type LogEntry, logEntry } from "./thread-log.ts";
 import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { HostError, messageOf } from "../host-errors.ts";
 import { undoTarget } from "./undo.ts";
@@ -1142,6 +1143,26 @@ export class Bridge {
 		const entry = (await conversation.entries({ minEntryId: input.assistant, maxEntryId: input.assistant }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
 		const call = (entry?.model ?? []).flatMap((message) => (message.role === "assistant" ? message.content : [])).find((block) => block.type === "toolCall" && block.id === callId);
 		return call?.type === "toolCall" ? { name: call.name, taskId: slot.taskId, arguments: call.arguments } : undefined;
+	}
+
+	/** Up to `count` entries of `threadId`'s log (`logEntry`), in `query`'s order within its ids. Read through the live
+	 * head (pi-durable's fork-aware history), so an entry an undo took back is not there. */
+	async threadLog(threadId: string, query: { readonly minEntryId?: number; readonly maxEntryId?: number; readonly order: "ascending" | "descending" }, count: number): Promise<(LogEntry & { readonly entry: number })[]> {
+		const head = this.#thread(threadId)?.head;
+		const conversation = head === undefined ? undefined : await this.#store.harness.conversation(head as ConversationId, BACKGROUND_CONTEXT);
+		const found: (LogEntry & { readonly entry: number })[] = [];
+		if (conversation === undefined || count <= 0) return found;
+		let cursor: Parameters<typeof conversation.entries>[2];
+		do {
+			const page = await conversation.entries(query as Parameters<typeof conversation.entries>[0], 50, cursor, BACKGROUND_CONTEXT);
+			for (const record of page.items as unknown as readonly EntryRecord[]) {
+				const shown = logEntry(record);
+				if (shown !== undefined) found.push({ entry: record.id, ...shown });
+				if (found.length === count) return found;
+			}
+			cursor = page.next;
+		} while (cursor !== undefined);
+		return found;
 	}
 
 	/** A thread's shell: its sidebar row, current whether or not the thread is open. */

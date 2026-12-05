@@ -1,5 +1,5 @@
 // The thread tools, for an agent that runs in the same process as the bridge (`orchestration.ts`): `thread_prompt`,
-// `thread_wait`, `thread_read`, `thread_search`, `thread_list`, `thread_cancel`. A call acts as the thread its own
+// `thread_wait`, `thread_read`, `thread_search`, `thread_log`, `thread_list`, `thread_cancel`. A call acts as the thread its own
 // conversation is the head of. Writes are safe to replay after a crash: a call without a `clientRequestId` uses its own
 // call id, so a replay is answered with what the first run did.
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
@@ -34,6 +34,8 @@ const WAIT =
 	'Wait until threads settle and get their reports, with the worst verdict among them. A thread that is not working answers with its latest exchange at once. A child of yours that asks a question is blocked until you answer, so it ends the whole wait (its report is active, with "pendingRequestIds"): answer with t3_pending_request, or ask the user first, and wait again. Waiting never affects the threads.';
 const READ = "Read a thread's exchanges (the prompt, the messages that entered it, its tool-call count and answer), newest last; your own thread when no threadId is named, back past any compaction. last: how many (default 1); before: an exchange number, to page back. Reading never starts anything.";
 const SEARCH = "Search every thread's messages (full text). Returns threads with a matching snippet; read one with thread_read.";
+const LOG =
+	"Read a thread's log around a point: every message, tool call and tool result in order, as written. at: an `entry` from thread_search (default: the newest); before/after: how many entries around it; maxChars: per entry. Reading never starts anything.";
 const LIST = 'List threads, newest first. parent: "self" lists your children; status filters active or idle ones.';
 const CANCEL = "Stop a thread's work, its queued messages and (by default) its children's work. You will not get reports for threads you stopped.";
 
@@ -56,6 +58,7 @@ const prompt = object({
 const wait = object({ threadIds: arr(str(), { minItems: 1, maxItems: 20 }), timeoutMs: opt(num({ description: "Default: until they settle" })) });
 const read = object({ threadId: opt(str()), last: opt(num()), before: opt(num()) });
 const search = object({ query: str(), limit: opt(num()) });
+const log = object({ threadId: str(), at: opt(num()), before: opt(num()), after: opt(num()), maxChars: opt(num()) });
 const list = object({
 	parent: opt(str({ description: 'A thread id, or "self"' })),
 	status: opt(union([literal("active"), literal("idle")])),
@@ -72,6 +75,17 @@ const promptOutput = object({ threadId: str(), notify: bool(), title: opt(str())
 const waitOutput = object({ verdict, reports: arr(reportOutput) });
 const readOutput = object({ threadId: str(), title: str(), text: str(), earlier: int(), oldestOrdinal: nullable(int()) });
 const searchOutput = object({ matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()) })) });
+const logEntryOutput = object({
+	entry: int(),
+	at: nullable(str()),
+	kind: union([literal("user"), literal("prompt"), literal("assistant"), literal("tool"), literal("summary")]),
+	tool: opt(str()),
+	error: opt(bool()),
+	text: str(),
+	calls: opt(arr(object({ tool: str(), input: str() }))),
+	cut: opt(int()),
+});
+const logOutput = object({ threadId: str(), title: str(), entries: arr(logEntryOutput), earlier: bool(), later: bool() });
 const listOutput = object({ threads: arr(object({ threadId: str(), title: str(), parentThreadId: nullable(str()), status: str(), updatedAt: str(), lastMessage: nullable(str()) })) });
 const cancelOutput = object({ stopped: arr(str()) });
 
@@ -135,6 +149,7 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 		}, waitOutput),
 		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input), readOutput),
 		tool<{ query: string; limit?: number }>("thread_search", SEARCH, search, false, async (_caller, input) => ({ matches: await orchestration.search(input.query, input.limit) }), searchOutput),
+		tool<Parameters<Orchestration["log"]>[0]>("thread_log", LOG, log, false, (_caller, input) => orchestration.log(input), logOutput),
 		tool<{ parent?: string; status?: "active" | "idle"; projectId?: string; limit?: number }>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
 		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true), cancelOutput),
 	];

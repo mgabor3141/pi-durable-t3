@@ -180,6 +180,52 @@ it("an agent's thread_search finds an archived subagent child by the prompt an a
 	expect(found.matches.find((match) => match.threadId === started!.threadId)).toMatchObject({ snippet: "What is 7+8? Count the zebrafish." });
 });
 
+/** Write entries into thread `threadId`'s head as a turn leaves them, and give their ids. */
+async function writeEntries(f: Awaited<ReturnType<typeof setup>>["f"], head: number, entries: readonly object[]): Promise<number[]> {
+	return f.harness.commit(async (tx) => {
+		const ids: number[] = [];
+		for (const entry of entries) ids.push((await tx.appendEntry(head as never, entry as never)).id as number);
+		return ids;
+	}, BACKGROUND_CONTEXT);
+}
+
+it("thread_log reads a thread's log around an entry: a tool call and its result, cut and read whole; an entry an undo took back is gone", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f } = await setup();
+	const head = bridge.threadRecord("a")!.head;
+	const t = Date.UTC(2026, 0, 2);
+	const [user, call, result, answer] = await writeEntries(f, head, [
+		{ kind: "pi.system", model: [{ role: "user", content: "the system prompt", timestamp: t - 1 }] },
+		{ kind: "pi.user", model: [{ role: "user", content: [{ type: "text", text: "Run the tests" }, { type: "text", text: "<memories>hidden</memories>", hidden: true }], timestamp: t }] },
+		{ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: "a guess" }, { type: "text", text: "Running them." }, { type: "toolCall", id: "c1", name: "bash", arguments: { command: "npm test" } }], timestamp: t + 1 }] },
+		{ kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: `${"x".repeat(3_000)} 3 failed` }], isError: true, timestamp: t + 2 }] },
+		{ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "Three tests failed." }], timestamp: t + 3 }] },
+	]).then((ids) => ids.slice(1));
+
+	const around = await orchestration.log({ threadId: "a", at: call!, before: 1, after: 1 });
+	expect(around).toEqual({
+		threadId: "a",
+		title: "Parent",
+		entries: [
+			{ entry: user, at: new Date(t).toISOString(), kind: "user", text: "Run the tests" },
+			{ entry: call, at: new Date(t + 1).toISOString(), kind: "assistant", text: "Running them.", calls: [{ tool: "bash", input: '{"command":"npm test"}' }] },
+			{ entry: result, at: new Date(t + 2).toISOString(), kind: "tool", tool: "bash", error: true, text: "x".repeat(2_000), cut: 1_009 },
+		],
+		earlier: false,
+		later: true,
+	});
+	// The long result whole, alone; by default the newest entries.
+	expect((await orchestration.log({ threadId: "a", at: result!, before: 0, after: 0, maxChars: 50_000 })).entries).toEqual([expect.objectContaining({ entry: result, text: `${"x".repeat(3_000)} 3 failed` })]);
+	const newest = await orchestration.log({ threadId: "a" });
+	expect(newest.entries.map((entry) => entry.entry)).toEqual([call, result, answer]);
+	expect(newest).toMatchObject({ earlier: true, later: false });
+
+	// Undone: the thread's head no longer holds the turn, and neither does its log.
+	const undone = await f.threads.rewind({ threadId: "a", expectedHead: head, entryId: user!, requestId: "undo" });
+	await until("the head moved", () => bridge.threadRecord("a")!.head === undone);
+	expect((await orchestration.log({ threadId: "a", at: call! })).entries).toEqual([]);
+	await expect(orchestration.log({ threadId: "nope" })).rejects.toThrow("No thread nope.");
+});
+
 it("a child started without waiting reports back into its parent, which wakes for it", { timeout: 60_000 }, async () => {
 	const { bridge, ask, settled } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: {}, message: "What is 5+5?", wait: false } });
@@ -256,6 +302,7 @@ it("a script gets each thread tool's value as an object, the same the model read
 		`out.wait = await tools.thread_wait({ threadIds: ["${child}"] });`,
 		`out.read = await tools.thread_read({ threadId: "${child}" });`,
 		'out.search = await tools.thread_search({ query: "1+1" });',
+		`out.log = await tools.thread_log({ threadId: "${child}", at: 0, after: 1 });`,
 		`out.cancel = await tools.thread_cancel({ threadId: "${child}" });`,
 		'try { await tools.thread_read({ threadId: "nope" }); } catch (error) { out.refused = error.message; }',
 		"text(JSON.stringify(out));",
@@ -272,6 +319,7 @@ it("a script gets each thread tool's value as an object, the same the model read
 	expect(script.read).toMatchObject({ threadId: child, title: "Child", earlier: 1, text: expect.stringContaining("[AGENT]: 4") });
 	// The script's own text is a match too.
 	expect(script.search.matches).toContainEqual({ threadId: child, title: "Child", snippet: "What is 1+1?", at: expect.any(String) });
+	expect(script.log).toEqual({ threadId: child, title: "Child", entries: [expect.objectContaining({ kind: "prompt", text: "What is 1+1?" }), expect.objectContaining({ kind: "assistant", text: "2" })], earlier: false, later: true });
 	expect(script.cancel).toEqual({ stopped: [] });
 	expect(script.refused).toBe(JSON.stringify({ error: "No thread nope." }));
 });
