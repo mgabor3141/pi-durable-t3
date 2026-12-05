@@ -57,7 +57,7 @@ const prompt = object({
 });
 const wait = object({ threadIds: arr(str(), { minItems: 1, maxItems: 20 }), timeoutMs: opt(num({ description: "Default: until they settle" })) });
 const read = object({ threadId: opt(str()), last: opt(num()), before: opt(num()) });
-const searchKind = union([literal("user"), literal("prompt"), literal("assistant")]);
+const searchKind = union([literal("user"), literal("prompt"), literal("assistant"), literal("summary")]);
 const search = object({ query: str(), threadId: opt(str()), after: opt(str()), before: opt(str()), kinds: opt(arr(searchKind)), limit: opt(num()), offset: opt(num()) });
 const log = object({ threadId: str(), at: opt(num()), before: opt(num()), after: opt(num()), maxChars: opt(num()) });
 const list = object({

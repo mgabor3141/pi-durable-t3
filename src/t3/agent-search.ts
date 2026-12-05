@@ -13,11 +13,26 @@
 //               same snippet are one, the newest: a scheduled task that says the same thing every day is one row.
 //   filters   — one thread (then every row of it, oldest first after more words, paged by rows), a time range, kinds.
 import { foldSearchQuery, messageMatcher, messageSearchTokens, rankMessageMatches } from "@t3tools/shared/paletteSearch";
-import { buildSearchSnippet, type SearchCandidate } from "./thread-search.ts";
+import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
+import type { EntryRecord } from "./model-types.ts";
+import { firstMessage } from "./runs.ts";
+import { buildSearchSnippet, type SearchCandidate, textOf } from "./thread-search.ts";
 
 /** `user`: a person's message; `prompt`: a user-role message an agent, a child's report or a scheduled task wrote;
- * `assistant`: the agent's text. */
-export type SearchKind = "user" | "prompt" | "assistant";
+ * `assistant`: the agent's text; `summary`: a compaction's summary. */
+export type SearchKind = "user" | "prompt" | "assistant" | "summary";
+
+/** A compaction's summary, which only an agent's search looks in: T3 has no such message. */
+export interface SummaryCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {
+	readonly source: "summary";
+}
+
+/** A compaction's summary as a candidate, its text as `thread_log` shows it; `undefined` for any other entry. */
+export function summaryCandidate(entry: EntryRecord, threadId: string, projectId: string): SummaryCandidate | undefined {
+	const message = entry.kind === "pi.compaction" ? firstMessage(entry) : undefined;
+	if (message?.role !== "user") return undefined;
+	return { threadId, projectId, source: "summary", text: withoutWebhookUrlToken(textOf(message.content)), messageCreatedAt: message.timestamp ?? null, entryId: entry.id };
+}
 
 /** One row of an agent's search. `at`: the entry's time in ms; `hits`: how many of the thread's entries matched. */
 export interface AgentSearchMatch {
@@ -34,7 +49,9 @@ const HIT_LIMIT = 2000;
 /** The rows one thread shows. */
 const THREAD_ROWS = 3;
 
-const kindOf = (candidate: SearchCandidate): SearchKind => (candidate.source === "assistant" ? "assistant" : candidate.byAgent === true ? "prompt" : "user");
+type Candidate = SearchCandidate | SummaryCandidate;
+
+const kindOf = (candidate: Candidate): SearchKind => (candidate.source === "assistant" || candidate.source === "summary" ? candidate.source : "byAgent" in candidate && candidate.byAgent === true ? "prompt" : "user");
 
 /** What a search looks in: one thread, entries written at or after `after` and before `before` (ms), these kinds. */
 export interface AgentSearchFilter {
@@ -46,16 +63,16 @@ export interface AgentSearchFilter {
 
 /** Search `candidates` for `query`: the threads from `offset` on, at most `limit`, each with its best rows; with
  * `threadId`, that thread's rows from `offset` on, oldest first. `more` when some are left. */
-export function searchForAgent(candidates: readonly SearchCandidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
+export function searchForAgent(candidates: readonly Candidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
 	const tokens = messageSearchTokens(query);
 	if (tokens.long.length === 0) return { matches: [], more: false };
 	// `words`: how many of the query's words the entry holds.
-	type Hit = { readonly row: SearchCandidate; readonly quality: number; readonly words: number; readonly snippet: string };
+	type Hit = { readonly row: Candidate; readonly quality: number; readonly words: number; readonly snippet: string };
 	const { threadId, after, before, kinds } = options;
 	// An entry with no time is outside every range.
 	const inRange = (at: number | null) => (after === undefined && before === undefined) || (at !== null && at >= (after ?? -Infinity) && at < (before ?? Infinity));
 	const wanted = candidates.filter((row) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt));
-	const newest = (left: { row: SearchCandidate }, right: { row: SearchCandidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
+	const newest = (left: { row: Candidate }, right: { row: Candidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
 	const pass = (match: (text: string) => { readonly quality: number; readonly offset: number; readonly words: number } | null): Hit[] =>
 		wanted
 			.flatMap((row) => {

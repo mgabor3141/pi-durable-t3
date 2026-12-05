@@ -232,6 +232,10 @@ describe("Threads.search", () => {
 		expect((await threads.search("aardvark", 50)).map((hit) => hit.source)).toEqual(["assistant"]);
 		expect((await threads.search("quokka", 50)).map((hit) => hit.snippet)).toEqual(["then, the quokka"]);
 		expect(await threads.search("earlier work", 50), "a summary is not a message").toEqual([]);
+		// An agent's search finds it, as a summary.
+		const summary = (await threads.searchForAgent("earlier work", { limit: 10, offset: 0 })).matches;
+		expect(summary).toEqual([expect.objectContaining({ threadId: "t", kind: "summary", snippet: "<summary>earlier work</summary>" })]);
+		expect((await threads.searchForAgent("earlier work", { limit: 10, offset: 0, kinds: ["user", "assistant"] })).matches).toEqual([]);
 	});
 
 	it("searches that overlap read each message once", async () => {
