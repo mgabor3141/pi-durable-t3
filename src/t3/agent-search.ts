@@ -17,9 +17,10 @@ import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import type { EntryRecord } from "./model-types.ts";
 import { firstMessage } from "./runs.ts";
 import { buildSearchSnippet, type SearchCandidate, textOf } from "./thread-search.ts";
+import { logEntry } from "./thread-log.ts";
 
 /** `user`: a person's message; `prompt`: a user-role message an agent, a child's report or a scheduled task wrote;
- * `assistant`: the agent's text; `summary`: a compaction's summary. */
+ * `assistant`: the agent's text and tool calls; `summary`: a compaction's summary. */
 export type SearchKind = "user" | "prompt" | "assistant" | "summary";
 
 /** A compaction's summary, which only an agent's search looks in: T3 has no such message. */
@@ -34,10 +35,12 @@ export function summaryCandidate(entry: EntryRecord, threadId: string, projectId
 	return { threadId, projectId, source: "summary", text: withoutWebhookUrlToken(textOf(message.content)), messageCreatedAt: message.timestamp ?? null, entryId: entry.id };
 }
 
-/** One row of an agent's search. `at`: the entry's time in ms; `hits`: how many of the thread's entries matched. */
+/** One row of an agent's search. `at`: the entry's time in ms; `hits`: how many of the thread's entries matched;
+ * `tool`: a tool call's tool. */
 export interface AgentSearchMatch {
 	readonly threadId: string;
 	readonly kind: SearchKind;
+	readonly tool?: string;
 	readonly snippet: string;
 	readonly at: number | null;
 	readonly entry: number;
@@ -49,9 +52,26 @@ const HIT_LIMIT = 2000;
 /** The rows one thread shows. */
 const THREAD_ROWS = 3;
 
-type Candidate = SearchCandidate | SummaryCandidate;
+/** One of an answer's tool calls, which only an agent's search looks in: its tool's name and its arguments. */
+export interface CallCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {
+	readonly source: "call";
+	readonly tool: string;
+}
 
-const kindOf = (candidate: Candidate): SearchKind => (candidate.source === "assistant" || candidate.source === "summary" ? candidate.source : "byAgent" in candidate && candidate.byAgent === true ? "prompt" : "user");
+/** How much of a call search reads: a script or a file's content can be long, and its start says what it did. */
+const CALL_CHARS = 2_000;
+
+/** An answer's tool calls as candidates, each its tool's name and its arguments as `thread_log` shows them, cut at
+ * `CALL_CHARS`; none for any other entry. */
+export function callCandidates(entry: EntryRecord, threadId: string, projectId: string): CallCandidate[] {
+	const shown = logEntry(entry);
+	if (shown?.kind !== "assistant") return [];
+	return (shown.calls ?? []).map((call) => ({ threadId, projectId, source: "call", tool: call.tool, text: `${call.tool} ${call.input}`.slice(0, CALL_CHARS), messageCreatedAt: shown.at, entryId: entry.id }));
+}
+
+type Candidate = SearchCandidate | SummaryCandidate | CallCandidate;
+
+const kindOf = (candidate: Candidate): SearchKind => (candidate.source === "call" ? "assistant" : candidate.source === "assistant" || candidate.source === "summary" ? candidate.source : "byAgent" in candidate && candidate.byAgent === true ? "prompt" : "user");
 
 /** What a search looks in: one thread, entries written at or after `after` and before `before` (ms), these kinds. */
 export interface AgentSearchFilter {
@@ -122,7 +142,7 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 		if (rows === undefined) byThread.set(hit.row.threadId, [hit]);
 		else rows.push(hit);
 	}
-	const match = (hit: Hit, hits: number): AgentSearchMatch => ({ threadId: hit.row.threadId, kind: kindOf(hit.row), snippet: hit.snippet, at: hit.row.messageCreatedAt, entry: hit.row.entryId, hits });
+	const match = (hit: Hit, hits: number): AgentSearchMatch => ({ threadId: hit.row.threadId, kind: kindOf(hit.row), ...(hit.row.source === "call" ? { tool: hit.row.tool } : {}), snippet: hit.snippet, at: hit.row.messageCreatedAt, entry: hit.row.entryId, hits });
 	if (threadId !== undefined) {
 		const rows = (byThread.get(threadId) ?? []).toSorted((left, right) => right.words - left.words || newest(right, left));
 		return { matches: rows.slice(options.offset, enough).map((hit) => match(hit, hits.get(threadId)!)), more: rows.length > enough };

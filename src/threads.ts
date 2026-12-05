@@ -36,7 +36,7 @@ import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts
 import { shownPromptSections } from "./t3/queued-commands.ts";
 import { scheduledTaskOf } from "./t3/scheduled-message.ts";
 import type { Message } from "@earendil-works/pi-ai";
-import { type AgentSearchFilter, searchForAgent, type SummaryCandidate, summaryCandidate } from "./t3/agent-search.ts";
+import { type AgentSearchFilter, type CallCandidate, callCandidates, searchForAgent, type SummaryCandidate, summaryCandidate } from "./t3/agent-search.ts";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
 import { type ProjectRegistry, projectsInCommit } from "./registry.ts";
@@ -485,13 +485,13 @@ export class Threads {
 	 * chats too, and every message but the web app's attachment-only placeholder, from the same reads T3's search keeps.
 	 */
 	async searchForAgent(query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }): Promise<ReturnType<typeof searchForAgent>> {
-		const candidates: (SearchCandidate | SummaryCandidate)[] = [];
+		const candidates: (SearchCandidate | SummaryCandidate | CallCandidate)[] = [];
 		const heads = new Set<number>();
 		for (const thread of await this.list()) {
 			heads.add(thread.head);
 			if (options.threadId !== undefined && thread.threadId !== options.threadId) continue;
 			const read = await this.#searchable(thread);
-			candidates.push(...(read?.candidates ?? []), ...(read?.summaries ?? []));
+			candidates.push(...(read?.candidates ?? []), ...(read?.summaries ?? []), ...(read?.calls ?? []));
 		}
 		this.#forget(heads);
 		return searchForAgent(candidates, query, options, Date.now());
@@ -505,7 +505,7 @@ export class Threads {
 	/** The characters search keeps of the threads it has read (the memory log). */
 	searchChars(): number {
 		let chars = 0;
-		for (const read of this.#searched.values()) for (const list of [read.candidates, read.summaries]) for (const candidate of list) chars += candidate.text.length;
+		for (const read of this.#searched.values()) for (const list of [read.candidates, read.summaries, read.calls]) for (const candidate of list) chars += candidate.text.length;
 		return chars;
 	}
 
@@ -514,12 +514,12 @@ export class Threads {
 	 * the ones written since the last. The whole transcript, not the model's context: T3 searches every message, and a
 	 * compaction takes none of them out of what the thread shows.
 	 */
-	readonly #searched = new Map<number, { last: EntryId | undefined; candidates: SearchCandidate[]; summaries: SummaryCandidate[] }>();
+	readonly #searched = new Map<number, { last: EntryId | undefined; candidates: SearchCandidate[]; summaries: SummaryCandidate[]; calls: CallCandidate[] }>();
 
-	async #searchable(thread: Thread): Promise<{ candidates: readonly SearchCandidate[]; summaries: readonly SummaryCandidate[] } | undefined> {
+	async #searchable(thread: Thread): Promise<{ candidates: readonly SearchCandidate[]; summaries: readonly SummaryCandidate[]; calls: readonly CallCandidate[] } | undefined> {
 		const conversation = await this.#harness.conversation(thread.head as ConversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) return undefined;
-		const read = this.#searched.get(thread.head) ?? { last: undefined, candidates: [], summaries: [] };
+		const read = this.#searched.get(thread.head) ?? { last: undefined, candidates: [], summaries: [], calls: [] };
 		this.#searched.set(thread.head, read);
 		// The thread's project as it is now: a move keeps the head (T3's search joins the thread's current row).
 		if (read.candidates.some((candidate) => candidate.projectId !== thread.projectId)) read.candidates = read.candidates.map((candidate) => ({ ...candidate, projectId: thread.projectId }));
@@ -535,6 +535,7 @@ export class Threads {
 				if (candidate !== undefined) read.candidates.push(candidate);
 				const summary = candidate === undefined ? summaryCandidate(entry, thread.threadId, thread.projectId) : undefined;
 				if (summary !== undefined) read.summaries.push(summary);
+				read.calls.push(...callCandidates(entry, thread.threadId, thread.projectId));
 			}
 			cursor = page.next;
 		} while (cursor !== undefined);

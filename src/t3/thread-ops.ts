@@ -36,7 +36,7 @@ import { formatThreadLink, hasThreadLinks, parseThreadLinkHref, threadLinkCandid
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type ProviderInteractionMode, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
-import { WITHHELD, withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
+import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import * as DateTime from "effect/DateTime";
 import type { Bridge } from "./bridge.ts";
 import { pendingQuestions } from "./child-questions.ts";
@@ -57,6 +57,7 @@ import type {
 } from "@t3tools/contracts";
 import type { Logger } from "./logging.ts";
 import { isSnoozed } from "./sidebar.ts";
+import { withoutWebhookSigningSecret } from "./thread-log.ts";
 
 /** Who is calling: the thread the call comes from, or the MCP client that signed in over OAuth (`./mcp-oauth.ts`) with
  * the access the user approved, and the narrower modes it asked for on this request (T3's `narrowedTo`, from
@@ -252,17 +253,6 @@ export function settleVerdict(projection: Pick<OrchestrationV2ThreadProjection, 
 /** An id for one operation of one request, stable across a retry with the same `clientRequestId` (T3's `stableCommandId`). */
 const stableId = (...parts: readonly (string | number | undefined)[]) =>
 	createHash("sha256").update(parts.map((part) => String(part ?? "")).join("\0")).digest("base64url").slice(0, 24);
-
-/** T3 0.1.12's `withoutWebhookSigningSecret`: a tool call's webhook signing secret (`schedule_task`'s
- * `schedule.signature.secret`), withheld from a read. */
-export function withoutWebhookSigningSecret(toolInput: unknown): unknown {
-	const record = (value: unknown) => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined);
-	const input = record(toolInput);
-	const schedule = record(input?.["schedule"]);
-	const signature = record(schedule?.["signature"]);
-	if (typeof signature?.["secret"] !== "string") return toolInput;
-	return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
-}
 
 /** T3's `turnItemText`: what a timeline item says, as text. */
 function turnItemText(item: OrchestrationV2TurnItem): string | null {

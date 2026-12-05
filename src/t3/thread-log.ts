@@ -3,11 +3,22 @@
 // Not shown: system entries (the whole prompt), reasoning (the provider's, and sometimes encrypted), hidden blocks (what
 // the host adds for the model, such as a message's context) and images. A webhook URL's token and a tool call's webhook
 // signing secret are withheld, as T3's reads withhold them.
-import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
+import { WITHHELD, withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import type { EntryRecord } from "./model-types.ts";
 import { authorOf, firstMessage } from "./runs.ts";
 import { textOf } from "./thread-search.ts";
-import { withoutWebhookSigningSecret } from "./thread-ops.ts";
+
+/** T3 0.1.12's `withoutWebhookSigningSecret`: a tool call's webhook signing secret (`schedule_task`'s
+ * `schedule.signature.secret`), withheld from a read. Here, not in `thread-ops.ts`, so that the threads
+ * layer's search can use it (`agent-search.ts`) without importing the bridge. */
+export function withoutWebhookSigningSecret(toolInput: unknown): unknown {
+	const record = (value: unknown) => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined);
+	const input = record(toolInput);
+	const schedule = record(input?.["schedule"]);
+	const signature = record(schedule?.["signature"]);
+	if (typeof signature?.["secret"] !== "string") return toolInput;
+	return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
+}
 
 /** `user`: a person's message; `prompt`: a user-role message an agent, a child's report or a scheduled task wrote;
  * `assistant`: the agent's text and tool calls; `tool`: a tool's result; `summary`: a compaction's summary. */

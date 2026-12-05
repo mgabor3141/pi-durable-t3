@@ -238,6 +238,23 @@ describe("Threads.search", () => {
 		expect((await threads.searchForAgent("earlier work", { limit: 10, offset: 0, kinds: ["user", "assistant"] })).matches).toEqual([]);
 	});
 
+	it("an agent's search finds a tool call by its tool's name and arguments, their first 2,000 characters, with a signing secret withheld; T3's does not", async () => {
+		const { threads, harness } = await makeThreads();
+		const thread = await threads.create({ threadId: "t", projectId: "p" });
+		const call = (name: string, args: object) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: name, name, arguments: args }], timestamp: 1000 }] });
+		await harness.commit(async (tx) => {
+			await tx.appendEntry(thread.head as never, call("bash", { command: "ssh unraid parity-check" }) as never);
+			await tx.appendEntry(thread.head as never, call("write", { path: "notes.md", content: `${"x ".repeat(1_500)}farpastthecut` }) as never);
+			await tx.appendEntry(thread.head as never, call("schedule_task", { title: "deploy", schedule: { type: "webhook", signature: { secret: "s3cretvalue" } } }) as never);
+		}, BACKGROUND_CONTEXT);
+		const agent = async (query: string) => (await threads.searchForAgent(query, { limit: 10, offset: 0 })).matches;
+		expect(await agent("unraid parity")).toEqual([expect.objectContaining({ threadId: "t", kind: "assistant", tool: "bash", snippet: 'bash {"command":"ssh unraid parity-check"}' })]);
+		expect(await threads.search("unraid", 50), "T3 searches messages only").toEqual([]);
+		expect(await agent("farpastthecut")).toEqual([]);
+		expect(await agent("s3cretvalue")).toEqual([]);
+		expect(await agent("deploy")).toEqual([expect.objectContaining({ tool: "schedule_task", snippet: expect.stringContaining('"secret":"[withheld]"') })]);
+	});
+
 	it("searches that overlap read each message once", async () => {
 		const { threads, harness, model } = await makeThreads();
 		const thread = await createNamed(threads, harness, model)({ threadId: "t", projectId: "p" });

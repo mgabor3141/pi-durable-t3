@@ -597,7 +597,7 @@ export class Orchestration {
 			limit: Math.min(most, Math.max(1, Math.floor(input.limit ?? limit))),
 			offset: Math.max(0, Math.floor(input.offset ?? 0)),
 		});
-		const matches = found.matches.map((match) => ({ threadId: match.threadId, title: this.#bridge.threadRecord(match.threadId)?.title ?? "", snippet: match.snippet, at: match.at === null ? null : new Date(match.at).toISOString(), kind: match.kind, entry: match.entry, hits: match.hits }));
+		const matches = found.matches.map((match) => ({ threadId: match.threadId, title: this.#bridge.threadRecord(match.threadId)?.title ?? "", snippet: match.snippet, at: match.at === null ? null : new Date(match.at).toISOString(), kind: match.kind, ...(match.tool === undefined ? {} : { tool: match.tool }), entry: match.entry, hits: match.hits }));
 		return { matches, more: found.more };
 	}
 
