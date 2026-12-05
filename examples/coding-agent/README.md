@@ -49,8 +49,8 @@ The web app needs no setup: it comes with the package.
 
 The agent has the bridge's thread tools (`T3Attachment.threadTools`, installed in `src/host.ts` once the bridge is
 attached): `thread_prompt` starts a child thread or follows up on any thread, and waits for its report or gets it later
-as its next turn; `thread_wait`, `thread_read`, `thread_search`, `thread_list` and `thread_cancel` go with it, and T3's
-scheduled-task tools too. T3 shows a child as a subagent card in the run that started it, and the child as a full thread
+as its next turn; `thread_wait`, `thread_read`, `thread_search`, `thread_log`, `thread_list` and `thread_cancel` go with
+it, and T3's scheduled-task tools too. T3 shows a child as a subagent card in the run that started it, and the child as a full thread
 under its parent.
 
 ## Config
