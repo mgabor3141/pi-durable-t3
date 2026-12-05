@@ -243,7 +243,8 @@ it("thread_list lists by last activity, and pages to the end with before; after 
 	await until("the summaries", () => bridge.threadRecord("b")!.summary?.updatedAt === t + 1);
 	const pages: string[][] = [];
 	let before: string | undefined;
-	for (;;) {
+	// Bounded: a list that ignored `before` would page forever.
+	for (let n = 0; n < 5; n++) {
 		const page = orchestration.list(undefined, { limit: 1, ...(before === undefined ? {} : { before }) });
 		if (page.length === 0) break;
 		pages.push(page.map((row) => row.threadId));
