@@ -10,6 +10,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { renderToolOutputType } from "@earendil-works/pi-codemode/declarations";
 import { chromium, type Browser } from "playwright-core";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Threads } from "../src/threads.ts";
@@ -188,6 +189,14 @@ it("html_render outside a T3 thread, and a page T3 refuses, answer the agent wit
 	expect(await render.execute({ html: "<style>.a{height:100vh}</style>", title: "x", height: 100 }, api)).toMatchObject({ isError: true, output: [{ text: expect.stringMatching(/viewport height/) }] });
 	// Without a browser there is no html_preview.
 	expect((extension as unknown as { tools: { name: string }[] }).tools.map((tool) => tool.name)).toEqual(["html_render"]);
+});
+
+it("html_render's declaration, which describeTool shows a script, says what its value holds: measured heights are numbers", () => {
+	const extension = htmlToolsExtension({ threads: undefined as never, threadIdOf: async () => undefined, attachments: undefined as never, env, context: BACKGROUND_CONTEXT });
+	const render = (extension as unknown as { tools: { name: string; structuredOutputSchema: object }[] }).tools.find((tool) => tool.name === "html_render")!;
+	const declared = renderToolOutputType(render.structuredOutputSchema as never);
+	expect(declared).toContain("heights?: Array<Array<number>>;");
+	expect(declared).not.toContain("never");
 });
 
 it("a page is given inline or as an .html file in the environment, exactly one of the two (T3 0.1.9)", async () => {

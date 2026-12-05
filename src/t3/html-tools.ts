@@ -22,7 +22,7 @@ import {
 	previewHtml,
 } from "./html-render.ts";
 import { APP_HTML_RENDER_ENTRY } from "./runs.ts";
-import { arr, int, opt, str, tuple, union } from "@earendil-works/pi-schema";
+import { arr, int, opt, str, union } from "@earendil-works/pi-schema";
 import { literal, object } from "./schema.ts";
 import { messageOf } from "../host-errors.ts";
 
@@ -55,9 +55,10 @@ const previewParameters = object({
 	appearance: opt(union([literal("dark"), literal("light")], { description: "Default dark." })),
 });
 // What `html_render`'s text holds, as the value a script gets: the page's reference (its `heights`, [width, height], when a
-// browser measured it) and the line for the agent.
+// browser measured it) and the line for the agent. Each pair is a list, not a tuple: pi-codemode's declaration of a tuple
+// (`prefixItems`) shows `never`.
 const RENDER_RESULT_SCHEMA = object({
-	htmlRender: object({ attachmentId: str(), title: str(), height: int(), heights: opt(arr(tuple([int(), int()]))) }),
+	htmlRender: object({ attachmentId: str(), title: str(), height: int(), heights: opt(arr(arr(int(), { minItems: 2, maxItems: 2 }))) }),
 	message: str(),
 });
 const consoleMessage = object({ level: union([literal("log"), literal("info"), literal("warning"), literal("error")]), text: str() });
