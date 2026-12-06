@@ -500,6 +500,21 @@ it("reports a project's default model from the settings' override for it, and sc
 	]);
 });
 
+it("a title an agent gives keeps its first line that is not blank: schedule_task's, and a rename (T3 0.1.14)", { timeout: 60_000 }, async () => {
+	const { f, bridge } = await setup();
+	const tasks = new ScheduledTasks({ harness: f.harness, dispatch: scheduledTaskDispatch(bridge), log });
+	await tasks.load();
+	const ops = new ThreadOps(bridge, "env-1", log, tasks);
+	bridge.config.settings.update({ defaultModelSelection: { instanceId: "pi", model: "faux/everywhere" } } as never);
+	const schedule = { type: "interval", everyMs: 3_600_000 } as never;
+	const given = await ops.scheduleTask(client, { projectId: "p", title: "\n  Nightly check  \nmore", prompt: "x", schedule } as never);
+	expect(given.title).toBe("Nightly check");
+	expect((await ops.scheduleTask(client, { scheduledTaskId: given.scheduledTaskId, title: "Renamed\r\nsecond" } as never)).title).toBe("Renamed");
+	expect((await ops.scheduleTask(client, { projectId: "p", title: " \n ", prompt: "Derived", schedule } as never)).title).toBe("Derived");
+	await ops.update(client, { threadId: tid("b"), action: "rename", title: "First line\u2028second" } as never);
+	expect(bridge.threadShell("b").title).toBe("First line");
+});
+
 it("lists and reads a thread's pin and snooze as they are; an agent's pin lands at the top of Pinned (T3 0.1.11)", { timeout: 60_000 }, async () => {
 	const { bridge, ops } = await setup();
 	const listed = () => ops.list(client, { allProjects: true }).threads;

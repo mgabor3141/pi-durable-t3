@@ -123,6 +123,14 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
 	return end - 1 > offset ? end - 1 : end + 1;
 }
 
+/** T3 0.1.14's `firstLineTitle`: thread and scheduled-task lists render titles on one line, so a given title keeps its
+ * first line that is not blank. */
+const firstLineTitle = (title: string | undefined): string | undefined =>
+	title
+		?.split(/[\r\n\u2028\u2029]/)
+		.find((line) => line.trim().length > 0)
+		?.trim();
+
 /** T3 0.1.14's `textPageStart`: a page asked to start inside a surrogate pair starts at its first half. */
 function textPageStart(text: string | null, offset: number): number {
 	if (text === null || offset <= 0 || offset >= text.length) return offset;
@@ -745,7 +753,7 @@ export class ThreadOps {
 		const threadId = this.#target(caller, input.threadId);
 		this.#mayWrite(caller, threadId);
 		const commandId = `mcp-${stableId(namespaceOf(caller), input.clientRequestId ?? randomUUID(), "thread-update", input.action)}`;
-		const command = { type: "thread.metadata.update", commandId, threadId, ...(input.action === "rename" ? { title: input.title } : { regenerateTitle: true }) };
+		const command = { type: "thread.metadata.update", commandId, threadId, ...(input.action === "rename" ? { title: firstLineTitle(input.title) ?? input.title } : { regenerateTitle: true }) };
 		let sequence = 0;
 		try {
 			sequence = await dispatchCommand(this.#bridge, command as unknown as DispatchCommand, { createdBy: "agent", creationSource: "mcp" }, this.#log);
@@ -857,7 +865,7 @@ export class ThreadOps {
 			const task = await this.#upsert(
 				{
 					id: existing.id,
-					title: input.title ?? existing.title,
+					title: firstLineTitle(input.title) ?? existing.title,
 					prompt: input.prompt ?? existing.prompt,
 					enabled: input.enabled ?? existing.enabled,
 					schedule: input.schedule ?? existing.schedule,
@@ -893,7 +901,7 @@ export class ThreadOps {
 		const key = input.clientRequestId;
 		const task = await this.#upsert(
 			{
-				title: input.title ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task"),
+				title: firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task"),
 				prompt: input.prompt!,
 				enabled: input.enabled ?? true,
 				schedule: input.schedule!,
