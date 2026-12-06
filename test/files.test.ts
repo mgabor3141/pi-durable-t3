@@ -423,6 +423,19 @@ describe("search", () => {
 		expect((await files.searchEntries({ cwd: root, query: "src", limit: 5, kind: "directory" })).entries).toEqual([{ path: "src", kind: "directory" }]);
 	});
 
+	// T3 0.1.14's `PATH_QUERY_PREFIX_PATTERN` (searchRanking.ts): "A dot is only a prefix as "./" or "../"; ".github"
+	// and ".env" name dotfiles."
+	it("a leading dot names a dotfile; `./` and `../` are prefixes (T3 0.1.14)", async () => {
+		const { root, files } = await fixture();
+		await mkdir(join(root, ".github"));
+		await writeFile(join(root, ".github", "ci.yml"), "on: push");
+		await writeFile(join(root, "src", "github.ts"), "x");
+		const found = async (query: string) => (await files.searchEntries({ cwd: root, query, limit: 10, kind: "file" })).entries.map((entry) => entry.path);
+		expect(await found(".github")).toEqual([".github/ci.yml"]);
+		expect(await found("./src/app.ts")).toEqual(["src/app.ts"]);
+		expect(await found("@../src/github")).toEqual(["src/github.ts"]);
+	});
+
 	it("imageOnly keeps only the image extensions", async () => {
 		const { root, files } = await fixture();
 		await writeFile(join(root, "logo.png"), "png");

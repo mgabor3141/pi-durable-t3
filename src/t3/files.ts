@@ -29,6 +29,7 @@ import type {
 	ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 import { messageOf } from "../host-errors.ts";
 import { expandEnvHome } from "./browse.ts";
 import { type IgnoreFile, parseIgnoreFile } from "./t3-server.ts";
@@ -309,10 +310,11 @@ function isWholeWordRange(line: string, range: { start: number; end: number }): 
 	return leftIsBoundary && rightIsBoundary;
 }
 
-/** `normalizeSearchQuery(query, { trimLeadingPattern: /^[@./]+/ })`. */
+/** `normalizeSearchQuery(query, { trimLeadingPattern: PATH_QUERY_PREFIX_PATTERN })` (T3 0.1.14: "A dot is only a prefix
+ * as "./" or "../"; ".github" and ".env" name dotfiles."). */
 function normalizeSearchQuery(input: string): string {
 	const trimmed = input.trim();
-	return trimmed ? trimmed.replace(/^[@./]+/, "").toLowerCase() : "";
+	return trimmed ? trimmed.replace(PATH_QUERY_PREFIX_PATTERN, "").toLowerCase() : "";
 }
 
 function lineMatches(query: ContentQuery): { ranges: (line: string) => { start: number; end: number }[]; fallback?: string } {
