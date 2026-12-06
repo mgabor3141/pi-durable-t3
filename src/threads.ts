@@ -645,7 +645,8 @@ export class Threads {
 	/**
 	 * T3's `thread.workspace.move`, one commit: the thread's project and its head's `cwd`, the folder its next turn runs
 	 * in, change together. Refused as T3's decider refuses it: a thread that is no longer in the project the caller saw,
-	 * one that owes a turn, and a project that is gone (checked in the commit, as a create's is).
+	 * one archived or a subagent's, one that owes a turn, and a project that is gone (checked in the commit, as a
+	 * create's is).
 	 */
 	async moveWorkspace(input: { readonly threadId: string; readonly projectId: string; readonly cwd: string; readonly expectedProjectId: string }): Promise<void> {
 		const { conversationId: head } = await this.#headOf(input.threadId);
@@ -655,6 +656,7 @@ export class Threads {
 		await this.#commit(async (tx, writes) => {
 			const record = await writes.live(input.threadId);
 			if (record.projectId !== input.expectedProjectId || record.head !== head) throw hostError("workspace_changed", "The thread's workspace changed. Try again.");
+			if (record.archivedAt !== undefined || record.lineage.relationshipToParent === "subagent") throw hostError("not_movable", "Only active threads outside a subagent session can change workspace.");
 			if (await owedIn(tx, head)) throw hostError("turn_running", "Finish or stop the thread's current work before moving it.");
 			if (!(await projectsInCommit(tx)).some((project) => project.id === input.projectId)) throw hostError("unknown_project", "The destination project is unavailable.");
 			// T3 detaches the thread's provider sessions, so its next turn starts with a fresh prompt. Here the prompt the

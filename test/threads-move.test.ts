@@ -123,3 +123,12 @@ it("search names a moved thread's project as it is now, as T3's search reads the
 	expect((await threads.search("zebra", 10)).map((match) => match.projectId)).toEqual(["beta"]);
 	expect((await threads.search("zebra", 10, false, ["beta"])).map((match) => match.projectId)).toEqual(["beta"]);
 });
+
+it("the move's commit refuses an archived thread, as T3's decider does", async () => {
+	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }] });
+	await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "alpha" });
+	await f.threads.updateRecord("t", (record) => {
+		record.archivedAt = Date.now();
+	});
+	await expect(f.threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: f.projects[1]!.cwd, expectedProjectId: "alpha" })).rejects.toThrow("Only active threads outside a subagent session can change workspace.");
+});
