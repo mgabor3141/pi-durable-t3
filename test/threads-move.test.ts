@@ -132,3 +132,67 @@ it("the move's commit refuses an archived thread, as T3's decider does", async (
 	});
 	await expect(f.threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: f.projects[1]!.cwd, expectedProjectId: "alpha" })).rejects.toThrow("Only active threads outside a subagent session can change workspace.");
 });
+
+it("the prompt removal of an undo, a redo, a step back and a fork past a move is in the commit that changes the head", { timeout: 60_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }], coding: true, extensions: [fixedCwd] });
+	const { threads, harness, model } = f;
+	const [alpha, beta] = [f.projects[0]!.cwd, f.projects[1]!.cwd];
+	let told: string | undefined;
+	const turn = async (threadId: string, text: string) => {
+		const head = (await threads.thread(threadId))!.head;
+		model.respond((context) => {
+			told = (context.messages.findLast((message) => (message as { sections?: Record<string, string | null> }).sections?.cwd != null) as { sections: { cwd: string } } | undefined)?.sections.cwd;
+			return fauxAssistantMessage(`answer to ${text}`);
+		});
+		await threads.submit({ threadId, conversationId: head, requestId: `${threadId}-${text}`, message: text }, undefined);
+		await idle(harness, head);
+	};
+	// The host stops right after each of these commits: nothing written after one (a `submit`) is stored.
+	let stopped = false;
+	const conversationOf = harness.conversation.bind(harness);
+	harness.conversation = async (id, context) => {
+		const found = await conversationOf(id, context);
+		if (found === undefined || !stopped) return found;
+		return new Proxy(found, {
+			get: (target, name) => {
+				if (name === "submit") return () => Promise.reject(new Error("the host stopped"));
+				const value: unknown = Reflect.get(target, name, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+	};
+	const stopping = async (step: () => Promise<unknown>) => {
+		stopped = true;
+		await step().catch(() => undefined);
+		stopped = false;
+	};
+	const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "alpha" });
+	await turn("t", "one");
+	await turn("t", "two");
+	const entries = (await (await conversation(harness, t.head)).context(ctx)).entries;
+	const second = entries.findLast((entry) => entry.kind === UserEntry.kind)!.id as number;
+	const endOfOne = entries.findLast((entry) => entry.id < second)!.id as number;
+	await threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: beta, expectedProjectId: "alpha" });
+	await turn("t", "three");
+	expect(told).toBe(`<cwd>\n${beta}\n</cwd>`);
+
+	// A redo after a move made after an undo: the head it goes back to shows the prompt of before.
+	const undone = await threads.rewind({ threadId: "t", expectedHead: t.head, entryId: second, requestId: "undo" });
+	await threads.moveWorkspace({ threadId: "t", projectId: "alpha", cwd: alpha, expectedProjectId: "beta" });
+	await stopping(() => threads.redo({ threadId: "t", expectedHead: undone }));
+	expect((await threads.thread("t"))!.head).toBe(t.head);
+	await turn("t", "after redo");
+	expect(told, "after the redo").toBe(`<cwd>\n${alpha}\n</cwd>`);
+	await threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: beta, expectedProjectId: "alpha" });
+
+	await stopping(() => threads.rewind({ threadId: "t", expectedHead: t.head, entryId: second, requestId: "undo-2" }));
+	await turn("t", "after undo");
+	expect(told, "after the undo").toBe(`<cwd>\n${beta}\n</cwd>`);
+	const before = (await threads.thread("t"))!.head;
+	await stopping(() => threads.moveTo({ threadId: "t", expectedHead: before, conversation: undone, entryId: endOfOne, requestId: "tree" }));
+	await turn("t", "after the step back");
+	expect(told, "after the step back").toBe(`<cwd>\n${beta}\n</cwd>`);
+	await stopping(() => threads.fork({ sourceThreadId: "t", targetThreadId: "f", entryId: endOfOne, conversation: t.head }));
+	await turn("f", "in the fork");
+	expect(told, "in the fork").toBe(`<cwd>\n${beta}\n</cwd>`);
+});
