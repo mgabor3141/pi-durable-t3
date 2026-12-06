@@ -95,6 +95,22 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
+	// T3 clears, then reloads (ServerBrowser.ts, the tab's `resized` setting): the reload loads without what was cleared.
+	it("a hard reload with a clear clears first, as T3's does", async () => {
+		const { calls, source } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			for (const [clear, cleared] of [["cache", "cdp Network.clearBrowserCache"], ["cookies", "clearCookies"]] as const) {
+				calls.length = 0;
+				await preview.adjust({ threadId: "thread", tabId: session.id, hardReload: true, clear } as never);
+				expect(calls.filter((call) => call === cleared || call === "cdp Page.reload ignoreCache")).toEqual([cleared, "cdp Page.reload ignoreCache"]);
+			}
+		} finally {
+			await preview.closeAll();
+		}
+	});
+
 	// The stream's `reload` with `ignoreCache: true` (the web app's reload that skips the cache) sends `Page.reload` with
 	// `ignoreCache: true`, as T3's does (ServerBrowser.ts); `preview.ts` once spread `{}` either way.
 	it("a viewer's reload with ignoreCache bypasses the cache, as T3's does", async () => {
