@@ -613,7 +613,7 @@ export class Orchestration {
 		if (input.query.length > QUERY_CHARS || input.query.split(/\s+/).filter((word) => word !== "").length > QUERY_WORDS || shortWords(input.query) > QUERY_SHORT_WORDS) {
 			throw new ThreadToolError(`The query is too long: at most ${QUERY_WORDS} words (no more than ${QUERY_SHORT_WORDS} of them under three letters) and ${QUERY_CHARS.toLocaleString("en")} characters.`);
 		}
-		if (onlyShortWords(input.query)) throw new ThreadToolError("Every word of the query is under three letters: add a longer word, or put the words in quotes to find them as written.");
+		if (onlyShortWords(input.query)) throw new ThreadToolError("Every word of the query is under three letters: add a longer word, or put the words in double quotes to find them as written.");
 		const [after, before] = [dateOf(input.after), dateOf(input.before)];
 		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
 		const found = await this.#bridge.searchForAgent(input.query, {
