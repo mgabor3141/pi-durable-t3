@@ -670,6 +670,15 @@ export class ScheduledTasks {
 		await this.#remove(removed.map((task) => task.id), "Could not delete thread's schedule tasks.");
 	}
 
+	/** T3's `ScheduledTaskService.moveThreadTasks` (run by a thread's move to another project): the tasks bound to the
+	 * moved threads go with them, so a run is not refused for a thread of another project. */
+	async moveThreadTasks(input: { readonly threadIds: readonly string[]; readonly projectId: string }): Promise<void> {
+		if (input.threadIds.length === 0) return;
+		if (!this.#ready) await this.load();
+		const moved = [...this.#tasks.values()].filter((task) => task.projectId !== input.projectId && task.threadId !== null && input.threadIds.includes(task.threadId));
+		for (const task of moved) await this.#write({ ...task, projectId: input.projectId as Task["projectId"] });
+	}
+
 	async delete(input: { id: ScheduledTaskId }): Promise<{ id: ScheduledTaskId }> {
 		if (!this.#ready) await this.load();
 		if (this.#tasks.has(input.id)) await this.#remove([input.id], "Could not delete schedule task.");
