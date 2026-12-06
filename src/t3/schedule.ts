@@ -5,6 +5,10 @@ import { MIN_SCHEDULED_TASK_INTERVAL_MS, type ScheduledTaskSchedule } from "@t3t
 const MINUTE_MS = 60_000;
 const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
 
+function effectiveIntervalMs(everyMs: number): number {
+	return Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
+}
+
 export function parseTimeOfDay(value: string): { hour: number; minute: number } | null {
 	const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
 	if (!match) return null;
@@ -22,7 +26,7 @@ export function nextScheduledRunAt(schedule: ScheduledTaskSchedule, from: Date):
 	}
 	if (schedule.type === "interval") {
 		// Stored rows from before the one-minute floor stay readable but never run faster than it.
-		return new Date(from.getTime() + Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS));
+		return new Date(from.getTime() + effectiveIntervalMs(schedule.everyMs));
 	}
 	const time = parseTimeOfDay(schedule.timeOfDay);
 	if (time === null) return null;
@@ -30,6 +34,8 @@ export function nextScheduledRunAt(schedule: ScheduledTaskSchedule, from: Date):
 	for (let offset = 0; offset <= 7; offset += 1) {
 		const candidate = new Date(from.getTime());
 		candidate.setDate(candidate.getDate() + offset);
+		// The wall time is resolved afresh, to the first of a repeated fall-back hour, so that slot is scheduled once (T3
+		// 0.1.14 does the same: "keeping the offset of `from` would pick the repeated fall-back hour once `from` is in it").
 		candidate.setHours(time.hour, time.minute, 0, 0);
 		if (candidate.getTime() <= from.getTime()) continue;
 		if (weekdays !== null && !weekdays.has(candidate.getDay())) continue;
@@ -44,9 +50,10 @@ function weekdayKey(weekdays: readonly number[] | undefined): string {
 	return unique.join(",");
 }
 
-/** Structural equality: parsed time ("9:00" = "09:00") and weekday set (none = all seven = daily). */
+/** Structural equality: parsed time ("9:00" = "09:00"), weekday set (none = all seven = daily), and (T3 0.1.14) the
+ * interval a task runs at, so two below the one-minute floor are the same. */
 export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedule): boolean {
-	if (a.type === "interval") return b.type === "interval" && a.everyMs === b.everyMs;
+	if (a.type === "interval") return b.type === "interval" && effectiveIntervalMs(a.everyMs) === effectiveIntervalMs(b.everyMs);
 	if (a.type === "webhook") return b.type === "webhook";
 	if (a.type === "once") return b.type === "once" && Date.parse(a.runAt) === Date.parse(b.runAt);
 	if (b.type !== "fixed_time") return false;

@@ -50,11 +50,29 @@ describe("schedule math (T3's Schedule.ts)", () => {
 
 	it("compares schedules structurally", () => {
 		expect(isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 60_000 })).toBe(true);
-		expect(isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 30_000 })).toBe(false);
+		expect(isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 120_000 })).toBe(false);
 		expect(isSameSchedule({ type: "fixed_time", timeOfDay: "09:00", weekdays: [5, 1] }, { type: "fixed_time", timeOfDay: "9:00", weekdays: [1, 5, 5] })).toBe(true);
 		expect(isSameSchedule({ type: "fixed_time", timeOfDay: "09:00" }, { type: "fixed_time", timeOfDay: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] })).toBe(true);
 		expect(isSameSchedule({ type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2] }, { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 3] })).toBe(false);
 		expect(isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "fixed_time", timeOfDay: "09:00" })).toBe(false);
+	});
+
+	it("T3 0.1.14: intervals below the one-minute floor are the same schedule, and a fall-back night runs a fixed time once", () => {
+		expect(isSameSchedule({ type: "interval", everyMs: 1_000 }, { type: "interval", everyMs: 30_000 })).toBe(true);
+		expect(isSameSchedule({ type: "interval", everyMs: 30_000 }, { type: "interval", everyMs: 60_000 })).toBe(true);
+		expect(isSameSchedule({ type: "interval", everyMs: 60_000 }, { type: "interval", everyMs: 61_000 })).toBe(false);
+		// Budapest falls back on 25 October 2026: 02:30 comes at 00:30Z (summer time) and again at 01:30Z.
+		const zone = process.env["TZ"];
+		process.env["TZ"] = "Europe/Budapest";
+		try {
+			const at = (from: string) => nextScheduledRunAt({ type: "fixed_time", timeOfDay: "02:30" }, new Date(from))?.toISOString();
+			expect(at("2026-10-25T00:20:00.000Z")).toBe("2026-10-25T00:30:00.000Z");
+			expect(at("2026-10-25T00:30:00.000Z"), "not again in the repeated hour").toBe("2026-10-26T01:30:00.000Z");
+			expect(at("2026-10-25T01:20:00.000Z"), "from inside the repeated hour").toBe("2026-10-26T01:30:00.000Z");
+		} finally {
+			if (zone === undefined) delete process.env["TZ"];
+			else process.env["TZ"] = zone;
+		}
 	});
 });
 
@@ -236,6 +254,19 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(scheduledTaskOf(undefined)).toBeUndefined();
 		const after = tasks.list().tasks[0]!;
 		expect(after).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null, runCount: 1, lastRunAt: "2026-07-01T12:01:00.000Z", nextRunAt: "2026-07-01T12:02:00.000Z" });
+	});
+
+	it("a clock that steps back during a run does not hand out the slot that just fired again (T3 0.1.14's nextRunAfterRun)", async () => {
+		const stepBack = { ms: 0 };
+		const holder: { advance?: (ms: number) => void } = {};
+		const { tasks, clock, advance } = await fixture({ dispatch: { launch: async () => holder.advance!(-stepBack.ms) } });
+		holder.advance = advance;
+		clock.now = new Date(2026, 6, 1, 8, 0);
+		await tasks.upsert(input({ schedule: { type: "fixed_time", timeOfDay: "09:00" } }));
+		clock.now = new Date(2026, 6, 1, 9, 0, 1);
+		stepBack.ms = 30_000;
+		await tasks.tick();
+		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "succeeded", lastRunAt: new Date(2026, 6, 1, 9, 0, 1).toISOString(), nextRunAt: new Date(2026, 6, 2, 9, 0).toISOString() });
 	});
 
 	it("a one-time task runs once at its time; a manual run before it does not use it up; a past time is refused", async () => {

@@ -116,11 +116,13 @@ function nextRunAt(task: Pick<Task, "enabled" | "schedule">, from: Date): string
 	return next !== null && Number.isFinite(next.getTime()) ? next.toISOString() : null;
 }
 
-/** T3's `nextRunAfterRun`: a one-time task counts from the run's start (`lastRunAt`), so a manual run that began before its
- * time does not use it up. */
+/** T3's `nextRunAfterRun`: the next run after a run that started at `lastRunAt`. A one-time task counts from that start, so
+ * a manual run that began before its time does not use it up. Since 0.1.14 the others never count from before it: "a wall
+ * clock that steps back mid-run (WSL2 does) would otherwise hand out the slot that just fired again". */
 function nextRunAfterRun(task: Pick<Task, "enabled" | "schedule" | "lastRunAt">, now: Date): string | null {
-	const startedAt = task.schedule.type === "once" && task.lastRunAt !== null ? new Date(task.lastRunAt) : now;
-	return nextRunAt(task, Number.isFinite(startedAt.getTime()) ? startedAt : now);
+	const startedAt = task.lastRunAt === null ? Number.NaN : Date.parse(task.lastRunAt);
+	if (!Number.isFinite(startedAt)) return nextRunAt(task, now);
+	return nextRunAt(task, task.schedule.type === "once" ? new Date(startedAt) : new Date(Math.max(startedAt, now.getTime())));
 }
 
 /** T3's `requireFutureOnce`: an enabled one-time task whose time has passed would never run, so saving it is refused. */
@@ -382,8 +384,7 @@ export class ScheduledTasks {
 				...source,
 				updatedAt: completedAt.toISOString(),
 				lastRunAt: startedAtIso,
-				// A manual run that starts before a one-time run must not use it up.
-				nextRunAt: nextRunAt(source, source.schedule.type === "once" ? new Date(startedAtIso) : completedAt),
+				nextRunAt: nextRunAfterRun({ ...source, lastRunAt: startedAtIso }, completedAt),
 				lastRunStatus: lastRunError === null ? "succeeded" : "failed",
 				lastRunError,
 				runCount: source.runCount + 1,
