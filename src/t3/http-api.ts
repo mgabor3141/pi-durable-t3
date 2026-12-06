@@ -541,6 +541,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handleRaw("transcribeCloud", () => unsupported("voice.transcribeCloud"))
 			.handleRaw("status", () => unsupported("voice.status"))
 			.handleRaw("prepareModel", () => unsupported("voice.prepareModel"))
+			.handleRaw("unloadModel", () => unsupported("voice.unloadModel"))
 			.handleRaw("models", () => unsupported("voice.models"))
 			.handleRaw("downloadModel", () => unsupported("voice.downloadModel"))
 			.handleRaw("selectModel", () => unsupported("voice.selectModel"))
