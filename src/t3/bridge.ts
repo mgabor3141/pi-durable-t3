@@ -1820,21 +1820,22 @@ export class Bridge {
 		return input.targetThreadId;
 	}
 
-	/** T3's `thread.delete`: its side chats go with it. With `onlyIfUnused` (a side chat that failed to start) a
-	 * thread that has a run or a message of its own stays. */
+	/** T3's `thread.delete`: its side chats and the subagents working for it go with it, nested ones too (T3 0.1.14's
+	 * `liveDeletionCascadeIds`, by lineage, parents before their children); a fork stays. With `onlyIfUnused` (a side
+	 * chat that failed to start) a thread that has a run or a message of its own stays. */
 	async deleteThread(threadId: string, options: { readonly onlyIfUnused?: boolean } = {}): Promise<void> {
 		if (options.onlyIfUnused === true) {
 			const { projection } = await this.projection(threadId);
 			if (projection.runs.length > 0 || projection.messages.length > 0) return;
 		}
-		const sideChats = this.#directory.filter((thread) => thread.lineage.sideChat === true && thread.lineage.parentThreadId === threadId).map((thread) => thread.threadId);
+		const nested = this.#directory.filter((thread) => (thread.lineage.sideChat === true || thread.lineage.relationshipToParent === "subagent") && thread.lineage.parentThreadId === threadId).map((thread) => thread.threadId);
 		this.#titles.forget(threadId);
 		await this.#store.remove(threadId);
 		this.#forget(threadId, new CommandError(`Thread ${threadId} was deleted`));
 		this.#commands.forget(threadId);
 		this.approvals.forget(threadId);
 		for (const listener of this.#deletedListeners) listener(threadId);
-		for (const sideChat of sideChats) if (this.hasThread(sideChat)) await this.deleteThread(sideChat);
+		for (const child of nested) if (this.hasThread(child)) await this.deleteThread(child);
 	}
 
 	/**

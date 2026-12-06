@@ -144,6 +144,22 @@ it("a side chat that never got a message is deleted only if still unused; deleti
 	expect(bridge.hasThread("used"), "a side chat goes with its main thread").toBe(false);
 });
 
+it("deleting a thread deletes the subagents working for it, nested ones and their side chats too, and leaves its forks (T3 0.1.14)", { timeout: 30_000 }, async () => {
+	const { bridge, send } = await setup();
+	await send("main", "Start", "Started.");
+	const spawn = { parentRunId: "r", prompt: "Go" };
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "kid", child: { spawn, nodeId: "n-kid" } });
+	await send("kid", "Work", "Worked.");
+	await bridge.forkThread({ sourceThreadId: "kid", targetThreadId: "grandkid", child: { spawn, nodeId: "n-grandkid" } });
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "aside", sideChat: true });
+	await send("aside", "Question", "Answer.");
+	await bridge.forkThread({ sourceThreadId: "aside", targetThreadId: "aside-kid", child: { spawn, nodeId: "n-aside-kid" } });
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "other" });
+	await bridge.deleteThread("main");
+	for (const gone of ["main", "kid", "grandkid", "aside", "aside-kid"]) expect(bridge.hasThread(gone), gone).toBe(false);
+	expect(bridge.hasThread("other"), "a fork is a thread of its own").toBe(true);
+});
+
 it("the merge-back context keeps the last exchange and the first question when the conversation is long", () => {
 	const turn = (n: number, size: number) => [
 		{ id: `u${n}`, type: "user_message", runId: `r${n}`, text: `question ${n} ${"q".repeat(size)}` },

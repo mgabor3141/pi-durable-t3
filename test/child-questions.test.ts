@@ -380,12 +380,14 @@ it("an archived parent is told of nothing", { timeout: 60_000 }, async () => {
 });
 
 it("a parent that is gone is told of nothing, and its child's question ends as any other", { timeout: 60_000 }, async () => {
-	const { bridge, ask, send, settled, child, pending, requests, command } = await setup();
+	const { f, bridge, ask, send, settled, child, pending, requests, command } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: { title: "Kid" }, message: "What now?", wait: false, notify: false } });
 	const kid = await child();
 	await settled(kid);
 	await settled("a");
-	await bridge().deleteThread("a");
+	// Deleted outside T3: since T3 0.1.14 deleting a thread there deletes its children with it.
+	await f.threads.remove("a");
+	await until("the parent gone", async () => !bridge().hasThread("a"));
 	await send(kid, "Ask: Which database?");
 	const requestId = await pending(kid);
 	await sleep(300);
