@@ -119,6 +119,35 @@ describe("T3's page rules", () => {
 		expect(inlined.missing).toEqual([`${dir}/missing.svg`, "/%2Fattacker/share/shot.png"]);
 	});
 
+	it("reads an attribute's image path with its character references decoded, as T3 0.1.14 does, and raw text as written", async () => {
+		const dir = await scratch();
+		const marked = Buffer.concat([PNG, Buffer.from([1])]);
+		await writeFile(join(dir, "shot.png"), PNG);
+		await writeFile(join(dir, "a&b.png"), marked);
+		await writeFile(join(dir, "a&copy.png"), PNG);
+		await writeFile(join(dir, "a&amp;b.png"), PNG);
+		const pngUri = `data:image/png;base64,${PNG.toString("base64")}`;
+		const markedUri = `data:image/png;base64,${marked.toString("base64")}`;
+		// T3 0.1.14's own cases (HtmlRender.test.ts, "inlines local images by absolute path…"), and a reference that
+		// decodes to a network path, which is no image of this host's at all.
+		const page = [
+			`<img src="${dir}/sh&#111;t.png"><img src="${dir}/a&amp;b.png"><div style="background:url(${dir}/a&amp;b.png)"></div>`,
+			`<img alt="literal ampersand" src="${dir}/a&amp;copy.png">`,
+			`<style>.shot{background:url(${dir}/a&amp;b.png)}</style><script>const shots = ['${dir}/a&amp;b.png'];</script>`,
+			`<img src="/&#47;host/share/x.png">`,
+		].join("");
+		const inlined = await inlineLocalImages(env, page, BACKGROUND_CONTEXT);
+		expect(inlined.html).toBe(
+			[
+				`<img src="${pngUri}"><img src="${markedUri}"><div style="background:url(${markedUri})"></div>`,
+				`<img alt="literal ampersand" src="${pngUri}">`,
+				`<style>.shot{background:url(${pngUri})}</style><script>const shots = ['${pngUri}'];</script>`,
+				`<img src="/&#47;host/share/x.png">`,
+			].join(""),
+		);
+		expect(inlined.missing).toEqual([]);
+	});
+
 	it("publishes without a browser: T3's bootstrap injected, title and height clamped, no heights; a missing image is refused", async () => {
 		const page = await preparePublish(env, { html: "<!doctype html><html><head><title>x</title></head><body><p>Hi</p></body></html>", title: "  Chart  ", height: 99_999 }, undefined, BACKGROUND_CONTEXT);
 		expect(page.title).toBe("Chart");
