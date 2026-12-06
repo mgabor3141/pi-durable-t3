@@ -956,18 +956,20 @@ export class Threads {
 		if ((live?.compactions?.length ?? 0) > 0) return;
 		// A display-only command belongs to T3's projection and the durable thread, not to pi's model context. It must
 		// not carry `model`: otherwise a later turn sees `/compact` as if the user had typed it as a prompt.
-		if (messageId !== undefined) {
+		// The thread is read again in this commit: a removal that committed since `#headOf` refuses the compaction, as a
+		// message is refused (`live`), before a summary starts on the deleted thread.
+		await this.#harness.commit(async (tx) => {
+			await this.live(tx, threadId);
+			if (messageId === undefined) return;
 			// T3 recognizes a compaction command by its text, and the guidance lives in the compaction task, not the
 			// transcript; keep the display text stable so the command and its card become one row.
 			const text = "/compact";
-			await this.#harness.commit(async (tx) => {
-				await tx.appendEntry(conversationId, {
-					kind: APP_COMPACT_ENTRY,
-					// One the host sent by itself before the prompt cache expired says so, as T3's does (`idle-compaction.ts`).
-					data: { messageId, compact: true, text, timestamp: Date.now(), ...(idle === true ? { idleCompaction: "beforeCacheExpires", createdBy: "agent", creationSource: "server" } : {}) },
-				});
-			}, BACKGROUND_CONTEXT);
-		}
+			await tx.appendEntry(conversationId, {
+				kind: APP_COMPACT_ENTRY,
+				// One the host sent by itself before the prompt cache expired says so, as T3's does (`idle-compaction.ts`).
+				data: { messageId, compact: true, text, timestamp: Date.now(), ...(idle === true ? { idleCompaction: "beforeCacheExpires", createdBy: "agent", creationSource: "server" } : {}) },
+			});
+		}, BACKGROUND_CONTEXT);
 		const taskId = await conversation.compact(guidance, BACKGROUND_CONTEXT);
 		// The task is now live and projected. Wait in the background only so a failed compaction does not strand
 		// queued prompts; the successful path places them at the summary boundary itself.

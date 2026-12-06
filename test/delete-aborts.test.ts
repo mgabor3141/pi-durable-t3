@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
-import { createNamed, makeThreads } from "./threads-harness.ts";
+import { createNamed, gated, idle, makeThreads } from "./threads-harness.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -90,5 +90,32 @@ describe("delete aborts the running turn (S3)", () => {
 		for (const [id, requestId] of Object.entries(requests)) admitted[id] = (await harness.commit((tx) => tx.submissionByRequest(heads[id] as ConversationId, requestId), ctx)) !== undefined;
 		expect(admitted).toEqual({ restart: false, queued: false, "send-now": false, continue: false, command: false, note: false });
 		expect(outcomes).toEqual({ restart: "unknown_thread", queued: "unknown_thread", "send-now": "unknown_thread", continue: "unknown_thread", command: "unknown_thread", note: "unknown_thread" });
+	}, 30_000);
+
+	// `/compact` checks its thread (`#headOf`) and reads the live document before it writes its entry and starts the
+	// summary: a removal that lands in that read left a summary running on the deleted thread.
+	it("a /compact whose thread is deleted before its entry is written is refused and starts no summary", async () => {
+		const { threads, harness, model } = await makeThreads({ projects: [{ id: "p" }] });
+		const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "p" });
+		for (const [index, text] of ["one", "two"].entries()) {
+			model.respond(fauxAssistantMessage(text + "x".repeat(120_000)));
+			await threads.submit({ threadId: "t", conversationId: t.head, requestId: `p${index}`, message: text }, undefined);
+			await idle(harness, t.head);
+		}
+		const summary = gated("summary");
+		model.respond(summary.step);
+		const snapshot = harness.snapshot.bind(harness);
+		harness.snapshot = (async (...args: Parameters<typeof snapshot>) => {
+			harness.snapshot = snapshot;
+			const read = await snapshot(...args);
+			await threads.remove("t");
+			return read;
+		}) as typeof snapshot;
+		const compacted = await threads.compact("t", undefined, "compact-1").then(() => "admitted", (error: { code?: string }) => error.code);
+		const compactions = (await harness.snapshot(LiveDoc, t.head as ConversationId, ctx))?.compactions ?? [];
+		summary.release();
+		await idle(harness, t.head);
+		expect(compactions, "no summary started").toEqual([]);
+		expect(compacted).toBe("unknown_thread");
 	}, 30_000);
 });
