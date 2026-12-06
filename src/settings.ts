@@ -45,7 +45,7 @@ type ProviderPreferences = { readonly [provider: string]: { readonly hiddenModel
  * `favorites` / `providerModelPreferences` REPLACE (a clear is authoritative); `migrateModelPreferences` applies only
  * while the key is still unset; the `set*` ops fold entry by entry into the CURRENT document — the bridge applies
  * every patch synchronously against the committed document, its serialization of these writes. The star/hide/reorder
- * of the model picker; the other per-key special cases stay unreplicated (capabilities.md, Settings row). */
+ * of the model picker; the older per-project maps stay unreplicated (capabilities.md, Settings row). */
 function applyModelPreferences(current: Record<string, unknown>, patch: ServerSettingsPatch): { favorites: readonly Favorite[] | null; providerModelPreferences: ProviderPreferences | null } {
 	// The boundary: the decoded document and the contract's branded patch enter the structural fold here.
 	const currentFavorites = (current.favorites ?? null) as readonly Favorite[] | null;
