@@ -463,7 +463,10 @@ export class Bridge {
 				if (targets.length > 0 && mutation.force !== true) throw new CommandError(`Project ${mutation.projectId} is not empty.`);
 				// Drop the threads FIRST (aborts each head, then removes the pointer), then the entry: files on disk are never
 				// part of this operation (design.md, Invariants).
-				for (const thread of targets) await this.deleteThread(thread.threadId);
+				// A thread deleted meanwhile (with its parent: `deleteThread` takes subagents and side chats along) or moved is
+				// passed over, as T3's `deleteChildThread` does. Asked of the store, which is current after each delete.
+				const stillHere = async (threadId: string) => (await this.#store.thread(threadId))?.projectId === mutation.projectId;
+				for (const thread of targets) if (await stillHere(thread.threadId)) await this.deleteThread(thread.threadId);
 				await this.config.registry.remove(mutation.projectId);
 				// Drain late arrivals: read the document (current after each awaited delete) until it shows no rows under
 				// the id. Rows landing from `registry.remove` onward are refused by the commit-time FK check, so the drain
@@ -471,7 +474,7 @@ export class Bridge {
 				for (;;) {
 					const late = (await this.#store.list()).filter((thread) => thread.projectId === mutation.projectId);
 					if (late.length === 0) break;
-					for (const entry of late) await this.deleteThread(entry.threadId);
+					for (const entry of late) if (await stillHere(entry.threadId)) await this.deleteThread(entry.threadId);
 				}
 				return this.#projectResult(entry, new Date().toISOString());
 			}

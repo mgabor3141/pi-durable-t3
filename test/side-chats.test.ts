@@ -160,6 +160,18 @@ it("deleting a thread deletes the subagents working for it, nested ones and thei
 	expect(bridge.hasThread("other"), "a fork is a thread of its own").toBe(true);
 });
 
+// T3 0.1.14's project delete (ProjectService.ts `deleteChildThread`) passes over a thread already deleted: here one the
+// cascade above took with its parent.
+it("a forced project delete takes a thread with a subagent child and a side chat, and removes the project", { timeout: 30_000 }, async () => {
+	const { f, bridge, send } = await setup();
+	await send("main", "Start", "Started.");
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "kid", child: { spawn: { parentRunId: "r", prompt: "Go" }, nodeId: "n-kid" } });
+	await bridge.forkThread({ sourceThreadId: "main", targetThreadId: "aside", sideChat: true });
+	await bridge.mutateProject({ type: "project.delete", commandId: "delete-p", projectId: "p", force: true } as never);
+	expect(f.registry.list().map((project) => project.id)).toEqual([]);
+	expect(await f.threads.list()).toEqual([]);
+});
+
 it("the merge-back context keeps the last exchange and the first question when the conversation is long", () => {
 	const turn = (n: number, size: number) => [
 		{ id: `u${n}`, type: "user_message", runId: `r${n}`, text: `question ${n} ${"q".repeat(size)}` },
