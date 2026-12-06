@@ -46,4 +46,42 @@ describe("delete aborts the running turn (S3)", () => {
 		await expect(threads.submit({ threadId: "t", conversationId: t.head, requestId: "late", message: "go" }, undefined)).rejects.toMatchObject({ code: "unknown_thread" });
 		expect((await harness.snapshot(LiveDoc, t.head as ConversationId, ctx))?.run).toBeUndefined();
 	}, 30_000);
+
+	// The same race on every other way a message gets in. Each is checked against its thread before it admits (in the
+	// bridge, or reading the queue's target) and awaits before its commit: the removal lands in that wait, staged here
+	// in the read watermark each takes before committing. A note and a queued command take none; they come after it.
+	it("a restart, a queued message, Send now, /continue, a queued command and a note are refused once the thread is deleted", async () => {
+		const { threads, harness, model } = await makeThreads({ projects: [{ id: "p" }], responses: ["a", "b", "c", "d", "e", "f"].map((text) => fauxAssistantMessage(text)) });
+		const create = createNamed(threads, harness, model);
+		const heads: Record<string, number> = {};
+		for (const id of ["restart", "queued", "send-now", "continue", "command", "note"]) heads[id] = (await create({ threadId: id, projectId: "p" })).head;
+		const message = (threadId: string, requestId: string) => ({ threadId, conversationId: heads[threadId]!, requestId, message: "go", messageId: requestId });
+		// Waiting for a provider's limit: queued, with no run. `/continue` needs a conversation that ends with a question.
+		await threads.submit(message("send-now", "first"), "followUp", true);
+		await threads.submit({ ...message("continue", "asked"), note: true }, undefined);
+		const watermark = threads.watermark.bind(threads);
+		const deletedMeanwhile = (threadId: string) => {
+			threads.watermark = async (id) => {
+				threads.watermark = watermark;
+				await watermark(id);
+				await threads.remove(threadId);
+			};
+		};
+		const outcome = (attempt: () => Promise<unknown>) => attempt().then(() => "admitted", (error: { code?: string }) => error.code ?? String(error));
+		const outcomes: Record<string, string> = {};
+		deletedMeanwhile("restart");
+		outcomes.restart = await outcome(() => threads.queue.submitFirst(message("restart", "r")));
+		deletedMeanwhile("queued");
+		outcomes.queued = await outcome(() => threads.submit(message("queued", "q"), "followUp", true));
+		deletedMeanwhile("send-now");
+		outcomes["send-now"] = await outcome(() => threads.queue.startQueued("send-now", undefined, "s"));
+		deletedMeanwhile("continue");
+		outcomes.continue = await outcome(() => threads.continue({ threadId: "continue", conversationId: heads.continue!, requestId: "c" }));
+		await threads.remove("command");
+		outcomes.command = await outcome(() => threads.queueBehindRun({ threadId: "command", conversationId: heads.command!, requestId: "k", message: "/compact", messageId: "k" }));
+		await threads.remove("note");
+		outcomes.note = await outcome(() => threads.submit({ ...message("note", "n"), note: true }, undefined));
+		expect(outcomes).toEqual({ restart: "unknown_thread", queued: "unknown_thread", "send-now": "unknown_thread", continue: "unknown_thread", command: "unknown_thread", note: "unknown_thread" });
+		for (const [id, head] of Object.entries(heads)) expect((await harness.snapshot(LiveDoc, head as ConversationId, ctx))?.run, `no run on ${id}`).toBeUndefined();
+	}, 30_000);
 });

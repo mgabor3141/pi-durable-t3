@@ -631,9 +631,12 @@ export class Threads {
 		// it is appended at once; busy, pi-durable places it at the run's next boundary.
 		if (input.note === true) {
 			const message = { role: "user", content, timestamp: Date.now() } as unknown as Message;
-			const submission = await conversation.submit({ type: "write", requestId: input.requestId, entry: { kind: APP_NOTE_ENTRY, data, model: [message] } }, BACKGROUND_CONTEXT);
+			const id = await this.#commit(async (tx, writes) => {
+				await writes.live(input.threadId);
+				return conversation.admit(tx, { type: "write", requestId: input.requestId, entry: { kind: APP_NOTE_ENTRY, data, model: [message] } });
+			});
 			await this.#rememberInput(input);
-			return submission;
+			return { id };
 		}
 		// Before the run exists, so its completion is after the watermark however fast it is.
 		await this.watermark(input.threadId);
@@ -648,7 +651,7 @@ export class Threads {
 		const sent = (mode: "steer" | "followUp") => ({ ...data, whenBusy: mode, sentAt: Date.now() });
 		if (compacting || (waits && live?.run === undefined)) {
 			const mode = whenBusy === "steer" ? "steer" : "followUp";
-			const queued = await this.#enqueueInput(input.conversationId as ConversationId, input.requestId, content, { kind: APP_USER_ENTRY, data: sent(mode) }, mode);
+			const queued = await this.#enqueueInput(input.threadId, input.conversationId as ConversationId, input.requestId, content, { kind: APP_USER_ENTRY, data: sent(mode) }, mode);
 			await this.#rememberInput(input);
 			return queued;
 		}
@@ -733,6 +736,7 @@ export class Threads {
 	/** Queue a prompt behind a live manual compaction without starting a run. The summary's write submission sees the
 	 * queued inbox items and places them at its final boundary, so the prompt starts after the new context exists. */
 	async #enqueueInput(
+		threadId: string,
 		conversationId: ConversationId,
 		requestId: string,
 		content: UserInput,
@@ -740,6 +744,7 @@ export class Threads {
 		mode: "steer" | "followUp" = "followUp",
 	): Promise<Submission> {
 		return this.#harness.commit(async (tx) => {
+			await this.live(tx, threadId);
 			const existing = await tx.submissionByRequest(conversationId, requestId);
 			if (existing !== undefined) return { id: existing.id, status: existing.status } as unknown as Submission;
 			const created = await tx.createSubmission({ conversationId, requestId, type: "input", status: "queued" });
@@ -760,9 +765,10 @@ export class Threads {
 	 * answered and only finishes (its `afterRun` hooks have looked at the queue already). For a queued command
 	 * (`t3/queued-commands.ts`), which must never be placed as a prompt: decided in the commit that queues it.
 	 */
-	async queueBehindRun(input: { readonly conversationId: number; readonly requestId: string; readonly message: string; readonly messageId: string }): Promise<boolean> {
+	async queueBehindRun(input: { readonly threadId: string; readonly conversationId: number; readonly requestId: string; readonly message: string; readonly messageId: string }): Promise<boolean> {
 		const conversationId = input.conversationId as ConversationId;
 		return this.#harness.commit(async (tx) => {
+			await this.live(tx, input.threadId);
 			if ((await tx.submissionByRequest(conversationId, input.requestId)) !== undefined) return true;
 			const live = await tx.doc(LiveDoc, conversationId);
 			if (live.run === undefined || live.run.afterRun !== undefined) return false;
@@ -1022,6 +1028,7 @@ export class Threads {
 		const last = (await conversation.context(BACKGROUND_CONTEXT)).messages.findLast((message) => message.role !== "system");
 		await this.watermark(input.threadId);
 		return this.#commit(async (tx, writes) => {
+			await writes.live(input.threadId);
 			if (first !== undefined && !(await first(writes))) return false;
 			if ((await tx.submissionByRequest(conversationId, requestId)) !== undefined) return true;
 			const live = await tx.doc(LiveDoc, conversationId);

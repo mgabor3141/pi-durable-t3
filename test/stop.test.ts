@@ -297,7 +297,7 @@ it("a conversation's abort leaves every queued message queued, across a restart 
 	await f.threads.submit(message("m1", "go"), undefined);
 	await f.threads.submit(message("m2", "then this"), "followUp");
 	await f.threads.submit(message("m3", "a steer"), "steer");
-	expect(await f.threads.queueBehindRun({ conversationId: head, requestId: "c-m4", message: "/compact", messageId: "m4" })).toBe(true);
+	expect(await f.threads.queueBehindRun({ threadId: "t", conversationId: head, requestId: "c-m4", message: "/compact", messageId: "m4" })).toBe(true);
 	const queue = async (harness: Harness) => {
 		const items = (await harness.snapshot(InboxDoc, head, BACKGROUND_CONTEXT))!.items.filter((item) => item.mode !== "write");
 		const statuses = await harness.commit(async (tx) => Promise.all(items.map(async (item) => (await tx.submission(item.id))?.status)), BACKGROUND_CONTEXT);

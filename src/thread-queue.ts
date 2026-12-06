@@ -98,6 +98,7 @@ export class ThreadQueue {
 		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${conversationId}`);
 		await this.#threads.watermark(threadId);
 		const started = await this.#threads.harness.commit(async (tx) => {
+			await this.#threads.live(tx, threadId);
 			// A request seen before started its message then: another would be taken from the queue and never started.
 			if ((await tx.submissionByRequest(conversationId, requestId)) !== undefined) return undefined;
 			// A read of the live run first: a Send now while a turn is live would only queue the message again. A manual
@@ -318,6 +319,7 @@ export class ThreadQueue {
 		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${input.conversationId}`);
 		await this.#threads.watermark(input.threadId);
 		await this.#threads.harness.commit(async (tx) => {
+			await this.#threads.live(tx, input.threadId);
 			const queued = takeQueued((await tx.doc(InboxDoc, conversationId)).items);
 			await conversation.admit(tx, this.#threads.draft(input));
 			(await tx.doc(InboxDoc, conversationId)).items.unshift(...queued);

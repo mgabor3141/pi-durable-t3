@@ -1390,7 +1390,7 @@ export class Bridge {
 		const inbox = state.view?.docs["pi.inbox"] as { items?: readonly unknown[] } | undefined;
 		if (state.view?.docs["pi.live"]?.run === undefined && (inbox?.items?.length ?? 0) > 0) await this.#store.queue.answerLeading(input.threadId);
 		if (input.mode !== "queue" || !this.queuedCommands.active || queuedCommand(input.text) === undefined) return false;
-		return this.#store.queueBehindRun({ conversationId: head, requestId: input.commandId, message: input.text.trim(), messageId: input.messageId });
+		return this.#store.queueBehindRun({ threadId: input.threadId, conversationId: head, requestId: input.commandId, message: input.text.trim(), messageId: input.messageId });
 	}
 
 	async sendMessage(input: {
