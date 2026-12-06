@@ -174,9 +174,8 @@ Known limitations:
 - Scheduled tasks: worktree workspaces are refused on a Git repository (T3's form defaults to one; pick "Use the project
   checkout"); elsewhere they are stored as the project root, as T3 does.
 - Behind a proxy (the route you run for `remoteAccess`) every request arrives from the proxy's address, so the pairing
-  rate limiter's buckets are shared by everyone who comes through it — it fails closed: a legitimate user can be told
-  to wait a minute, and one client can lock out the others' pairing for that minute (pairing on this machine too, when
-  the proxy connects over loopback).
+  rate limiter's buckets are shared by everyone who comes through it: after ten wrong codes in a minute from anyone
+  behind it, a mistyped code is answered "Too many pairing attempts" for that minute. A right code always pairs.
 - A page that rebinds a hostname to the port gets no credentials, but can read the public descriptor and spend the
   pairing rate limit.
 

@@ -173,9 +173,20 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 		}),
 	);
 
-	/** The socket's address keys the pairing limiter, never a header (design.md). A blocked address never reaches these
-	 * handlers (`pairingRateLimit` in http.ts); a failed attempt is counted here. */
+	/** The socket's address keys the pairing limiter, never a header (design.md). */
 	const addressOf = (request: HttpServerRequest.HttpServerRequest) => Option.getOrElse(request.remoteAddress, () => "unknown");
+	/** A wrong pairing code from an address: counted, or past the limit answered with a plain 429 (T3 has no limiter; the
+	 * contract has no answer for it). Only a wrong code: one that is right pairs however many wrong ones came from its
+	 * address, which behind a proxy is every caller's. Counted here, where the route is decided, so that every spelling
+	 * of the path the router serves (a trailing slash, another case) is counted. */
+	const wrongPairingCode = (address: string): HttpServerResponse.HttpServerResponse | undefined => {
+		if (deps.pairingLimit.blocked(address)) {
+			log.warn("pairing rate limited", { address });
+			return HttpServerResponse.text("Too many pairing attempts; wait a minute.", { status: 429 });
+		}
+		deps.pairingLimit.fail(address);
+		return undefined;
+	};
 	/** The address a session records for the device list (T3's `resolveClientIpAddress`): the socket's, or behind a proxy
 	 * on loopback (Tailscale Serve) the last `X-Forwarded-For` entry, the one that proxy appended. Shown, never a key. */
 	const clientAddressOf = (request: HttpServerRequest.HttpServerRequest): string | undefined => {
@@ -212,7 +223,8 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 					const previous = cookie === undefined ? undefined : auth.verifySessionToken(cookie);
 					const exchanged = auth.createBrowserSession(payload.credential, deriveAuthClientMetadata({ request, ipAddress: clientAddressOf(request) }), previous?.id);
 					if (!("session" in exchanged)) {
-						deps.pairingLimit.fail(address);
+						const limited = wrongPairingCode(address);
+						if (limited !== undefined) return limited;
 						log.warn("pairing rejected", { address, refused: exchanged.refused });
 						return yield* authInvalid("invalid_credential");
 					}
@@ -247,7 +259,11 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 					});
 					const exchanged = auth.exchange(payload.subject_token, presented, requested === undefined ? undefined : [...requested]);
 					if (!("session" in exchanged)) {
-						deps.pairingLimit.fail(address);
+						// A code refused for its scopes is a right code: not counted.
+						if (exchanged.refused === "invalid-credential") {
+							const limited = wrongPairingCode(address);
+							if (limited !== undefined) return limited;
+						}
 						log.warn("pairing rejected", { address, refused: exchanged.refused });
 						return yield* exchanged.refused === "scope-not-granted" ? invalidRequest("scope_not_granted") : authInvalid("invalid_credential");
 					}

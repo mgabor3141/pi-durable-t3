@@ -548,25 +548,6 @@ export function makeServerLayer(deps: {
 		HttpRouter.add("GET", "*", Effect.map(HttpServerRequest.HttpServerRequest, (request) => staticHandler(request))),
 	);
 
-	// The pairing endpoints are reachable by anyone who can reach the host, so failed codes are rate limited per socket
-	// address (T3 has no limiter; the contract has no answer for it, so a blocked address gets a plain 429).
-	const pairingRateLimit = HttpRouter.middleware(
-		(httpEffect) =>
-			Effect.gen(function* () {
-				const request = yield* HttpServerRequest.HttpServerRequest;
-				const path = new URL(request.url, "http://bridge").pathname;
-				if (request.method === "POST" && (path === "/oauth/token" || path === "/api/auth/browser-session")) {
-					const address = Option.getOrElse(request.remoteAddress, () => "unknown");
-					if (pairingLimit.blocked(address)) {
-						log.warn("pairing rate limited", { address });
-						return HttpServerResponse.text("Too many pairing attempts; wait a minute.", { status: 429 });
-					}
-				}
-				return yield* httpEffect;
-			}),
-		{ global: true },
-	);
-
 	const browserCors = HttpMiddleware.cors({
 		allowedOrigins: bridge.config.corsOrigins,
 		allowedMethods: ["GET", "POST", "OPTIONS"],
@@ -588,7 +569,7 @@ export function makeServerLayer(deps: {
 	// what makes a stream of updates that each repeat most of the last one cheap to send.
 	const compression = HttpRouter.middleware(HttpMiddleware.compression(), { global: true });
 
-	return HttpRouter.serve(Layer.mergeAll(routes, apiLayer, mcpLayer, pairingRateLimit, cors, compression) as Any, { disableLogger: true }).pipe(
+	return HttpRouter.serve(Layer.mergeAll(routes, apiLayer, mcpLayer, cors, compression) as Any, { disableLogger: true }).pipe(
 		Layer.provide(NodeHttpServer.layer(() => httpServer, { host: bridge.config.host, port: bridge.config.port, websocket: { perMessageDeflate: true } })),
 	);
 }

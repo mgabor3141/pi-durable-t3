@@ -579,7 +579,8 @@ export class AuthStore {
 /** How long a minted pairing code stays exchangeable: long enough to copy by hand, short enough to be spent. */
 const PAIRING_CODE_TTL_SECONDS = 15 * 60;
 
-/** Failed pairing attempts per client address: at most 10 per minute, then 429 until the window passes. */
+/** Wrong pairing codes per client address: at most 10 a minute, then a wrong code is answered 429 until the window
+ * passes. A right code is never refused (`http-api.ts`). */
 const ATTEMPT_LIMIT = 10;
 const WINDOW_MS = 60_000;
 

@@ -150,10 +150,9 @@ it("rotating x-forwarded-for does not mint a fresh rate-limit bucket (sec F7, co
 		expect(limited, `a caller cannot buy unlimited attempts with a header (statuses: ${statuses.join(",")})`).toBeGreaterThan(0);
 		// The block is per socket address, and the limiter's own limit is 10/minute: it fires by the 11th failure.
 		expect(statuses.length, `the limiter fired at attempt ${statuses.length}, not after 30 guesses`).toBeLessThanOrEqual(12);
-		// The block is not global: it is the address that guessed. A correct code from the same socket is now blocked
-		// too — that is what a rate limit is — so check the shape of the answer, and that pairing works on a fresh host.
-		const blocked = await formPost(4938, "/oauth/token", exchangeForm(pairCode(root)), { "x-forwarded-for": "203.0.113.200" });
-		expect(blocked.status, `the blocked socket is answered with a rate limit: ${JSON.stringify(blocked)}`).toBe(429);
+		// Only wrong codes are limited: a right code from the same socket still pairs (test/pairing-limit.test.ts).
+		const paired = await formPost(4938, "/oauth/token", exchangeForm(pairCode(root)), { "x-forwarded-for": "203.0.113.200" });
+		expect(paired.status, `a right code from the limited socket pairs: ${JSON.stringify(paired)}`).toBe(200);
 	} finally {
 		host.child.kill("SIGKILL");
 		await host.exited;
