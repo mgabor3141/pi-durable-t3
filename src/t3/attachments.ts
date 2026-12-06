@@ -278,16 +278,17 @@ export class Attachments {
 		const { claims } = checked;
 		if (bytes.byteLength !== claims.sizeBytes) return { ok: false, status: 400, detail: `Body was ${bytes.byteLength} bytes, expected ${claims.sizeBytes}.` };
 		const path = resolveAttachmentRelativePath(this.#uploads, `${claims.attachmentId}.${suffixFor(claims.type, claims.name, claims.mimeType)}`);
-		if (path === null) return { ok: false, status: 500, detail: "Could not resolve the upload path." };
+		// T3's refusals and texts (AttachmentUpload.ts `storeAttachmentUpload`).
+		if (path === null) return { ok: false, status: 500, detail: "Failed to resolve attachment path." };
 		try {
 			writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
 		} catch (error) {
 			// A retried upload of the same token is harmless if the first attempt already wrote the same bytes.
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !existsSync(path)) return { ok: false, status: 500, detail: "Could not store the upload." };
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !existsSync(path)) return { ok: false, status: 500, detail: "Failed to persist upload." };
 			try {
-				if (!readFileSync(path).equals(bytes)) return { ok: false, status: 409, detail: "That upload token already names different bytes." };
+				if (!readFileSync(path).equals(bytes)) return { ok: false, status: 409, detail: "Attachment already uploaded." };
 			} catch {
-				return { ok: false, status: 500, detail: "Could not read the stored upload." };
+				return { ok: false, status: 500, detail: "Failed to persist upload." };
 			}
 		}
 		return { ok: true };

@@ -1,6 +1,6 @@
 // Attachments, in isolation: uploads wait in the state dir, a sent message keeps them in the environment under
 // deterministic ids, and asset URLs serve them from there. A real local environment over temp dirs; no facet, no harness.
-import { existsSync, mkdtempSync, readdirSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, utimesSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,7 +116,7 @@ describe("uploads", () => {
 		const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
 		expect(attachments.storeUpload(tampered, PNG_BYTES)).toMatchObject({ ok: false, status: 404 });
 		expect(attachments.storeUpload(token, PNG_BYTES)).toEqual({ ok: true });
-		expect(attachments.storeUpload(token, Buffer.alloc(PNG_BYTES.byteLength))).toMatchObject({ ok: false });
+		expect(attachments.storeUpload(token, Buffer.alloc(PNG_BYTES.byteLength))).toEqual({ ok: false, status: 409, detail: "Attachment already uploaded." });
 		attachments.deleteUpload(minted.attachmentId);
 		expect(readdirSync(join(stateDir, "uploads")).some((name) => name.startsWith(minted.attachmentId))).toBe(false);
 	});
@@ -132,6 +132,24 @@ describe("uploads", () => {
 			expect(attachments.uploadClaims(token)).toEqual(notFound);
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	// T3's texts (AttachmentUpload.ts `storeAttachmentUpload`): a path that leaves the uploads folder, and a write that fails.
+	it("refuses a path it cannot resolve, and a write that fails, in T3's words", () => {
+		const signer = makeSigner();
+		const ownState = mkdtempSync(join(root, "state-"));
+		const own = new Attachments({ stateDir: ownState, signer, env: new NodeExecutionEnv({ cwd: "/" }), dir: home, context: BACKGROUND_CONTEXT });
+		const claims = { version: 1, kind: "attachment-upload", type: "image", attachmentId: "../../escape", name: "pic.png", mimeType: "image/png", sizeBytes: PNG_BYTES.byteLength, expiresAt: Date.now() + 60_000 };
+		const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+		expect(own.storeUpload(`${payload}.${signer.signPayload(payload)}`, PNG_BYTES)).toEqual({ ok: false, status: 500, detail: "Failed to resolve attachment path." });
+		const minted = own.mintUpload({ name: "pic.png", mimeType: "image/png", sizeBytes: PNG_BYTES.byteLength });
+		const uploads = join(ownState, "uploads");
+		chmodSync(uploads, 0o500);
+		try {
+			expect(own.storeUpload(minted.relativeUrl.slice("/api/attachments/upload/".length), PNG_BYTES)).toEqual({ ok: false, status: 500, detail: "Failed to persist upload." });
+		} finally {
+			chmodSync(uploads, 0o700);
 		}
 	});
 
