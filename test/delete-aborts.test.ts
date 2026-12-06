@@ -35,4 +35,15 @@ describe("delete aborts the running turn (S3)", () => {
 		await threads.promote("t", t.head);
 		expect((await threads.list()).some((thread) => thread.head === t.head)).toBe(false);
 	}, 30_000);
+
+	// T3 dispatches a message under its thread's lock, so a delete and a message never interleave. Here a message is
+	// checked against the thread when it arrives (`Bridge.acquire`) and admitted later: one admitted after the removal
+	// had committed and stopped the head started a run on the deleted thread, which nothing showed and nothing stopped.
+	it("a message admitted after its thread was deleted is refused and starts no run", async () => {
+		const { threads, harness, model } = await makeThreads({ projects: [{ id: "p" }], responses: [fauxAssistantMessage("never")] });
+		const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "p" });
+		await threads.remove("t");
+		await expect(threads.submit({ threadId: "t", conversationId: t.head, requestId: "late", message: "go" }, undefined)).rejects.toMatchObject({ code: "unknown_thread" });
+		expect((await harness.snapshot(LiveDoc, t.head as ConversationId, ctx))?.run).toBeUndefined();
+	}, 30_000);
 });

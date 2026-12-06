@@ -617,7 +617,7 @@ export class Threads {
 	}
 
 	/** A prompt: submit to the named conversation (deduped by `requestId`), then promote it. `whenBusy` is steer/followUp. */
-	async submit(input: MessageInput, whenBusy: "steer" | "followUp" | undefined, waits = false): Promise<Submission> {
+	async submit(input: MessageInput, whenBusy: "steer" | "followUp" | undefined, waits = false): Promise<Pick<Submission, "id">> {
 		const conversation = await this.#harness.conversation(input.conversationId as ConversationId, BACKGROUND_CONTEXT);
 		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${input.conversationId}`);
 		const { content, data } = this.#prompt(input);
@@ -646,12 +646,14 @@ export class Threads {
 			await this.#rememberInput(input);
 			return queued;
 		}
-		const submission = await conversation.submit(
-			whenBusy === undefined ? this.draft(input) : { type: "input", requestId: input.requestId, content, whenBusy, onAbort: "keep", entry: { kind: APP_USER_ENTRY, data: sent(whenBusy) } },
-			BACKGROUND_CONTEXT,
-		);
+		// Admitted in the commit that reads the thread's record, as T3 dispatches a message under the thread's lock: a removal
+		// that committed first refuses it (the typed not-found), and one that commits after it stops its run (`remove`).
+		const id = await this.#commit(async (tx, writes) => {
+			await writes.live(input.threadId);
+			return conversation.admit(tx, whenBusy === undefined ? this.draft(input) : { type: "input", requestId: input.requestId, content, whenBusy, onAbort: "keep", entry: { kind: APP_USER_ENTRY, data: sent(whenBusy) } });
+		});
 		await this.submitted(input);
-		return submission;
+		return { id };
 	}
 
 	/** A message's model content and its entry's data. */
