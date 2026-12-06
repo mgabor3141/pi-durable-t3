@@ -124,7 +124,7 @@ interface MutableBucket {
  * Days in the client's zone, in ISO order — T3's exact formatter (en-CA parts, cached per quarter-hour slot so a
  * named zone formats once and a split slot formats per record). Ported from `usageAggregation.ts`.
  */
-function makeDayFormatter(timeZone: string): (timestampMs: number) => string {
+function makeDayFormatter(timeZone: string): (timestampMs: number) => string | null {
 	let format: Intl.DateTimeFormat;
 	try {
 		format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -133,11 +133,13 @@ function makeDayFormatter(timeZone: string): (timestampMs: number) => string {
 	}
 	const days = new Map<number, string | null>();
 	return (timestampMs) => {
+		// T3 0.1.14: a time a Date cannot hold has no day.
+		if (!Number.isFinite(timestampMs) || Math.abs(timestampMs) > MAX_DATE_MS) return null;
 		const slot = Math.floor(timestampMs / QUARTER_HOUR_MS);
 		let day = days.get(slot);
 		if (day === undefined) {
-			const first = format.format(new Date(slot * QUARTER_HOUR_MS));
-			const last = format.format(new Date((slot + 1) * QUARTER_HOUR_MS - 1));
+			const first = format.format(new Date(Math.max(-MAX_DATE_MS, slot * QUARTER_HOUR_MS)));
+			const last = format.format(new Date(Math.min(MAX_DATE_MS, (slot + 1) * QUARTER_HOUR_MS - 1)));
 			day = first === last ? first : null;
 			days.set(slot, day);
 		}
@@ -145,6 +147,7 @@ function makeDayFormatter(timeZone: string): (timestampMs: number) => string {
 	};
 }
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const QUARTER_HOUR_MS = 15 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 /** T3's hourly cap (`MAX_HOURLY_WINDOW_MS`). */
@@ -199,7 +202,7 @@ function aggregate(records: readonly UsageRecord[], input: UsageSummaryInput): r
 			continue;
 		}
 		const day = toDay(record.timestampMs);
-		if (hourly === null && (day < input.sinceDay || day > input.untilDay)) continue;
+		if (day === null || (hourly === null && (day < input.sinceDay || day > input.untilDay))) continue;
 
 		const hourIndex = hourly === null ? -1 : Math.floor((record.timestampMs - hourly.sinceTimeMs) / HOUR_MS);
 		const hourStart = hourly === null ? "" : new Date(hourly.sinceTimeMs + hourIndex * HOUR_MS).toISOString();

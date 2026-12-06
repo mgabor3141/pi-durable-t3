@@ -133,6 +133,14 @@ describe("getUsageSummary (buckets, cost source, dedupe, window)", () => {
 		expect(summary.buckets[0]!.totals).toMatchObject({ uncachedInputTokens: 100, outputTokens: 50 });
 	});
 
+	// T3 0.1.14 (usageAggregation.ts `makeDayFormatter`): a time a Date cannot hold has no day, and its record is skipped.
+	it("skips a record whose time is out of a Date's range, and keeps the others (T3 0.1.14)", async () => {
+		const entries = [assistant(1, { timestamp: D1 }), assistant(2, { timestamp: 9e15 }), assistant(3, { timestamp: Number.NaN })];
+		const summary = await summarizeUsage(window(), [{ conversationId: 1, entries }], stateDir);
+		expect(summary.buckets).toHaveLength(1);
+		expect(summary.buckets[0]).toMatchObject({ day: "2026-03-10", records: 1 });
+	});
+
 	it("counts the tokens of the unpriced records in a bucket (T3 0.1.11's unpricedTokens)", async () => {
 		const free = usage({ cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 		const summary = await summarizeUsage(window(), [{ conversationId: 1, entries: [assistant(1, { timestamp: D1, usage: free }), assistant(2, { timestamp: D1 })] }], stateDir);
