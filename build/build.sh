@@ -15,10 +15,18 @@ tsdown -c build/tsdown.config.mjs
 # Exports whose inferred type needs such a name are marked `@internal`, and `stripInternal` leaves them out.
 tsc -p build/tsconfig.build.json
 node build/prune-types.mjs
+# THIRD_PARTY_LICENSES: T3's license, then the npm packages the bundle carries (since T3 0.1.14 the Markdown parser that
+# `@t3tools/shared` imports), whose notices ship with their code. Read first, so a package without a license file fails
+# the build before the file is written.
+bundled="$(bash build/bundled-licenses.sh dist/bridge.js)"
 {
   echo "This package contains code from and derived from T3 Code (https://github.com/pingdotgg/t3code), tag $(. dev/t3-pin.sh; echo "$T3_TAG"):"
   echo "it bundles @t3tools/contracts, its protocol code (src/t3) replicates T3's server logic, and web/ is T3's built web app."
   echo "T3 Code is used under the following license:"
   echo
   cat vendor/contracts/LICENSE
+  if [ -n "$bundled" ]; then
+    echo
+    echo "$bundled"
+  fi
 } > THIRD_PARTY_LICENSES

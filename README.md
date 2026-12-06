@@ -312,4 +312,6 @@ exact dependencies, so the bridge and the bundled contracts share one Effect: do
 
 MIT, see `LICENSE`. T3 Code is MIT (T3 Tools Inc.): the package bundles T3's contracts, replicates parts of its
 server, and ships T3's built web app unmodified (`web/`); the notice is `THIRD_PARTY_LICENSES`. `pnpm setup:t3`
-fetches both (it is part of `prepare`, so `pnpm install` in a checkout does it).
+fetches both (it is part of `prepare`, so `pnpm install` in a checkout does it). The bundle also carries the npm
+packages of the Markdown parser T3's shared code uses (`unified`, `remark-parse`, `remark-gfm` and theirs, all MIT);
+the build adds each one's license to `THIRD_PARTY_LICENSES`.
