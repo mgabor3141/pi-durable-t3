@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Duration, Schema } from "effect";
-import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS, ServerSettings } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { ServerSettingsStore, SETTINGS_FILE } from "../src/settings.ts";
 import { tempRoot } from "./temp-root.ts";
@@ -81,5 +81,27 @@ describe("T3's settings patch, key by key", () => {
 			expect([next.usagePriceOverrides, next.usageModelAliases, next.usageLimitSources], JSON.stringify(step)).toEqual([t3.usagePriceOverrides, t3.usageModelAliases, t3.usageLimitSources]);
 		}
 		expect([store.current().usagePriceOverrides, store.current().usageModelAliases, store.current().usageLimitSources]).toEqual([{}, { "pi/two": "anthropic/two" }, {}]);
+	});
+
+	// T3's background activity (`applyServerSettingsPatch`): the patch's overrides replace the stored ones, the result is
+	// normalized (`normalizeBackgroundActivitySettings`), and the resolved intervals and profile are kept beside it. The
+	// web app's Background activity page sends `backgroundActivity` whole; an older client sends the interval fields.
+	it("background activity: an interval changed twice, a preset after custom, and an older client's interval", async () => {
+		const dir = await tempRoot();
+		const store = ServerSettingsStore.open(dir);
+		let t3 = DEFAULT_SERVER_SETTINGS as ServerSettings;
+		const steps = [
+			{ backgroundActivity: { schemaVersion: 1, profile: "custom", baseProfile: "balanced", overrides: { automaticGitFetchInterval: 60_000, pauseWhenOnBattery: false } } },
+			{ backgroundActivity: { schemaVersion: 1, profile: "custom", baseProfile: "balanced", overrides: { automaticGitFetchInterval: 120_000 } } },
+			{ backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} } },
+			{ providerHealthRefreshInterval: 900_000 },
+		];
+		const view = (settings: ServerSettings) => JSON.stringify(Schema.encodeSync(Schema.toCodecJson(ServerSettings))(settings), ["backgroundActivity", "schemaVersion", "profile", "baseProfile", "overrides", "automaticGitFetchInterval", "providerHealthRefreshInterval", "pauseWhenOnBattery", "backgroundActivityProfile"]);
+		for (const step of steps) {
+			const patch = wire(step);
+			t3 = applyServerSettingsPatch(t3, patch);
+			expect(view(store.update(patch)), JSON.stringify(step)).toBe(view(t3));
+		}
+		expect(view(ServerSettingsStore.open(dir).current())).toBe(view(t3));
 	});
 });

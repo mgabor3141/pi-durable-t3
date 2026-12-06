@@ -4,7 +4,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Equal, Schema } from "effect";
-import { DEFAULT_SERVER_SETTINGS, defaultInstanceIdForDriver, type ModelSelection, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { type BackgroundActivitySettings, DEFAULT_SERVER_SETTINGS, defaultInstanceIdForDriver, type ModelSelection, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { getBackgroundActivityBaseProfile, normalizeBackgroundActivitySettings, normalizeServerBackgroundActivitySettings, resolveBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
@@ -315,6 +316,8 @@ export class ServerSettingsStore {
 		// Each server is replaced whole: deepMerge would mix a stdio and an http transport, or keep a variable the client
 		// removed (T3's words), and would store a removal's `null`.
 		delete patchForMerge.mcpServers;
+		// T3's background activity, below; deepMerge would mix two Durations into a plain object the save refuses.
+		for (const key of ["automaticGitFetchInterval", "providerHealthRefreshInterval", "backgroundActivityProfile", "backgroundActivity"]) delete patchForMerge[key];
 		// Merged per entry too, as T3's: deepMerge would store a removal's `null`, which the save then refuses.
 		for (const key of ENTRY_KEYS) delete patchForMerge[key];
 		const merged = deepMerge(this.#full, patchForMerge);
@@ -322,6 +325,43 @@ export class ServerSettingsStore {
 		for (const key of WHOLE_VALUE_KEYS) if (patch[key] !== undefined) merged[key] = patch[key];
 		if (patch.mcpServers !== undefined) merged.mcpServers = mergeSettingsEntries(this.#full.mcpServers as Record<string, unknown>, patch.mcpServers);
 		for (const key of ENTRY_KEYS) if (patch[key] !== undefined) merged[key] = mergeSettingsEntries(this.#full[key] as Record<string, unknown>, patch[key] as Record<string, unknown>);
+		// T3's: the patch's profile, with its overrides whole, over the current settings normalized; an older client's
+		// interval or profile field makes a custom profile; the resolved intervals and profile are kept beside it.
+		const { automaticGitFetchInterval, providerHealthRefreshInterval, backgroundActivityProfile, backgroundActivity } = patch;
+		const currentBackgroundActivity = normalizeServerBackgroundActivitySettings(this.#full as ServerSettings);
+		const backgroundActivityPatch =
+			backgroundActivityProfile !== undefined
+				? {
+						schemaVersion: 1 as const,
+						profile: automaticGitFetchInterval !== undefined || providerHealthRefreshInterval !== undefined ? ("custom" as const) : backgroundActivityProfile,
+						...(automaticGitFetchInterval !== undefined || providerHealthRefreshInterval !== undefined ? { baseProfile: backgroundActivityProfile } : {}),
+						overrides: {
+							...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
+							...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
+						},
+					}
+				: automaticGitFetchInterval !== undefined || providerHealthRefreshInterval !== undefined
+					? {
+							schemaVersion: 1 as const,
+							profile: "custom" as const,
+							baseProfile: getBackgroundActivityBaseProfile(currentBackgroundActivity),
+							overrides: {
+								...(currentBackgroundActivity.profile === "custom" ? currentBackgroundActivity.overrides : {}),
+								...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
+								...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
+							},
+						}
+					: undefined;
+		const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
+			backgroundActivity !== undefined
+				? { ...(deepMerge(currentBackgroundActivity, backgroundActivity) as BackgroundActivitySettings), ...(backgroundActivity.overrides !== undefined ? { overrides: backgroundActivity.overrides } : {}) }
+				: (backgroundActivityPatch ?? currentBackgroundActivity),
+		);
+		const resolvedBackgroundActivity = resolveBackgroundActivitySettings(normalizedBackgroundActivity);
+		merged.backgroundActivity = normalizedBackgroundActivity;
+		merged.automaticGitFetchInterval = resolvedBackgroundActivity.automaticGitFetchInterval;
+		merged.providerHealthRefreshInterval = resolvedBackgroundActivity.providerHealthRefreshInterval;
+		merged.backgroundActivityProfile = resolvedBackgroundActivity.profile;
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
 		const next = withIdleCompaction({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides } as ServerSettings, patchedIdleCompaction(this.#full as ServerSettings, patch));
