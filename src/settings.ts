@@ -29,8 +29,9 @@ const HOST_PROVIDER_FACTS: Record<string, ProviderInstanceConfig> = {
 /** T3's persisted defaults — what a write is compared against (T3's `stripDefaultServerSettings`). */
 const PERSISTED_DEFAULTS = DEFAULT_SERVER_SETTINGS as unknown as Record<string, unknown>;
 
-/** Values under these keys are compared whole, never field by field (T3's `ATOMIC_SETTINGS_KEYS`). */
-const ATOMIC_KEYS = new Set(["backgroundActivity", "automaticGitFetchInterval", "providerHealthRefreshInterval", "sourceControlWriterModelSelection", "reviewGuideModelSelection", "textGenerationModelSelection", "pullRequestMergeMethod"]);
+/** Values under these keys are compared whole, never field by field (T3's `ATOMIC_SETTINGS_KEYS`), and as T3's, the keys
+ * whose default is `null`: "Empty by default, these hold one whole value". */
+const ATOMIC_KEYS = new Set(["backgroundActivity", "automaticGitFetchInterval", "providerHealthRefreshInterval", "sourceControlWriterModelSelection", "reviewGuideModelSelection", "textGenerationModelSelection", "fallbackModelSelection", "pullRequestMergeMethod", ...Object.entries(PERSISTED_DEFAULTS).flatMap(([key, value]) => (value === null ? [key] : []))]);
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
