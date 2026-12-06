@@ -54,6 +54,7 @@ import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
 import { PreviewThemes } from "./html-render.ts";
+import { HostPressureFeed } from "./host-pressure.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
 import { type CatalogEntry, type StreamUpdate, ThreadView, type ThreadViewHost } from "./thread-view.ts";
 
@@ -228,6 +229,8 @@ export class Bridge {
 	readonly queuedCommands = new QueuedCommands();
 	/** The themes of the clients that show each thread (`subscribeHtmlPreviewTheme`), which `html_preview` follows. */
 	readonly previewThemes = new PreviewThemes();
+	/** The load on the environment, from the integrator (`BridgeConfig.hostPressure`), for the config streams that ask. */
+	readonly hostPressure: HostPressureFeed | undefined;
 	/** Context for the model about each message, from the integrator (`T3Attachment.messageContext`). */
 	readonly messageContexts: MessageContexts;
 
@@ -237,6 +240,7 @@ export class Bridge {
 		this.#store = store;
 		this.#models = models;
 		this.#attachments = attachments;
+		this.hostPressure = config.hostPressure === undefined ? undefined : new HostPressureFeed(config.hostPressure, log);
 		const bridge = this;
 		this.#viewHost = {
 			get harness() {

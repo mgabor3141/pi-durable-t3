@@ -33,6 +33,7 @@ import type { TextGenerationModel } from "./t3/title-thread.ts";
 import type { MessageContext } from "./t3/message-context.ts";
 import type { RemoteAccess } from "./t3/remote-access.ts";
 import type { NotifyUser } from "./t3/notify-user.ts";
+import type { HostPressure } from "./t3/host-pressure-config.ts";
 import type { Page } from "playwright-core";
 import type { TitleThread } from "./t3/title-thread.ts";
 import { type Logger, nullLogger, type RpcLog } from "./t3/logging.ts";
@@ -52,6 +53,7 @@ export { scheduledTaskOf } from "./t3/scheduled-message.ts";
 export type { HostUpdates } from "./t3/updates-config.ts";
 export type { RemoteAccess, RemoteAccessState } from "./t3/remote-access.ts";
 export type { NotifyUser, UserNotification } from "./t3/notify-user.ts";
+export type { HostPressure, HostPressureLevel } from "./t3/host-pressure-config.ts";
 export { abortable } from "./t3/abortable.ts";
 export { imageCheckExtension } from "./t3/image-check.ts";
 // Tool results with their notes as plain lines: `T3Attachment.plainResults` is this with the bridge's knowledge of
@@ -193,6 +195,14 @@ type AttachT3Options = {
 	 * The messages agents and people send themselves are not rewritten. Absent: as written.
 	 */
 	readonly postedText?: (text: string) => string;
+	/**
+	 * The load on the environment your agents work in, by cause, as T3 grades its own machine's (T3's machine load
+	 * warnings): called every 5 seconds while a T3 client listens, and what changed is sent to it. T3 warns of a kind
+	 * that is `severe`; a thread named in `heaviestAgents` is marked while memory or CPU is. A rejection, or a value
+	 * not of this shape, is logged as a warning and the last reading stands; after six in a row the load reads as
+	 * calm. Absent: T3 is not told this host reads its load, and shows no warning.
+	 */
+	readonly hostPressure?: () => HostPressure | Promise<HostPressure>;
 	/**
 	 * Optional per-call observation for debugging the T3 wire: `onSuccess` for a request handler that succeeds or a
 	 * stream that opens, `onFailure` for a failing request, and `onStubbed` for a method this host does not implement.
@@ -417,6 +427,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.rpcLog === undefined ? {} : { rpcLog: options.rpcLog }),
 		...(options.notifyUser === undefined ? {} : { notifyUser: options.notifyUser }),
 		...(options.postedText === undefined ? {} : { postedText: options.postedText }),
+		...(options.hostPressure === undefined ? {} : { hostPressure: options.hostPressure }),
 		...(options.routes === undefined ? {} : { routes: options.routes }),
 		...(options.commands === undefined ? {} : { commands: options.commands }),
 	};

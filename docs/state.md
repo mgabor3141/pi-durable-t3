@@ -74,6 +74,8 @@ All of it is safe to lose:
   from the integrator's `titleThread` hook that was in flight is never asked for again.
 - Which scheduled tasks are running right now (a crash leaves them `running` on disk; the next boot records them failed).
 - Pairing tickets, rate-limit buckets, and the live-socket count per client session (which drives a device's `connected` badge).
+- The machine load (`hostPressure`): the last reading sent and when each severe kind began. After a restart a kind
+  that is still severe is dated from the first reading, as T3 dates it after nobody listened for 30 seconds.
 
 ## Known gaps
 

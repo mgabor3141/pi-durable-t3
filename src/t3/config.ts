@@ -12,6 +12,7 @@ import type { HostRoute } from "./host-route.ts";
 import type { HostCommand } from "./host-command.ts";
 import type { SectionChange } from "./prompt-updates.ts";
 import type { NotifyUser } from "./notify-user.ts";
+import type { ReadHostPressure } from "./host-pressure-config.ts";
 
 export type { TitleThread, TitleThreadRequest } from "./title-thread.ts";
 
@@ -57,6 +58,9 @@ interface FacetConfig {
 	/** The integrator's rewrite of a text the host posts into a thread on an agent's behalf (`automatic`: a child's
 	 * report, a notice of its question). Absent: as written. */
 	readonly postedText?: (text: string) => string;
+	/** The integrator's reading of the load on the environment (`host-pressure.ts`). Absent: `hostPressure` is not
+	 * advertised. */
+	readonly hostPressure?: ReadHostPressure;
 }
 
 /** The fully-assembled facet config: the integrator's static fields plus the two live sources of truth. */

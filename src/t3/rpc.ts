@@ -490,7 +490,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 		// The config stream: the store's change signal is what emits `settingsUpdated`, the event on which the projection
 		// replaces `config.settings` (capabilities.md). As T3 does, the changes are listened to before the config is read
 		// ("Buffer changes through discovery and the initial snapshot's send."), and those made meanwhile follow the snapshot.
-		subscribeServerConfig: () =>
+		subscribeServerConfig: (input) =>
 			Stream.callback<WsItem<"subscribeServerConfig">, ServerSettingsError>((queue) => {
 				const held: WsItem<"subscribeServerConfig">[] = [];
 				let emit = (item: WsItem<"subscribeServerConfig">): void => void held.push(item);
@@ -509,10 +509,14 @@ export function makeRpcLayer(deps: RpcDeps) {
 							() => undefined,
 						),
 					);
+					// T3 0.1.14 gates the load on the client asking for it ("older clients reject them and lose their config
+					// subscription"); the latest follows the snapshot, then each change.
+					const stopPressure = input.hostPressure === true ? bridge.hostPressure?.watch((payload) => emit({ version: 1, type: "hostPressureUpdated", payload })) : undefined;
 					return () => {
 						stopCatalog();
 						stopSettings();
 						stopRemote?.();
+						stopPressure?.();
 					};
 				});
 				return Effect.acquireRelease(listen, (stop) => Effect.sync(stop)).pipe(

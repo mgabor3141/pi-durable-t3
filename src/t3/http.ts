@@ -125,6 +125,8 @@ function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSession
 				serverBrowser: preview !== undefined,
 				// T3 0.1.14: a client that shows a thread sends its theme (`subscribeHtmlPreviewTheme`) for `html_preview`.
 				htmlPreviewTheme: true,
+				// T3 0.1.14's machine load warnings, only from the integrator's reading of the environment (`host-pressure.ts`).
+				...(bridge.hostPressure === undefined ? {} : { hostPressure: true }),
 				// Attachments only where they can be kept (`attachT3`'s `attachmentsDir`).
 				...(attachments === undefined ? {} : { attachmentUploads: true, fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES } }),
 			},
