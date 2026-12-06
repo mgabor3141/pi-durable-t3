@@ -622,7 +622,7 @@ export class Orchestration {
 	}
 
 	/** Threads by last activity, newest first; `before` and `after` (ISO) by last activity, so `before` the last row's
-	 * `updatedAt` pages on. */
+	 * `updatedAt` pages on. A page takes in every thread active at its last row's time, so it may hold more than `limit`. */
 	list(caller: string | undefined, filter: { readonly parent?: string; readonly status?: "active" | "idle"; readonly projectId?: string; readonly before?: string; readonly after?: string; readonly limit?: number }): ThreadSummaryRow[] {
 		const parent = filter.parent === "self" ? caller : filter.parent;
 		const [before, after] = [dateOf(filter.before), dateOf(filter.after)];
@@ -647,8 +647,11 @@ export class Orchestration {
 				lastMessage: latest == null ? null : latest.text.slice(0, 200),
 			});
 		}
-		// A stable sort: threads active at the same time stay newest made first.
-		return rows.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, Math.min(200, Math.max(1, filter.limit ?? 50)));
+		rows.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.threadId.localeCompare(right.threadId));
+		// A page does not end inside threads active at the same millisecond: `before` its last row's time would skip the rest.
+		let end = Math.min(rows.length, 200, Math.max(1, filter.limit ?? 50));
+		while (end > 0 && end < rows.length && rows[end]!.updatedAt === rows[end - 1]!.updatedAt) end++;
+		return rows.slice(0, end);
 	}
 
 	// ---- cancelling -------------------------------------------------------------------------------------------

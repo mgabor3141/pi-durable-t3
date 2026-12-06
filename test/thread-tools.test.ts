@@ -241,6 +241,23 @@ it("thread_log fills its 30,000 characters from the entry asked for outwards; wi
 	expect(back.entries.map((entry) => entry.entry)).toEqual(ids.slice(16, 31));
 });
 
+it("thread_list pages threads active at the same millisecond together, so paging with before skips none", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f, create } = await setup();
+	for (const threadId of ["b", "c", "d", "e"]) await create({ threadId, projectId: "p", title: threadId });
+	const t = Date.now() + 60_000;
+	for (const [threadId, at] of [["a", t + 2], ["d", t + 1], ["b", t + 1], ["c", t + 1], ["e", t]] as const) await f.threads.remember(threadId, { updatedAt: at });
+	await until("the summaries", () => bridge.threadRecord("e")!.summary?.updatedAt === t);
+	const pages: string[][] = [];
+	let before: string | undefined;
+	for (let n = 0; n < 6; n++) {
+		const page = orchestration.list(undefined, { limit: 1, ...(before === undefined ? {} : { before }) });
+		if (page.length === 0) break;
+		pages.push(page.map((row) => row.threadId));
+		before = page.at(-1)!.updatedAt;
+	}
+	expect(pages).toEqual([["a"], ["b", "c", "d"], ["e"]]);
+});
+
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
