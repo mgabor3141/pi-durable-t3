@@ -42,7 +42,8 @@ const POLL_INTERVAL_MS = 5_000;
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 
 /** How a dispatched run ended, and the message of its provider's failure when it left one. */
-export type ScheduledRunOutcome = { readonly status: "completed" | keyof typeof UNSUCCESSFUL_RUN_ERRORS; readonly error: string | null };
+/** `steered`: the message joined another run as a steer, so its own run has nothing to record. */
+export type ScheduledRunOutcome = { readonly status: "completed" | "steered" | keyof typeof UNSUCCESSFUL_RUN_ERRORS; readonly error: string | null };
 
 /** The two dispatch paths a run takes (T3's `threadLaunch.launch` and `threadManagement.sendToThread(mode: "queue")`). */
 export interface ScheduledTaskDispatch {
@@ -443,8 +444,13 @@ export class ScheduledTasks {
 			const outcome = await this.#dispatch.runOutcome(threadId, messageId, RUN_OUTCOME_WAIT_MS, this.#stopFollowing.signal);
 			const current = this.#tasks.get(taskId);
 			if (outcome === null || current === undefined || current.lastRunAt !== startedAtIso) return;
+			// T3 0.1.14's `clearHeldWarning`: the held occurrence ran after all, completed or as a steer in another run, so the
+			// task no longer says it is held.
+			if (outcome.status === "steered") {
+				if (current.lastRunStatus === "failed" && current.lastRunError === HELD_OCCURRENCE) await this.#write({ ...current, lastRunStatus: "succeeded", lastRunError: null });
+				return;
+			}
 			if (outcome.status === "completed") {
-				// T3 0.1.14's `clearHeldWarning`: the held occurrence ran after all, so the task no longer says it is held.
 				if (current.lastRunStatus === "failed" && current.lastRunError === HELD_OCCURRENCE) {
 					await this.#write({ ...current, lastRunStatus: "succeeded", lastRunError: null });
 					return;
@@ -754,13 +760,16 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 /**
  * How the run that carries `messageId` ended, read from its thread's projection for T3's `recordRunOutcome`: `undefined`
  * while it has not, `null` when there is nothing to record. A run is found by its message, not its id: a queued
- * message's run is renamed when pi places it. A queued message gone with no run of its own was removed from the queue
- * (T3 cancels its run) or sent as a steer, into the run it steers (T3 passes over the cancel that leaves).
+ * message's run is renamed when pi places it. A queued message with no run of its own was removed from the queue (gone:
+ * T3 cancels its run) or sent as a steer, into the run it steers (`steered`: T3 passes over the cancel that leaves).
  */
 export function scheduledRunOutcome(projection: OrchestrationV2ThreadProjection, messageId: string): ScheduledRunOutcome | null | undefined {
 	const runs = projection.runs.filter((run) => run.userMessageId === messageId);
 	const run = runs.find((candidate) => candidate.status !== "rolled_back") ?? runs[0];
-	if (run === undefined) return projection.messages.some((message) => message.id === messageId) ? null : { status: "cancelled", error: null };
+	if (run === undefined) {
+		const message = projection.messages.find((candidate) => candidate.id === messageId);
+		return message === undefined ? { status: "cancelled", error: null } : message.runId !== null ? { status: "steered", error: null } : null;
+	}
 	if (run.status === "completed") return { status: "completed", error: null };
 	if (run.status !== "failed" && run.status !== "interrupted" && run.status !== "cancelled" && run.status !== "rolled_back") return undefined;
 	return { status: run.status, error: latestRootProviderFailure(run, projection.turnItems)?.message ?? null };

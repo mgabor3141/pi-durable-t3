@@ -113,8 +113,8 @@ it("a scheduled run is followed to its end by its message: completed, failed wit
 		expect(await removed.outcome).toEqual({ status: "cancelled", error: null });
 		const promoted = await send();
 		await bridge.promoteQueued("bound", (await queued())!);
-		expect(await promoted.outcome, "a steer's run is the one it steers: nothing to record").toBeNull();
-		expect(scheduledRunOutcome((await bridge.projection("bound")).projection, promoted.messageId), "the steer is in the working run").toBeNull();
+		expect(await promoted.outcome, "a steer's run is the one it steers").toEqual({ status: "steered", error: null });
+		expect(scheduledRunOutcome((await bridge.projection("bound")).projection, promoted.messageId), "the steer is in the working run").toEqual({ status: "steered", error: null });
 		busy.release();
 
 		// A message no run carries (a command the host answers itself) is not followed; nor is a thread that is gone.

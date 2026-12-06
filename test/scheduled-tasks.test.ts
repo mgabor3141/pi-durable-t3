@@ -403,12 +403,17 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await tasks.runNow({ id: task.id });
 		await runs.end(earlier, { status: "failed", error: "too late" });
 		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null });
-		// Nothing to record (a message sent as a steer, a thread gone, a day passed): the dispatch's record stands.
+		// Nothing to record (a thread gone, a day passed), or a message sent as a steer: the dispatch's record stands.
 		await runs.end(calls.at(-1)!.messageId, null);
 		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null });
+		advance(1_000);
+		await tasks.runNow({ id: task.id });
+		const before = tasks.list().tasks[0]!;
+		await runs.end(calls.at(-1)!.messageId, { status: "steered", error: null });
+		expect(tasks.list().tasks[0]).toEqual(before);
 	});
 
-	it("a held occurrence's warning is cleared once that run completes (T3 0.1.14's clearHeldWarning)", async () => {
+	it("a held occurrence's warning is cleared once that run completes, or joins another run as a steer (T3 0.1.14's clearHeldWarning)", async () => {
 		const runs = followedRuns();
 		let occurrence: "queued" | "held" | null = null;
 		const { tasks, calls, advance } = await fixture({ dispatch: { runOutcome: runs.runOutcome, queuedOccurrence: async () => occurrence } });
@@ -424,6 +429,19 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		// Resumed, it completes: the task no longer says it is held, and nothing else of it changes.
 		await runs.end(scheduled, { status: "completed", error: null });
 		expect(tasks.list().tasks[0]).toEqual({ ...held, lastRunStatus: "succeeded", lastRunError: null });
+
+		// Held again, then sent as a steer into the run under way: it joined that run, so the warning is cleared too.
+		occurrence = null;
+		advance(60_000);
+		await tasks.tick();
+		const steered = calls.at(-1)!.messageId;
+		occurrence = "held";
+		advance(60_000);
+		await tasks.tick();
+		const heldAgain = tasks.list().tasks[0]!;
+		expect(heldAgain).toMatchObject({ lastRunStatus: "failed", lastRunError: HELD_OCCURRENCE });
+		await runs.end(steered, { status: "steered", error: null });
+		expect(tasks.list().tasks[0]).toEqual({ ...heldAgain, lastRunStatus: "succeeded", lastRunError: null });
 	});
 
 	it("a task bound to a thread queues the prompt there; a failed dispatch is a failed run", async () => {
