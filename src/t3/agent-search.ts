@@ -99,7 +99,8 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 				const found = match(row.text);
 				return found === null ? [] : [{ row, ...found }];
 			})
-			.sort(newest)
+			// More words first, so a common word's many hits do not crowd out one with more words before the cut.
+			.sort((left, right) => right.words - left.words || newest(left, right))
 			.slice(0, HIT_LIMIT)
 			.map(({ row, quality, words, offset }) => ({ row, quality, words, snippet: buildSearchSnippet(row.text, offset) }));
 	const every = messageMatcher(query);

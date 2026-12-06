@@ -98,4 +98,10 @@ describe("an agent's search", () => {
 		const one = c({ threadId: "one", text: "compaction only" });
 		expect(search([one, three], '"kept" compaction entries').matches.map((match) => match.threadId)).toEqual(["three", "one"]);
 	});
+
+	it("the any-word pass ranks by words before it keeps the newest 2,000 hits", () => {
+		const decision = c({ threadId: "decision", text: "alpha beta", messageCreatedAt: NOW - 30 * DAY });
+		const chatter = Array.from({ length: 2_100 }, () => c({ threadId: "chatter", text: "alpha again" }));
+		expect(search([decision, ...chatter], "alpha beta gamma").matches[0]).toMatchObject({ threadId: "decision", entry: decision.entryId });
+	});
 });
