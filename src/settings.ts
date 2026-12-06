@@ -351,9 +351,11 @@ export class ServerSettingsStore {
 	}
 
 	#commit(merged: Record<string, unknown>, clientWroteInstances: boolean): ServerSettings {
-		const sparse = persisted(merged, clientWroteInstances);
+		let sparse: Record<string, unknown>;
 		let full: Record<string, unknown>;
 		try {
+			// Stripped, then encoded, as T3 writes it (`encodeServerSettingsJson`): a Duration is stored as its milliseconds.
+			sparse = Schema.encodeUnknownSync(Schema.toCodecJson(ServerSettings))(persisted(merged, clientWroteInstances)) as Record<string, unknown>;
 			full = decodeSettings(sparse); // the decode the NEXT boot performs; a refusal leaves the file alone.
 		} catch (error) {
 			fail(this.#file, (error as Error).message);
