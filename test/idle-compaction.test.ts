@@ -173,4 +173,12 @@ it("an idle compaction stays out of the thread's shell: the user's last turn sta
 	for (const shell of shells) expect(shown(shell)).toEqual(shown(before));
 	// The summary keeps that run too, for the thread once it is not open.
 	await expect.poll(() => bridge.threadRecord("t")?.summary?.latestRun?.id).toBe(before.latestRunId);
+	// T3 0.1.14: a thread read reports the shell's status and runs, as its list row does, so the compaction is not its
+	// latest run there either.
+	const ops = new ThreadOps(bridge, "env-1", { info: () => {}, warn: () => {} });
+	const caller = { client: { sessionId: "s", access: "full-access" as const } };
+	const read = (await ops.read(caller, { threadId: ThreadId.make("t") })).thread;
+	const row = ops.list(caller, { projectId: "p" as never }).threads.find((thread) => thread.threadId === "t")!;
+	expect([read.status, read.latestRunId, read.activeRunId]).toEqual(["completed", before.latestRunId, null]);
+	expect([row.status, row.latestRunId]).toEqual([read.status, read.latestRunId]);
 });

@@ -105,6 +105,9 @@ it("asks with T3's card, and the answer is what the call returns", { timeout: 60
 	// A card not answered reads as its questions (T3's `t3_thread_read`).
 	const asked = await new ThreadOps(bridge, "env-1", quietLog).read({ client: { sessionId: "s1", access: "full-access" } }, { threadId: "t" as never, view: "activity", limit: 50, maxCharsPerItem: 10_000 });
 	expect(asked.items.find((item) => item.type === "user_input_request")!.text).toBe(JSON.stringify(waiting!.item.questions, null, 2));
+	// The run goes on while its card waits, so a read names it the active run, as the shell does (T3 0.1.14 reads them there).
+	expect([asked.thread.status, asked.thread.activeRunId]).toEqual(["running", bridge.threadShell("t").activeRunId]);
+	expect(asked.thread.activeRunId).not.toBeNull();
 	expect(runs).toBe(1);
 	// The questions as T3's card takes them: an id each, and an open question takes the user's own words.
 	expect(waiting!.item.questions).toEqual([

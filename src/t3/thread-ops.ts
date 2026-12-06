@@ -174,12 +174,22 @@ const byOrdinalDesc = (runs: readonly OrchestrationV2Run[]) => runs.toSorted((le
 const latestRun = (projection: Pick<OrchestrationV2ThreadProjection, "runs">) => byOrdinalDesc(projection.runs)[0];
 const latestActiveRun = (projection: Pick<OrchestrationV2ThreadProjection, "runs">) => byOrdinalDesc(projection.runs.filter(isActive))[0];
 
-/** T3's `threadStatus`: a running turn's status, else the latest run's, but a thread whose children still work for it
- * (pending background work that holds it) is `waiting` unless its run failed. */
-function threadStatus(activeStatus: string | null | undefined, settledStatus: string, shell: Pick<OrchestrationV2ThreadShell, "pendingBackgroundTasks">): string {
-	if (activeStatus != null) return activeStatus;
-	if (settledStatus === "failed") return settledStatus;
-	return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ? "waiting" : settledStatus;
+/** T3's `threadStatus`, from the shell for a list and (since 0.1.14) a read alike: a running turn's status, else the
+ * latest run's, but a thread whose children still work for it (pending background work that holds it) is `waiting`
+ * unless its run failed. The shell leaves out T3's idle compactions and a held queue, so neither is a read's status. */
+function threadStatus(shell: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status" | "pendingBackgroundTasks">): string {
+	if (shell.activityRunStatus != null) return shell.activityRunStatus;
+	if (shell.status === "failed") return shell.status;
+	return backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ? "waiting" : shell.status;
+}
+
+/** T3 0.1.14's `detailActiveRunId`: the shell's active run, else the run a `waiting` activity waits in. A run here goes
+ * on while a question card waits (its status stays `running`), so the shell's active run names it. */
+function detailActiveRunId(shell: OrchestrationV2ThreadShell, projection: Pick<OrchestrationV2ThreadProjection, "runs">): string | null {
+	if (shell.activeRunId !== null) return shell.activeRunId;
+	if (shell.activityRunStatus !== "waiting") return null;
+	if (shell.status === "waiting") return shell.latestRunId;
+	return byOrdinalDesc(projection.runs.filter((run) => run.status === "waiting"))[0]?.id ?? null;
 }
 
 /** T3's `threadSnooze`, `pinned` and `threadBackgroundWork` fields of a list item and a read's thread, from the shell. */
@@ -424,7 +434,7 @@ export class ThreadOps {
 			link: this.#link(caller, shell.id),
 			createdBy: shell.createdBy,
 			creationSource: shell.creationSource,
-			status: threadStatus(shell.activityRunStatus, shell.status, shell),
+			status: threadStatus(shell),
 			latestRunId: shell.latestRunId,
 			providerInstanceId: shell.modelSelection.instanceId,
 			model: shell.modelSelection.model,
@@ -459,7 +469,7 @@ export class ThreadOps {
 			// T3's ThreadManagementService: side chats are never listed.
 			.filter((shell) => shell.lineage.sideChat !== true)
 			.filter((shell) => input.includeSubagents !== false || shell.lineage.relationshipToParent !== "subagent")
-			.filter((shell) => statuses === null || statuses.has(threadStatus(shell.activityRunStatus, shell.status, shell)))
+			.filter((shell) => statuses === null || statuses.has(threadStatus(shell)))
 			.filter((shell) => input.settled === undefined || (shell.settledOverride === "settled") === input.settled)
 			.filter((shell) => input.snoozed === undefined || isSnoozed(shell, now) === input.snoozed)
 			.filter((shell) => titleContains === undefined || shell.title.normalize("NFC").toLocaleLowerCase().includes(titleContains))
@@ -543,8 +553,6 @@ export class ThreadOps {
 			const cutTitle = (chars: number) => title.slice(0, chars === 0 ? 0 : textPageEnd(title, 0, chars));
 			return longestText(cutTitle(Math.max(longestFitting(1, title.length - 1, (n) => jsonBytes({ ...cut, title: cutTitle(n) }) <= maxBytes / 2), 0)));
 		};
-		const latest = latestRun(projection);
-		const active = latestActiveRun(projection);
 		const settled = projection.thread.settledOverride === "settled";
 		const thread = {
 			threadId: projection.thread.id,
@@ -553,9 +561,9 @@ export class ThreadOps {
 			link: this.#link(caller, projection.thread.id),
 			createdBy: projection.thread.createdBy,
 			creationSource: projection.thread.creationSource,
-			status: threadStatus(active?.status, latest?.status ?? "idle", shell),
-			latestRunId: latest?.id ?? null,
-			activeRunId: active?.id ?? null,
+			status: threadStatus(shell),
+			latestRunId: shell.latestRunId,
+			activeRunId: detailActiveRunId(shell, projection),
 			providerInstanceId: projection.thread.modelSelection.instanceId,
 			model: projection.thread.modelSelection.model,
 			runtimeMode: projection.thread.runtimeMode,

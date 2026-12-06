@@ -339,11 +339,18 @@ it("a child's queued report cannot be edited or promoted to a steer, in T3's wor
 // T3 refuses `queued-run.start` that names a message with either mark (Orchestrator.ts:16378-16393); its apps show no
 // "Send now" for one. Resume, which names no message, starts the first that is held, a report included.
 it("a child's report held after a Stop cannot be sent now by name, in T3's words; Resume starts it", { timeout: 60_000 }, async () => {
-	const { bridge, run, command, slow } = await queuedReport();
+	const { bridge, run, command, slow, ops } = await queuedReport();
 	await bridge.interrupt("a");
 	slow.release();
 	await until("the stopped run has ended", async () => (await bridge.projection("a")).projection.runs.every((candidate) => candidate.status !== "running"));
 	expect((await bridge.projection("a")).projection.runs.find((candidate) => candidate.id === run.id)).toMatchObject({ status: "queued", queueHeld: true });
+	// T3 0.1.14: a thread read reports the shell's status and runs, as its list row does: a held message is not the
+	// latest run, and nothing is active.
+	const read = (await ops.read(client, { threadId: tid("a") })).thread;
+	const row = ops.list(client, { projectId: "p" as never }).threads.find((thread) => thread.threadId === "a")!;
+	expect([read.status, read.activeRunId]).toEqual(["interrupted", null]);
+	expect(read.latestRunId).not.toBe(run.id);
+	expect([row.status, row.latestRunId]).toEqual([read.status, read.latestRunId]);
 	await expect(command({ type: "queued-run.start", runId: run.id })).rejects.toThrow("A queued user message can only be sent now while the thread is stopped.");
 	expect((await bridge.projection("a")).projection.runs.find((candidate) => candidate.id === run.id)?.status, "still held").toBe("queued");
 	await command({ type: "queue.resume" });
