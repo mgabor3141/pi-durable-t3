@@ -8,3 +8,11 @@ export class ThreadIdTakenError extends CommandError {
 		super("Failed to launch thread");
 	}
 }
+
+/** T3's refusal of a launch (its `ThreadLaunchError`): on the wire T3 says "Failed to launch thread" and gives the reason,
+ * in its words, as the cause. */
+export class ThreadLaunchRefusedError extends CommandError {
+	constructor(reason?: string) {
+		super("Failed to launch thread", reason === undefined ? undefined : { cause: reason });
+	}
+}

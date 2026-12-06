@@ -48,7 +48,7 @@ import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { HostError, messageOf } from "../host-errors.ts";
 import { undoTarget } from "./undo.ts";
 
-import { CommandError, ThreadIdTakenError } from "./errors.ts";
+import { CommandError, ThreadIdTakenError, ThreadLaunchRefusedError } from "./errors.ts";
 import { MessageContexts } from "./message-contexts.ts";
 import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
@@ -58,7 +58,7 @@ import { HostPressureFeed } from "./host-pressure.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
 import { type CatalogEntry, type StreamUpdate, ThreadView, type ThreadViewHost } from "./thread-view.ts";
 
-export { CommandError, ThreadIdTakenError, type StreamUpdate };
+export { CommandError, ThreadIdTakenError, ThreadLaunchRefusedError, type StreamUpdate };
 
 /** T3's refusal of a `reuseExistingThread` launch onto a thread that is not empty, active and in the launch's project. */
 const NOT_REUSABLE = "Only an empty active thread in the target project can change workspace during launch.";
@@ -199,6 +199,8 @@ export class Bridge {
 	#directory: Thread[] = [];
 	/** Settles once the directory is first loaded. */
 	readonly #loaded = Promise.withResolvers<void>();
+	/** The thread ids a launch holds until its first message is placed (`launchThread`). */
+	readonly #launching = new Set<string>();
 	#changeStop: (() => void) | undefined;
 	#directoryBooted = false;
 	#registryStop: (() => void) | undefined;
@@ -1264,59 +1266,73 @@ export class Bridge {
 		const launchText = input.initialMessage?.text ?? input.title;
 		const provenance = input.provenance ?? USER_WEB;
 		const reuse = input.reuseExistingThread === true;
-		if (reuse && input.threadId === undefined) throw new CommandError("Reusing an existing thread requires a thread id.");
+		if (reuse && input.threadId === undefined) throw new ThreadLaunchRefusedError("Reusing an existing thread requires a thread id.");
 		// T3 0.1.14 (`threadIdTaken`): a launch onto the id of a thread that another command made, a deleted one included
 		// (T3's tombstones keep their ids), creates nothing; T3's web app gives the draft a new thread id, and the person
 		// sends it again. A replay of the launch that made it finds the receipt that launch kept and goes on. An empty
 		// active thread of the launch's project is taken over, as T3 takes one over for `reuseExistingThread`
-		// (`validateReusableThread`), and unlike T3 without it too: here a launch makes its thread before its first message,
-		// which can then be refused, and the person's next send (T3 keeps the draft's id after such a refusal) goes there.
+		// (`validateReusableThread`), and unlike T3 without it too when a person's launch made it: here a launch makes its
+		// thread before its first message, which can then be refused, and the person's next send (T3 keeps the draft's id
+		// after such a refusal) goes there.
 		const replay = (await this.#store.receipt(input.commandId)) !== undefined;
-		if (!replay && input.threadId !== undefined) {
-			const existing = this.#thread(input.threadId);
-			if (existing === undefined && reuse) throw new CommandError("Failed to launch thread");
-			if (existing !== undefined) {
-				const empty = existing.projectId === input.projectId && existing.archivedAt === undefined && (await this.projection(input.threadId).then(({ projection }) => projection.messages.length === 0 && projection.runs.length === 0));
-				if (!empty) throw reuse ? new CommandError(NOT_REUSABLE) : new ThreadIdTakenError();
-			}
-		}
 		// T3 checks a launch's selection before it creates the thread (`assertProviderInstanceEnabled`), so a launch refused
 		// for it leaves no empty thread behind. A replayed launch, whose thread exists, is not checked again: T3 skips the
 		// check for a command it already accepted.
-		if (input.threadId === undefined || !this.hasThread(input.threadId)) this.checkSelection(input.modelSelection);
-		const threadId = await this.createThread({
-			threadId: input.threadId,
-			projectId: input.projectId,
-			provenance,
-			// T3's launch creates the thread with the launch's title.
-			...(input.title === undefined || input.title.trim() === "" ? {} : { title: input.title.trim() }),
-			// T3's launch: Scratch has no Git, so a new-worktree request there is the root, with a folder of its own.
-			...(launchText !== undefined && [undefined, "root", "worktree"].includes(input.workspaceStrategy?.type) ? { launchText } : {}),
-		}).catch((error: unknown) => {
-			// The store refuses a deleted thread's id by name.
-			throw !replay && input.threadId !== undefined && error instanceof HostError && error.code === "unknown_thread" ? new ThreadIdTakenError() : error;
-		});
-		// T3 keeps a launch's receipt with the thread it creates, so a launch that made its thread and then failed is
-		// replayed when retried. The receipt is all that tells that retry from a collision, so a launch that names no thread
-		// id keeps none; it answers no sequence.
-		if (!replay && input.threadId !== undefined) await this.#store.recordReceipt(input.commandId, 0);
-		await this.applySelection(threadId, input.modelSelection);
-		const message = input.initialMessage;
-		if (message !== undefined && message.text.trim().length > 0) {
-			// The launch's commandId is the message's request id: pi-durable sends a retried launch's message once.
-			await this.sendMessage({
-				threadId,
-				commandId: input.commandId,
-				messageId: message.messageId ?? `launch-${input.commandId}`,
-				text: message.text,
-				mode: "start",
-				provenance,
-				...(input.generateTitle === true && input.title !== undefined && input.title.trim() !== "" ? { titleSeed: input.title.trim() } : {}),
-				...(message.attachments === undefined ? {} : { attachments: message.attachments }),
-				...(message.context === undefined ? {} : { context: message.context }),
-			});
+		if (!replay || input.threadId === undefined || !this.hasThread(input.threadId)) this.checkSelection(input.modelSelection);
+		// T3 runs one command at a time, and its claim of an empty thread (`expectedEmpty`) refuses a second launch into it.
+		// Here a launch that names its thread id holds that id until its first message is placed, and a second one is
+		// refused at once; whether the thread is empty is read while holding it, before anything is written.
+		const claimed = !replay && input.threadId !== undefined ? input.threadId : undefined;
+		if (claimed !== undefined) {
+			if (this.#launching.has(claimed)) throw reuse ? new ThreadLaunchRefusedError(`Thread ${claimed} is no longer empty.`) : new ThreadIdTakenError();
+			this.#launching.add(claimed);
 		}
-		return threadId;
+		try {
+			if (claimed !== undefined) {
+				const existing = this.#thread(claimed);
+				if (existing === undefined && reuse) throw new ThreadLaunchRefusedError();
+				if (existing !== undefined) {
+					const takenOver = reuse || (existing.createdBy === "user" && existing.lineage.parentThreadId === null && existing.forkedFrom === null && existing.pendingContext === undefined);
+					const empty = takenOver && existing.projectId === input.projectId && existing.archivedAt === undefined && (await this.projection(claimed).then(({ projection }) => projection.messages.length === 0 && projection.runs.length === 0));
+					if (!empty) throw reuse ? new ThreadLaunchRefusedError(NOT_REUSABLE) : new ThreadIdTakenError();
+				}
+			}
+			const threadId = await this.createThread({
+				threadId: input.threadId,
+				projectId: input.projectId,
+				provenance,
+				// T3's launch creates the thread with the launch's title.
+				...(input.title === undefined || input.title.trim() === "" ? {} : { title: input.title.trim() }),
+				// T3's launch: Scratch has no Git, so a new-worktree request there is the root, with a folder of its own.
+				...(launchText !== undefined && [undefined, "root", "worktree"].includes(input.workspaceStrategy?.type) ? { launchText } : {}),
+			}).catch((error: unknown) => {
+				// The store refuses a deleted thread's id by name.
+				throw !replay && input.threadId !== undefined && error instanceof HostError && error.code === "unknown_thread" ? new ThreadIdTakenError() : error;
+			});
+			// T3 keeps a launch's receipt with the thread it creates, so a launch that made its thread and then failed is
+			// replayed when retried. The receipt is all that tells that retry from a collision, so a launch that names no thread
+			// id keeps none; it answers no sequence.
+			if (!replay && input.threadId !== undefined) await this.#store.recordReceipt(input.commandId, 0);
+			await this.applySelection(threadId, input.modelSelection);
+			const message = input.initialMessage;
+			if (message !== undefined && message.text.trim().length > 0) {
+				// The launch's commandId is the message's request id: pi-durable sends a retried launch's message once.
+				await this.sendMessage({
+					threadId,
+					commandId: input.commandId,
+					messageId: message.messageId ?? `launch-${input.commandId}`,
+					text: message.text,
+					mode: "start",
+					provenance,
+					...(input.generateTitle === true && input.title !== undefined && input.title.trim() !== "" ? { titleSeed: input.title.trim() } : {}),
+					...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+					...(message.context === undefined ? {} : { context: message.context }),
+				});
+			}
+			return threadId;
+		} finally {
+			if (claimed !== undefined) this.#launching.delete(claimed);
+		}
 	}
 
 	/**

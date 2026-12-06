@@ -108,6 +108,16 @@ await seedProjects(root, [{ id: "p-registered-1", title: "Real", path: projectDi
 		const messages = async () => (exitValue(await ws.call("orchestration.getThreadProjection", { threadId: "launch-full" }), "projection") as { messages: { id: string }[] }).messages.map((message) => message.id);
 		expect(await messages()).toContain("msg-cmd-launch-full");
 		expect(await messages(), "the other thread was not sent the message").not.toContain("msg-cmd-launch-taken");
+		// With reuseExistingThread (0.1.14) a thread that is not empty is refused as T3 refuses it: its generic message, the
+		// reason as the cause, and no threadIdTaken.
+		const notReusable = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadLaunchError))(
+			exitError(
+				await ws.call("orchestration.launchThread", { commandId: "cmd-launch-reuse", threadId: "launch-full", projectId: "p-registered-1", title: "Other", modelSelection, runtimeMode: "full-access", interactionMode: "default", workspaceStrategy: { type: "root" }, reuseExistingThread: true }),
+				"a reuseExistingThread launch onto a thread with a message",
+			),
+		);
+		expect(notReusable).toMatchObject({ message: "Failed to launch thread", cause: "Only an empty active thread in the target project can change workspace during launch." });
+		expect(notReusable.threadIdTaken).toBeUndefined();
 		// A replay of the launch that made the thread (the same commandId) is not a collision: it answers that thread.
 		const replayed = exitValue(await ws.call("orchestration.launchThread", {
 			commandId: "cmd-launch-real",

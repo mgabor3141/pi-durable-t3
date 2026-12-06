@@ -41,7 +41,7 @@ import { ProjectConflict, ProjectNotFound } from "../registry.ts";
 import { ProviderInstanceExists, SettingsReadError } from "../settings.ts";
 import { accessChangeEvent, accessSnapshot } from "./access.ts";
 import { type AuthStore } from "./auth.ts";
-import { type Bridge, CommandError, ThreadIdTakenError } from "./bridge.ts";
+import { type Bridge, CommandError, ThreadIdTakenError, ThreadLaunchRefusedError } from "./bridge.ts";
 import { browseFilesystem, filesystemMetadata, BrowseCurrentProjectRequired, BrowseReadDirectoryFailed, BrowseWindowsPathUnsupported } from "./browse.ts";
 import { serverCwd } from "./config.ts";
 import { EntriesError, FileError, type WorkspaceFiles } from "./files.ts";
@@ -674,7 +674,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 				// The declared failure is `OrchestrationV2ThreadLaunchError`, and its payload names the project the client
 				// asked about — the whole point of the field (design.md, Invariants).
 				// T3 0.1.14: a launch whose thread id was taken says so, and T3's web app gives the draft a new thread id.
-				(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}) }),
+				(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}), ...(error instanceof ThreadLaunchRefusedError && error.cause !== undefined ? { cause: error.cause } : {}) }),
 			),
 		// T3's scheduled tasks (`scheduled-tasks.ts`); a refusal is the contract's typed error, which the edit dialog
 		// shows as a toast.
