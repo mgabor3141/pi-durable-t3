@@ -468,6 +468,15 @@ it("t3_thread_list's titleContains compares NFC-normalised titles (T3 0.1.14)", 
 	expect(titled("r\u00e9sum\u00e9")).toEqual(["c"]);
 });
 
+it("t3_project_create takes a null default model and empty lists as nothing set; a list with an entry is refused by name (T3 0.1.14)", { timeout: 60_000 }, async () => {
+	const { f, ops } = await setup();
+	const nothing = { defaultModelSelection: null, scripts: [], trackedFolders: [] };
+	const made = await ops.projectCreate(client, { title: "Made", workspaceRoot: join(f.root, "made"), createWorkspaceRootIfMissing: true, ...nothing });
+	expect(made).toMatchObject({ title: "Made", workspaceRoot: join(f.root, "made") });
+	await expect(ops.projectCreate(client, { title: "From a title", ...nothing })).rejects.toThrow("A project here needs a workspaceRoot: this host makes no git repositories.");
+	await expect(ops.projectCreate(client, { title: "Scripted", workspaceRoot: join(f.root, "scripted"), createWorkspaceRootIfMissing: true, scripts: [{ id: "s" }] })).rejects.toThrow("t3_project_create: scripts is not supported by pi-durable-t3; a project here has only a title and a folder.");
+});
+
 it("names a project that does not exist", async () => {
 	const { ops } = await setup();
 	await expect(Promise.resolve().then(() => ops.list(client, { projectId: "nope" as never }))).rejects.toThrow("Project nope was not found.");

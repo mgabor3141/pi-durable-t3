@@ -994,7 +994,9 @@ export class ThreadOps {
 	 * folder, as for a project added in the UI. */
 	async projectCreate(caller: Caller, input: Record<string, unknown> & { readonly title: string; readonly workspaceRoot?: string; readonly createWorkspaceRootIfMissing?: boolean }): Promise<ProjectRecord> {
 		this.#writesEnvironment(caller);
-		this.#onlyStoredFields("t3_project_create", input, ["title", "workspaceRoot", "createWorkspaceRootIfMissing"]);
+		// T3 0.1.14 (#44277, #44463): a null default model and empty lists set nothing, so they are no field to refuse.
+		const given = Object.fromEntries(Object.entries(input).filter(([key, value]) => !(key === "defaultModelSelection" && value === null) && !((key === "scripts" || key === "trackedFolders") && Array.isArray(value) && value.length === 0)));
+		this.#onlyStoredFields("t3_project_create", given, ["title", "workspaceRoot", "createWorkspaceRootIfMissing"]);
 		if (input.workspaceRoot === undefined) fail("invalid_request", "A project here needs a workspaceRoot: this host makes no git repositories.");
 		const project = await this.#mutateProject(caller, {
 			type: "project.create",
