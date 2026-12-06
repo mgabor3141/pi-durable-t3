@@ -28,6 +28,7 @@ import type {
 	ProjectSearchContentsResult,
 	ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
+import { isNetworkPath } from "@t3tools/shared/path";
 import { messageOf } from "../host-errors.ts";
 import { expandEnvHome } from "./browse.ts";
 import { type IgnoreFile, parseIgnoreFile } from "./t3-server.ts";
@@ -89,6 +90,12 @@ function resolveWithinRoot(workspaceRoot: string, requested: string): { absolute
 function isInsideRealRoot(realWorkspaceRoot: string, realPath: string): boolean {
 	const rel = relative(realWorkspaceRoot, realPath);
 	return !(rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel));
+}
+
+/** T3 0.1.14's `isListable` (WorkspaceEntries.ts): `filesystem:read` covers the whole account, so a listing may follow a
+ * link out of the root, but not onto a network share, and never into `.git`. */
+function isListable(realRoot: string, resolved: string): boolean {
+	return isInsideRealRoot(realRoot, resolved) ? !relative(realRoot, resolved).split(sep).includes(".git") : !isNetworkPath(resolved) && !resolved.split(sep).includes(".git");
 }
 
 /** Names git reads as `.git` on Windows too (`WorkspaceFileSystem.isGitMetadataName`). */
@@ -474,15 +481,15 @@ export class WorkspaceFiles {
 		if (target === null) throw new EntriesError("directory_list_failed", `Failed to read workspace directory '${resolve(cwd, directoryPath)}' while browsing '${directoryPath}' from '${cwd}'.`, { normalizedCwd: cwd });
 		const realRoot = await this.#canonical(cwd);
 		const realTarget = await this.#canonical(target.absolutePath);
-		if (!realRoot.ok || !realTarget.ok || !isInsideRealRoot(realRoot.value, realTarget.value)) {
+		if (!realRoot.ok || !realTarget.ok || !isListable(realRoot.value, realTarget.value)) {
 			throw new EntriesError("directory_list_failed", `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.`, { normalizedCwd: cwd, detail: `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.` }, !realTarget.ok ? realTarget.error : undefined);
 		}
 		const listed = await this.#env.listDir(target.absolutePath, this.#context);
 		if (!listed.ok) {
 			throw new EntriesError("directory_list_failed", `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.`, { normalizedCwd: cwd, detail: `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.` }, listed.error);
 		}
-		// A link is listed under its target's kind when it stays inside the root and outside `.git` (T3's
-		// `resolveSymlinkKind`), except a link to a folder this listing is inside, so "Expand all folders" cannot loop.
+		// A link is listed under its target's kind when its target is listable (T3's `resolveSymlinkKind`), except a link to
+		// a folder this listing is inside, so "Expand all folders" cannot loop.
 		const rootPath = realRoot.value;
 		let visited: string[] | undefined;
 		const visitedFolders = async () => {
@@ -498,7 +505,7 @@ export class WorkspaceFiles {
 		};
 		const linkKind = async (path: string): Promise<ProjectEntryKind | undefined> => {
 			const resolved = await this.#canonical(path);
-			if (!resolved.ok || !isInsideRealRoot(rootPath, resolved.value) || relative(rootPath, resolved.value).split(sep).includes(".git")) return undefined;
+			if (!resolved.ok || !isListable(rootPath, resolved.value)) return undefined;
 			const info = await this.#env.fileInfo(resolved.value, this.#context);
 			if (!info.ok || (info.value.kind !== "file" && info.value.kind !== "directory")) return undefined;
 			if (info.value.kind === "file") return "file";
@@ -603,7 +610,9 @@ export class WorkspaceFiles {
 		} catch (cause) {
 			throw new FileError("operation_failed", `Workspace file operation 'realpath-target' failed at '${target.absolutePath}'.`, { resolvedPath: target.absolutePath, operation: "realpath-target", operationPath: target.absolutePath }, cause);
 		}
-		if (realWorkspaceRootPath !== undefined && !isInsideRealRoot(realWorkspaceRootPath, resolved.path)) {
+		// T3 0.1.14: a link out of the root reads as an absolute path would, read-only; a network path must stay inside.
+		const outsideRoot = realWorkspaceRootPath !== undefined && !isInsideRealRoot(realWorkspaceRootPath, resolved.path);
+		if (outsideRoot && isNetworkPath(resolved.path)) {
 			throw new FileError("resolved_path_outside_root", `Workspace file '${input.relativePath}' resolves outside workspace root '${cwd}': ${resolved.path}`, { resolvedPath: resolved.path, resolvedWorkspaceRoot: realWorkspaceRootPath });
 		}
 		const absent = { relativePath: target.relativePath, contents: "", byteLength: 0, truncated: false, exists: false };
@@ -639,7 +648,7 @@ export class WorkspaceFiles {
 			} catch {
 				throw binary();
 			}
-			return { relativePath: target.relativePath, contents, byteLength: info.value.size, truncated };
+			return { relativePath: target.relativePath, contents, byteLength: truncated ? info.value.size : fileBytes.length, truncated, ...(outsideRoot ? { readOnly: true } : {}) };
 		} finally {
 			await opened.value.close(this.#context).catch(() => {});
 		}

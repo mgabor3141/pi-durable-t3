@@ -107,16 +107,17 @@ describe("containment", () => {
 		expect(await files.readFile({ cwd: root, relativePath: "~/.claude/CLAUDE.md" })).toEqual({ relativePath: "~/.claude/CLAUDE.md", contents: "# Notes\n", byteLength: 8, truncated: false });
 	});
 
-	it("refuses a relative symlink that leads out of the cwd, for a file and for a directory", async () => {
+	// T3 0.1.14 (WorkspaceFileSystem.ts `resolveReadTarget`): "`filesystem:read` covers the whole OS account, so a
+	// workspace-relative path may follow a link out of the root"; such a read is `readOnly`, and writes still refuse it.
+	it("reads a relative symlink that leads out of the cwd read-only, and refuses to write through it, for a file and for a directory", async () => {
 		const { root, outside, files } = await fixture();
 		await symlink(join(outside, "secret.txt"), join(root, "leak.txt"));
 		await symlink(outside, join(root, "leakdir"));
 		for (const relativePath of ["leak.txt", "leakdir/secret.txt"]) {
-			const error = (await failure(files.readFile({ cwd: root, relativePath }))) as FileError;
-			expect(error.failure).toBe("resolved_path_outside_root");
-			expect(error.context.resolvedWorkspaceRoot).toBeTruthy();
+			expect(await files.readFile({ cwd: root, relativePath })).toEqual({ relativePath, contents: "top secret\n", byteLength: 11, truncated: false, readOnly: true });
 			expect(((await failure(files.writeFile({ cwd: root, relativePath, contents: "pwn" }))) as FileError).failure).toBe("resolved_path_outside_root");
 		}
+		expect(await files.readFile({ cwd: root, relativePath: "README.md" }), "a file inside is not read-only").not.toHaveProperty("readOnly");
 		expect((await files.readFile({ cwd: root, relativePath: join(outside, "secret.txt") })).contents).toBe("top secret\n");
 		// A write through a symlinked directory must not create anything outside either.
 		expect(((await failure(files.writeFile({ cwd: root, relativePath: "leakdir/new/deep.txt", contents: "pwn" }))) as FileError).failure).toBe("resolved_path_outside_root");
@@ -365,16 +366,20 @@ describe("listEntries", () => {
 		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
 	});
 
-	it("lists a symlink that stays inside the root under its target's kind, but not one to a folder it is inside", async () => {
+	// T3 0.1.14's `isListable` (WorkspaceEntries.ts): a link out of the root is listed, unless it leads into a `.git`.
+	it("lists a symlink under its target's kind, inside the root or out of it, but not one to a folder it is inside or into a .git", async () => {
 		const { root, outside, files } = await fixture();
+		await mkdir(join(outside, "repo", ".git"), { recursive: true });
 		await symlink(join(root, "README.md"), join(root, "readme-link"));
 		await symlink(join(root, "src"), join(root, "src-link"));
 		await symlink(outside, join(root, "outside-link"));
+		await symlink(join(outside, "repo", ".git"), join(root, "outside-git-link"));
 		await symlink(root, join(root, "src", "root-link"));
 		await symlink(join(root, "src"), join(root, "src", "self-link"));
 		const top = (await files.list({ cwd: root, directoryPath: "" })).entries.toSorted((a, b) => (a.path < b.path ? -1 : 1));
 		expect(top).toEqual([
 			{ path: "README.md", kind: "file" },
+			{ path: "outside-link", kind: "directory" },
 			{ path: "readme-link", kind: "file" },
 			{ path: "src", kind: "directory" },
 			{ path: "src-link", kind: "directory" },
@@ -382,10 +387,17 @@ describe("listEntries", () => {
 		expect((await files.list({ cwd: root, directoryPath: "src" })).entries).toEqual([{ path: "src/app.ts", kind: "file" }]);
 	});
 
-	it("refuses a directory outside the root or through a symlink out of it", async () => {
+	it("refuses a directory outside the root, but lists one through a symlink out of it unless it is in a .git", async () => {
 		const { root, outside, files } = await fixture();
+		await mkdir(join(outside, "repo", ".git"), { recursive: true });
 		await symlink(outside, join(root, "leakdir"));
-		for (const directoryPath of ["..", "../outside", "leakdir", "missing"]) {
+		await symlink(join(outside, "repo"), join(root, "repolink"));
+		await symlink(join(outside, "repo", ".git"), join(root, "gitlink"));
+		expect((await files.list({ cwd: root, directoryPath: "leakdir" })).entries.toSorted((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+			{ path: "leakdir/repo", kind: "directory" },
+			{ path: "leakdir/secret.txt", kind: "file" },
+		]);
+		for (const directoryPath of ["..", "../outside", "missing", "gitlink", "repolink/.git"]) {
 			expect(((await failure(files.list({ cwd: root, directoryPath }))) as EntriesError).failure, directoryPath).toBe("directory_list_failed");
 		}
 	});
