@@ -319,10 +319,12 @@ export class Attachments {
 	}
 
 	/**
-	 * Keep a message's attachments before the message names them. An upload not yet sent moves into the environment
-	 * under the deterministic id of (thread, message, index, bytes), and its staged copy goes. An attachment already
-	 * kept (a retried send, a queued message sent later) stays where it is. A missing one is an error: the message would
-	 * name a file that is not there.
+	 * Keep a message's attachments before the message names them. An upload not yet sent is copied into the environment
+	 * under the deterministic id of (thread, message, index, bytes). Its staged copy stays, as T3's claim copies a pending
+	 * upload (`claimPendingAttachments`): a send that fails after this is retried with the same upload. The client deletes
+	 * it once the message is sent (`attachments.delete`), and the sweep takes what is left. An attachment already kept (a
+	 * queued message sent later) stays where it is. A missing one is an error: the message would name a file that is not
+	 * there.
 	 */
 	async keep(threadId: string, messageId: string, records: readonly AttachmentRecord[]): Promise<KeptAttachment[]> {
 		const kept: KeptAttachment[] = [];
@@ -334,7 +336,6 @@ export class Attachments {
 				const id = deterministicId(threadId, messageId, index, bytes, type, record.name, record.mimeType);
 				const moved = { ...record, type, id, sizeBytes: bytes.byteLength };
 				await this.#write(moved, bytes);
-				unlinkSync(staged);
 				kept.push({ record: moved, path: this.pathOf(moved), ...(type === "image" ? { bytes } : {}) });
 				continue;
 			}
@@ -419,7 +420,7 @@ export class Attachments {
 		return path !== null && existsSync(path) ? path : null;
 	}
 
-	/** Remove uploads nobody sent within a week. */
+	/** Remove uploads left for a week: never sent, or sent and not deleted by the client. */
 	#sweepUploads(): void {
 		const cutoff = Date.now() - STALE_UPLOAD_MS;
 		for (const name of readdirSync(this.#uploads)) {

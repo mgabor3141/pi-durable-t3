@@ -42,14 +42,20 @@ function upload(input: { type?: "image" | "file"; name: string; mimeType: string
 const tokenOf = (relativeUrl: string) => relativeUrl.slice("/api/assets/".length).split("/")[0]!;
 
 describe("keeping a message's attachments", () => {
-	it("moves an upload into the environment under a deterministic id, with its bytes for the model", async () => {
+	it("copies an upload into the environment under a deterministic id, with its bytes for the model", async () => {
 		const id = upload({ name: "pic.png", mimeType: "image/png", bytes: PNG_BYTES });
 		const [kept] = await attachments.keep("thread-a", "msg-1", [{ type: "image", id, name: "pic.png", mimeType: "image/png", sizeBytes: PNG_BYTES.byteLength }]);
 		expect(kept!.record.id).toMatch(/^thread-a-[0-9a-f-]{36}-png$/);
 		expect(kept!.path).toBe(join(home, `${kept!.record.id}.png`));
 		expect((await readFile(kept!.path)).equals(PNG_BYTES)).toBe(true);
 		expect(Buffer.from(kept!.bytes!).equals(PNG_BYTES)).toBe(true);
-		expect(readdirSync(join(stateDir, "uploads")).some((name) => name.startsWith(id)), "the staged upload is gone").toBe(false);
+		// T3 copies a pending upload (`claimPendingAttachments`): a send that fails after this is retried with the same
+		// upload, and keeps the same attachment. The client deletes the upload once the message is sent.
+		expect(readdirSync(join(stateDir, "uploads")).some((name) => name.startsWith(id)), "the staged upload stays").toBe(true);
+		const [retried] = await attachments.keep("thread-a", "msg-1", [{ type: "image", id, name: "pic.png", mimeType: "image/png", sizeBytes: PNG_BYTES.byteLength }]);
+		expect(retried!.record).toEqual(kept!.record);
+		attachments.deleteUpload(id);
+		expect(readdirSync(join(stateDir, "uploads")).some((name) => name.startsWith(id))).toBe(false);
 	});
 
 	it("keeps a file too, named by path, without reading it back", async () => {

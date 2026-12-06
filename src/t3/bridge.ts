@@ -1459,7 +1459,7 @@ export class Bridge {
 			}
 			// The client's message id rides in the entry (`app.user`, placed by `Threads.submit`); `requestId` stays the
 			// commandId for durable dedup (design.md, Invariants). Attachments are kept in the environment before the message
-			// names them (an upload moves there under a deterministic id), then named to the model by path; images also go
+			// names them (an upload is copied there under a deterministic id), then named to the model by path; images also go
 			// inline when the model takes them. The records ride in the entry's data, for display.
 			const kept = await this.#keepAttachments(input.threadId, input.messageId, input.attachments);
 			const attachments = input.attachments === undefined ? undefined : kept.map((attachment) => attachment.record);
