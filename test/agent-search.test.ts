@@ -152,4 +152,35 @@ describe("an agent's search", () => {
 		// 100 arguments of 200,000 characters: about 20 MB if each kept text held its whole arguments.
 		expect(grown).toBeLessThan(5_000_000);
 	});
+
+	it("paging neither repeats nor skips when an entry the every-word pass passed over holds every long word (review 2, A)", () => {
+		const query = "which version did we choose";
+		const pageAll = (candidates: readonly SearchCandidate[], limit: number, extra: Partial<Parameters<typeof searchForAgent>[2]> = {}) => {
+			const keys: string[] = [];
+			for (let offset = 0; offset < 80; offset += limit) {
+				const page = search(candidates, query, { ...extra, limit, offset });
+				keys.push(...page.matches.map((match) => `${match.threadId}#${match.entry}`));
+				if (!page.more) break;
+			}
+			return keys;
+		};
+		// Three threads with every word, older; F with every long word but "you" for "we", newer; four with one word.
+		for (const [every, other] of [
+			[(n: number) => `which version did we choose ${n}`, "which version did you choose"],
+			[(n: number) => `whichever versions didn't we chooser ${n}`, "which version did you choose"],
+		] as const) {
+			const candidates = [...[0, 1, 2].map((n) => c({ threadId: `E${n}`, text: every(n), messageCreatedAt: NOW - 10 * DAY + n })), c({ threadId: "F", text: other, messageCreatedAt: NOW - DAY })];
+			candidates.push(...[0, 1, 2, 3].map((n) => c({ threadId: `S${n}`, text: `which one ${n}`, messageCreatedAt: NOW - 20 * DAY + n })));
+			const whole = search(candidates, query, { limit: 50 }).matches.map((match) => `${match.threadId}#${match.entry}`);
+			expect(whole.findIndex((key) => key.startsWith("F#")), "after every thread with every word").toBe(3);
+			for (const limit of [1, 2, 3, 4]) expect(pageAll(candidates, limit), `limit ${limit}`).toEqual(whole);
+		}
+		// In one thread, by rows.
+		const one = [0, 1, 2].map((n) => c({ threadId: "t", text: `which version did we choose ${n}`, messageCreatedAt: NOW - 10 * DAY + n }));
+		one.push(c({ threadId: "t", text: "which version did you choose", messageCreatedAt: NOW - 20 * DAY }));
+		one.push(...[0, 1, 2].map((n) => c({ threadId: "t", text: `which one ${n}`, messageCreatedAt: NOW - 30 * DAY + n })));
+		const whole = search(one, query, { threadId: "t", limit: 100 }).matches.map((match) => `${match.threadId}#${match.entry}`);
+		expect(whole[3], "the any-word rows after the every-word ones").toBe(`t#${one[3]!.entryId}`);
+		for (const limit of [1, 2, 3]) expect(pageAll(one, limit, { threadId: "t" }), `one thread, limit ${limit}`).toEqual(whole);
+	});
 });

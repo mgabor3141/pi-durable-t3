@@ -127,8 +127,8 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 	};
 	if (!tokens.exact && distinct.length > 1 && shown(found) <= enough) {
 		const each = anyWords.map((word) => messageMatcher(word));
-		// Not the entries the first pass returned. One that pass passed over may hold every word all the same: T3's
-		// matcher also wants each short word to start a word, and keeps a quote as part of its word.
+		// Not the entries the first pass returned. One that pass passed over may hold every word all the same (T3's
+		// matcher also wants each short word to start a word, and keeps a quote as part of its word): it comes first here.
 		const taken = new Set(found.map((hit) => hit.row));
 		found.push(
 			...pass((text) => {
@@ -140,7 +140,9 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 					else if (match.quality > some.quality) some = { ...match, words: some.words };
 					some.words += 1;
 				}
-				return some;
+				// Below every row of the first pass, even one with every word: this pass only ever adds after them, so a
+				// page that ran it and one that did not agree on what both show, and paging neither repeats nor skips.
+				return some === null ? null : { ...some, words: Math.min(some.words, distinct.length - 1) };
 			}, wanted.filter((row) => !taken.has(row))),
 		);
 	}
