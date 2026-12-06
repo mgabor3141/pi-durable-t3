@@ -92,6 +92,31 @@ describe("T3's page rules", () => {
 		expect((await inlineLocalImages(env, commented, BACKGROUND_CONTEXT)).html).toBe(`<!-- <img src="${dir}/dot.png"> --><script>const s = "<!--"; const p = "${dataUri}";</script><img alt="<!--" src="${dataUri}">`);
 	});
 
+	it("finds local images as T3 0.1.14 does: an SVG with its #fragment, a percent-encoded path, not a path in text between tags", async () => {
+		const dir = await scratch();
+		await writeFile(join(dir, "shot.png"), PNG);
+		await writeFile(join(dir, "100%25.png"), PNG);
+		await writeFile(join(dir, "logo.svg"), "<svg/>");
+		const pngUri = `data:image/png;base64,${PNG.toString("base64")}`;
+		const svgUri = `data:image/svg+xml;base64,${Buffer.from("<svg/>").toString("base64")}`;
+		const quotedInText = `<p>Saved as "${dir}/shot.png"; delete '/t3-missing/old.png' first.</p>`;
+		const page = [
+			`<img src="${dir}/logo.svg#svgView(viewBox(0,0,64,64))"><div style="background:url(${dir}/logo.svg#mark)"></div>`,
+			`<img src="${dir}/sh%6Ft.png"><script>const shots = ['${dir}/100%25.png'];</script>${quotedInText}`,
+			`<img src="${dir}/missing.svg#svgView(viewBox(0,0,64,64))"><img src="/%2Fattacker/share/shot.png">`,
+		].join("");
+		const inlined = await inlineLocalImages(env, page, BACKGROUND_CONTEXT);
+		expect(inlined.html).toBe(
+			[
+				`<img src="${svgUri}#svgView(viewBox(0,0,64,64))"><div style="background:url(${svgUri}#mark)"></div>`,
+				`<img src="${pngUri}"><script>const shots = ['${pngUri}'];</script>${quotedInText}`,
+				`<img src="${dir}/missing.svg#svgView(viewBox(0,0,64,64))"><img src="/%2Fattacker/share/shot.png">`,
+			].join(""),
+		);
+		// The literal path is tried first; a decoded path that names another host's share is never tried.
+		expect(inlined.missing).toEqual([`${dir}/missing.svg`, "/%2Fattacker/share/shot.png"]);
+	});
+
 	it("publishes without a browser: T3's bootstrap injected, title and height clamped, no heights; a missing image is refused", async () => {
 		const page = await preparePublish(env, { html: "<!doctype html><html><head><title>x</title></head><body><p>Hi</p></body></html>", title: "  Chart  ", height: 99_999 }, undefined, BACKGROUND_CONTEXT);
 		expect(page.title).toBe("Chart");

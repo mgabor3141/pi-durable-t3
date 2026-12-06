@@ -22,6 +22,8 @@ import {
 	htmlRenderThemeFragment,
 	injectHtmlRenderBootstrap,
 } from "@t3tools/shared/htmlRender";
+import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
+import { isNetworkPath } from "@t3tools/shared/path";
 import { T3_CODE_DARK_THEME_COLORS, T3_CODE_LIGHT_THEME_COLORS } from "@t3tools/shared/themePalettes";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { Context } from "@earendil-works/chord/context";
@@ -104,9 +106,11 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 	ico: "image/x-icon",
 };
 const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES).join("|");
-// POSIX absolute paths only: the environment is a Linux workspace.
+// POSIX absolute paths only: the environment is a Linux workspace. Since 0.1.14 an SVG's `#fragment` stays on the page,
+// after its data URI.
 const LOCAL_IMAGE_PATTERN = new RegExp(
-	String.raw`(["'\x60])(/(?!/)(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))\1` + String.raw`|url\(\s*(/(?!/)[^\s"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))\s*\)`,
+	String.raw`(["'\x60])(/(?!/)(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))(?:(?<=\.svg)#(?:(?!\1)[^\r\n]){0,2048})?\1` +
+		String.raw`|url\(\s*(/(?!/)[^\s"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))(?:(?<=\.svg)#[^\s"'\x60()]{0,2048})?\s*\)`,
 	"gid",
 );
 // T3's `HTML_TAG_END` and `HTML_COMMENT_CONTEXT` (0.1.13): a comment, and what can hold `<!--` without starting one (raw
@@ -116,6 +120,13 @@ const HTML_COMMENT_CONTEXT = new RegExp(
 	String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)(?=[\s/>])${HTML_TAG_END}[\s\S]*?(?:</\1(?=[\s/>])${HTML_TAG_END}|$)|<plaintext(?=[\s/>])[\s\S]*$|<[a-z!/]${HTML_TAG_END}`,
 	"gi",
 );
+
+// T3 0.1.14's `filePathCandidatesFor`: the literal path first so raw filesystem strings keep working, then the URL path
+// percent-decoded.
+const filePathCandidatesFor = (reference: string) => {
+	const decoded = safeDecodeURIComponent(reference);
+	return decoded !== reference && !decoded.includes("\0") && !isNetworkPath(decoded) ? [reference, decoded] : [reference];
+};
 
 const dataUriPrefix = (path: string) => `data:${IMAGE_MIME_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"};base64,`;
 const latin1 = (bytes: Uint8Array, start: number, end: number) => String.fromCharCode(...bytes.subarray(start, end));
@@ -199,16 +210,33 @@ export async function pageSource(env: ExecutionEnv, input: { readonly html?: str
 export async function inlineLocalImages(env: ExecutionEnv, html: string, context: Context): Promise<{ html: string; missing: string[] }> {
 	// T3 0.1.13: a path in an HTML comment is not inlined. Comments are blanked in place, so the offsets stay the page's;
 	// raw text (scripts, styles) and quoted attributes are kept.
+	// Since 0.1.14 a path in text content between tags is visible text, never an image reference.
+	const contexts = html.matchAll(HTML_COMMENT_CONTEXT);
+	let htmlContext = contexts.next().value;
 	const searched = html.replace(HTML_COMMENT_CONTEXT, (source) => (source.startsWith("<!--") ? source.replace(/[^\r\n]/g, " ") : source));
 	const references = [...searched.matchAll(LOCAL_IMAGE_PATTERN)].flatMap((match) => {
 		const span = match.indices?.[2] ?? match.indices?.[3];
-		return span === undefined ? [] : [{ start: span[0], end: span[1], path: html.slice(span[0], span[1]) }];
+		if (span === undefined) return [];
+		const [start, end] = span;
+		while (htmlContext && htmlContext.index + htmlContext[0].length <= start) htmlContext = contexts.next().value;
+		if (!htmlContext || start < htmlContext.index) return [];
+		// T3 0.1.14 also decodes an attribute's character references (`&amp;`) here, with `decodeHtmlAttribute` and the
+		// `character-entities` tables, which this package does not depend on: a path is read as it is written.
+		return [{ start, end, path: html.slice(start, end) }];
 	});
 	const paths = [...new Set(references.map((reference) => reference.path))];
 	const sizes = new Map<string, number | undefined>();
+	const filePaths = new Map<string, string>();
 	for (const path of paths) {
-		const info = await env.fileInfo(path, context);
-		sizes.set(path, info.ok && info.value.kind === "file" ? info.value.size : undefined);
+		sizes.set(path, undefined);
+		for (const candidate of filePathCandidatesFor(path)) {
+			const info = await env.fileInfo(candidate, context);
+			if (info.ok && info.value.kind === "file") {
+				sizes.set(path, info.value.size);
+				filePaths.set(path, candidate);
+				break;
+			}
+		}
 	}
 	for (const [path, size] of sizes) {
 		if (size !== undefined && size > MAX_IMAGE_BYTES) throw new HtmlPageError(`${path} is ${formatMib(size)}; each local image must be at most ${formatMib(MAX_IMAGE_BYTES)}.`);
@@ -221,7 +249,7 @@ export async function inlineLocalImages(env: ExecutionEnv, html: string, context
 	const dataUris = new Map<string, string>();
 	for (const [path, size] of sizes) {
 		if (size === undefined) continue;
-		const read = await env.readBinaryFile(path, context);
+		const read = await env.readBinaryFile(filePaths.get(path)!, context);
 		if (!read.ok || !isImageBytes(read.value)) continue;
 		if (read.value.byteLength > MAX_IMAGE_BYTES) throw new HtmlPageError(`${path} is ${formatMib(read.value.byteLength)}; each local image must be at most ${formatMib(MAX_IMAGE_BYTES)}.`);
 		dataUris.set(path, dataUriPrefix(path) + Buffer.from(read.value).toString("base64"));
