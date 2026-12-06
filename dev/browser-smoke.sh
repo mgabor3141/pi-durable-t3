@@ -7,7 +7,7 @@
 # Env overrides: FACET_PORT (default 4911), CHROMIUM (default /usr/bin/chromium). Ports avoid
 # the default listen port so both can run side by side.
 #
-# Four smokes share one root and one web app (the host serves it at the facet origin):
+# Five smokes share one root and one web app (the host serves it at the facet origin):
 #   1. pair → prompt → reply → undo (test/e2e/browser-smoke.ts)
 #   2. send → kill the host mid-turn → restart → the client shows the held message exactly once
 #      (test/e2e/crash-restart-browser.ts; this shell owns the host process, so it does the kill and the restart, and
@@ -16,6 +16,7 @@
 #      (test/e2e/project-flow.ts).
 #   4. the pi host is "This machine"; mint a pairing link in Settings → Connections and see the device list
 #      (test/e2e/connections-flow.ts).
+#   5. move a thread to the other project and to No project (test/e2e/move-flow.ts).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -157,6 +158,17 @@ if [ "$status" -eq 0 ]; then
   conn_status=$?
   set -e
   [ "$conn_status" -ne 0 ] && status="$conn_status"
+fi
+
+# Smoke 5: moving a thread — the thread menu's "Move to project…" to the other project, then to No project; the server
+# reports the thread there (test/e2e/move-flow.ts).
+if [ "$status" -eq 0 ]; then
+  set +e
+  T3_WEB="$FACET" BRIDGE="$FACET" PAIR="$(mint_code)" PAIR2="$(mint_code)" CHROMIUM="$CHROMIUM" SCRATCH="$root/scratch" \
+    node --experimental-strip-types "$here/test/e2e/move-flow.ts"
+  move_status=$?
+  set -e
+  [ "$move_status" -ne 0 ] && status="$move_status"
 fi
 
 if [ "$status" -ne 0 ]; then
