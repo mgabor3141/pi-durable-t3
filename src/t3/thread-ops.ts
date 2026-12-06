@@ -450,7 +450,8 @@ export class ThreadOps {
 		// T3 0.1.11: a project that does not exist is named, rather than answered with no threads.
 		if (projectId !== null) this.#project(projectId);
 		const statuses = input.statuses === undefined || input.statuses.length === 0 ? null : new Set<string>(input.statuses);
-		const titleContains = input.titleContains?.toLocaleLowerCase();
+		// T3 0.1.14: compared NFC-normalised, so an accent typed as a combining mark still matches.
+		const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
 		const now = Date.now();
 		const threads = this.#bridge
 			.shellSnapshot()
@@ -461,7 +462,7 @@ export class ThreadOps {
 			.filter((shell) => statuses === null || statuses.has(threadStatus(shell.activityRunStatus, shell.status, shell)))
 			.filter((shell) => input.settled === undefined || (shell.settledOverride === "settled") === input.settled)
 			.filter((shell) => input.snoozed === undefined || isSnoozed(shell, now) === input.snoozed)
-			.filter((shell) => titleContains === undefined || shell.title.toLocaleLowerCase().includes(titleContains))
+			.filter((shell) => titleContains === undefined || shell.title.normalize("NFC").toLocaleLowerCase().includes(titleContains))
 			.toSorted((left, right) => DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt));
 		const cursor = input.cursor ?? 0;
 		const page = threads.slice(cursor, cursor + (input.limit ?? DEFAULT_THREAD_LIST_LIMIT));

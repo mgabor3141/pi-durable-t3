@@ -459,6 +459,15 @@ it("withholds a webhook URL's token and a webhook's signing secret from a read (
 	expect(withoutWebhookSigningSecret({ schedule: { type: "interval" } })).toEqual({ schedule: { type: "interval" } });
 });
 
+it("t3_thread_list's titleContains compares NFC-normalised titles (T3 0.1.14)", { timeout: 60_000 }, async () => {
+	const { ops } = await setup();
+	await ops.update(client, { threadId: tid("b"), action: "rename", title: "Caf\u00e9 notes" } as never);
+	await ops.update(client, { threadId: tid("c"), action: "rename", title: "Re\u0301sume\u0301" } as never);
+	const titled = (titleContains: string) => ops.list(client, { allProjects: true, titleContains }).threads.map((thread) => thread.threadId);
+	expect(titled("cafe\u0301")).toEqual(["b"]);
+	expect(titled("r\u00e9sum\u00e9")).toEqual(["c"]);
+});
+
 it("names a project that does not exist", async () => {
 	const { ops } = await setup();
 	await expect(Promise.resolve().then(() => ops.list(client, { projectId: "nope" as never }))).rejects.toThrow("Project nope was not found.");
