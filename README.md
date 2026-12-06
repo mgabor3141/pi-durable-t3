@@ -74,7 +74,7 @@ const t3 = await attachT3(harness, {
 	webhookOrigin, // optional: () => "https://host", where a webhook's sender reaches this host: the URL a webhook task shows
 	preview,       // optional: { cdpUrl, token?, userAgent?, initScript? } or { source, userAgent?, initScript? } for T3's Browser panel; absent = preview.* stays unsupported
 	rpcLog,        // optional: { onSuccess, onFailure, onStubbed } per-call debug sink for the T3 wire
-	// optional: context, label, corsOrigins, tokenTtlSeconds, log, maxRetries, updates, promptUpdateTitle, routes, commands (below)
+	// optional: context, label, corsOrigins, tokenTtlSeconds, log, maxRetries, updates, promptUpdateTitle, postedText, routes, commands (below)
 });
 await t3.setTitle(threadId, "Release notes");   // a user rename: durable, cancels a pending generation
 harness.resume();                            // yours to call, after attaching
@@ -288,6 +288,9 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   user should. A name this host answers itself is refused.
 - `promptUpdateTitle` (an `attachT3` option): your words for a change of the system prompt while a thread goes on,
   given the sections that differ (`PromptSectionChange`); T3 shows it as a quiet row in the run.
+- `postedText` (an `attachT3` option): your rewrite of every text the host posts into a thread on an agent's behalf (a
+  child's report to its parent, the notice of a child's question). They quote other threads and reach the agent as a
+  message, past your tools: keep your secrets out of them there. What agents and people send is not rewritten.
 - `notifyUser` (an `attachT3` option, `NotifyUser`): tell a user who is not looking. It is called once, with a
   `UserNotification` (what kind, the thread, T3's words for it: "Usage limit reached" for a run a provider's limit
   ended), when a thread needs the user, fails or finishes and

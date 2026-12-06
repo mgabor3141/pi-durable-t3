@@ -187,6 +187,13 @@ type AttachT3Options = {
 	 */
 	readonly notifyUser?: NotifyUser;
 	/**
+	 * Your rewrite of every text this host posts into a thread on an agent's behalf: a child's report to its parent (a
+	 * person's message to the child included), and the notice of a child's question. Those texts quote what was written
+	 * in another thread, and reach the agent as a message, past any tool of yours: keep your secrets out of them here.
+	 * The messages agents and people send themselves are not rewritten. Absent: as written.
+	 */
+	readonly postedText?: (text: string) => string;
+	/**
 	 * Optional per-call observation for debugging the T3 wire: `onSuccess` for a request handler that succeeds or a
 	 * stream that opens, `onFailure` for a failing request, and `onStubbed` for a method this host does not implement.
 	 * The callbacks run synchronously and their exceptions are caught and logged, so a debug sink never breaks a call.
@@ -409,6 +416,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.preview === undefined ? {} : { preview: options.preview }),
 		...(options.rpcLog === undefined ? {} : { rpcLog: options.rpcLog }),
 		...(options.notifyUser === undefined ? {} : { notifyUser: options.notifyUser }),
+		...(options.postedText === undefined ? {} : { postedText: options.postedText }),
 		...(options.routes === undefined ? {} : { routes: options.routes }),
 		...(options.commands === undefined ? {} : { commands: options.commands }),
 	};

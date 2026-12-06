@@ -1393,6 +1393,11 @@ export class Bridge {
 		return this.#store.queueBehindRun({ threadId: input.threadId, conversationId: head, requestId: input.commandId, message: input.text.trim(), messageId: input.messageId });
 	}
 
+	/** `text` as the integrator has the host post it into a thread on an agent's behalf (`BridgeConfig.postedText`). */
+	postedText(text: string): string {
+		return this.config.postedText?.(text) ?? text;
+	}
+
 	async sendMessage(input: {
 		threadId: string;
 		commandId: string;
@@ -1413,6 +1418,8 @@ export class Bridge {
 		 * `/continue`; the text T3 sends with it ("Continue where you left off.") is not written and not shown. */
 		continuationOf?: string;
 	}): Promise<void> {
+		// What the host posts on an agent's behalf quotes other threads: the integrator's rewrite of it (`postedText`).
+		if (input.automatic === true) input = { ...input, text: this.postedText(input.text) };
 		const release = this.acquire(input.threadId);
 		try {
 			const state = this.#viewOf(input.threadId);

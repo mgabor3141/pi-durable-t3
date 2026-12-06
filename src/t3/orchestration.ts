@@ -882,7 +882,7 @@ export class Orchestration {
 				delivered =
 					fresh.length === 0 ||
 					(await this.#bridge
-						.editQueued(caller, String(pending.submissionId), `${pending.text}\n\n${reportsText(fresh, pending.text)}`)
+						.editQueued(caller, String(pending.submissionId), `${pending.text}\n\n${this.#bridge.postedText(reportsText(fresh, pending.text))}`)
 						.then(() => true)
 						.catch(() => false));
 			}

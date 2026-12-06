@@ -111,7 +111,7 @@ const brain: FauxResponseStep = (context, options) => {
 let warned: string[] = [];
 const log: Logger = { info: () => {}, warn: (message) => void warned.push(message) };
 
-async function setup() {
+async function setup(setupOptions: { readonly postedText?: (text: string) => string } = {}) {
 	onQuestion = "answer";
 	again = [];
 	results = [];
@@ -133,7 +133,7 @@ async function setup() {
 	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-questions-"));
 	/** A bridge and its orchestration over the same threads: the first process, or the next after a restart. */
 	const open = async (options: { readonly orchestrated?: boolean } = {}) => {
-		bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry }), log, f.threads, f.model.models);
+		bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry, ...(setupOptions.postedText === undefined ? {} : { postedText: setupOptions.postedText }) }), log, f.threads, f.model.models);
 		orchestration = new Orchestration(bridge, log);
 		bridge.start();
 		// As `attachT3` starts it: before the bridge has shown a thread.
@@ -242,6 +242,16 @@ it("a parent that does not wait is told by a message that names the request, onc
 	expect(parent.turnItems.some((item) => item.type === "user_message" && item.messageId === told[0]!.id)).toBe(false);
 	expect(request).toMatchObject({ status: "resolved", answers: { q1: "Postgres" } });
 	expect(parent.messages.find((message) => message.text.startsWith("Got the report"))!.text).toContain("Child got:");
+});
+
+it("the message that tells a parent of its child's question is the integrator's postedText of it", { timeout: 60_000 }, async () => {
+	const { ask, settled, child, notices } = await setup({ postedText: (text) => text.replaceAll("Kid", "K.d") });
+	await ask("a", { name: "thread_prompt", args: { new: { title: "Kid" }, message: "Ask: Which database?", wait: false } });
+	const parent = (await settled("a", (projection) => projection.messages.some((message) => message.text.startsWith("Got the report"))))!;
+	const kid = await child();
+	const told = notices(parent);
+	expect(told).toHaveLength(1);
+	expect(told[0]!.text).toMatch(new RegExp(`^Thread "K\\.d" \\(${kid}\\) is blocked on a question`));
 });
 
 it("a turn that ends with the question open is told of it after, once; the user's answer in the card ends it", { timeout: 60_000 }, async () => {

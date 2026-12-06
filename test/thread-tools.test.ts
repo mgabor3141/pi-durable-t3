@@ -92,7 +92,7 @@ const brain: FauxResponseStep = (context, options) => {
 	return fauxAssistantMessage("ok");
 };
 
-async function setup(options: { readonly webhookOrigin?: () => string; readonly codemode?: boolean } = {}) {
+async function setup(options: { readonly webhookOrigin?: () => string; readonly codemode?: boolean; readonly postedText?: (text: string) => string } = {}) {
 	let bridge: Bridge | undefined;
 	const late = new Proxy({} as Bridge, { get: (_target, key) => (bridge as unknown as Record<string | symbol, unknown>)[key] instanceof Function ? (bridge as never as Record<string | symbol, (...args: unknown[]) => unknown>)[key]!.bind(bridge) : (bridge as unknown as Record<string | symbol, unknown>)[key] });
 	const orchestration = new Orchestration(late, log);
@@ -105,7 +105,7 @@ async function setup(options: { readonly webhookOrigin?: () => string; readonly 
 	const create = createNamed(f.threads, f.harness, f.model);
 	await create({ threadId: "a", projectId: "p", title: "Parent" });
 	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-threads-"));
-	bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry }), log, f.threads, f.model.models);
+	bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry, ...(options.postedText === undefined ? {} : { postedText: options.postedText }) }), log, f.threads, f.model.models);
 	bridge.start();
 	await bridge.loaded();
 	orchestration.start();
@@ -610,6 +610,34 @@ it("a report the parent collects with thread_wait is not posted into its thread 
 	const parent = await settled("a");
 	expect(parent!.messages.filter((message) => message.text.startsWith("[Report from thread"))).toEqual([]);
 	expect(parent!.runs.filter((run) => run.status === "queued")).toEqual([]);
+});
+
+it("a report posted into the parent's thread is the integrator's postedText of it, joined ones too; the messages agents and people send are not", { timeout: 60_000 }, async () => {
+	// An integrator that keeps its secrets out of what one thread tells another: a person's value in a child's thread.
+	const { bridge, ask, sawAll, settled } = await setup({ postedText: (text) => text.replaceAll("hunter2-secret", "${PASSWORD}") });
+	await ask("a", { name: "thread_prompt", args: { new: {}, message: "What is 5+5? hunter2-secret", wait: false } });
+	const parent = await settled("a", (projection) => projection.messages.some((message) => message.text.startsWith("Got the report")));
+	const delivered = parent!.messages.find((message) => message.role === "user" && message.text.startsWith("[Report from thread"))!;
+	expect(delivered.text).toContain("[YOU]: What is 5+5? ${PASSWORD}");
+	expect(delivered.text).not.toContain("hunter2-secret");
+	// What the agent sent the child is its own message, as written.
+	const [{ threadId: first }] = (await sawAll(1)) as [{ threadId: string }];
+	expect((await bridge.projection(first)).projection.messages.find((message) => message.role === "user")!.text).toBe("What is 5+5? hunter2-secret");
+	// Reports joined into one still waiting in the parent's turn.
+	for (const name of ["s1", "s2"]) await ask("a", { name: "thread_prompt", args: { new: { title: name }, message: `Hold on: ${name} hunter2-secret`, wait: false } });
+	const children = (await sawAll(3)).slice(1).map((entry) => entry.threadId as string);
+	await bridge.sendMessage({ threadId: "a", commandId: "busy", messageId: "m-busy", text: "Hold on: parent", mode: "queue" });
+	await bridge.waitFor("a", (projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined), 10_000);
+	for (const [index, name] of ["s1", "s2"].entries()) {
+		gate(name).release();
+		await settled(children[index]!);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	const joined = await bridge.waitFor("a", (projection) => projection.messages.find((message) => message.text.includes("released s1") && message.text.includes("released s2")), 10_000);
+	expect(joined!.text).toContain("[YOU]: Hold on: s2 ${PASSWORD}");
+	expect(joined!.text).not.toContain("hunter2-secret");
+	gate("parent").release();
+	await settled("a");
 });
 
 it("a busy parent gets its children's reports in its turn, joined into one message while it waits there (T3's delegated completion)", { timeout: 60_000 }, async () => {

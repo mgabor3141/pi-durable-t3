@@ -54,6 +54,9 @@ interface FacetConfig {
 	readonly rpcLog?: RpcLog;
 	/** Tells a user who is not looking (`user-notifications.ts`). Absent: nobody is told. */
 	readonly notifyUser?: NotifyUser;
+	/** The integrator's rewrite of a text the host posts into a thread on an agent's behalf (`automatic`: a child's
+	 * report, a notice of its question). Absent: as written. */
+	readonly postedText?: (text: string) => string;
 }
 
 /** The fully-assembled facet config: the integrator's static fields plus the two live sources of truth. */
