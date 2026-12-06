@@ -430,6 +430,16 @@ it("pages a thread as T3 0.1.12 reads it: newest first for a client too, back wi
 	expect(alone.items[0]!.text!.length).toBeGreaterThan(10_000);
 });
 
+it("a page asked to start inside a surrogate pair starts at its first half (T3 0.1.14's textPageStart)", { timeout: 60_000 }, async () => {
+	const { f, ops } = await setup();
+	f.model.respond(fauxAssistantMessage("ok"));
+	await ops.send(client, { threadId: tid("b"), message: "x😀y" });
+	await ops.wait(client, { threadId: tid("b") });
+	const sent = (await ops.read(client, { threadId: tid("b") })).items.find((item) => item.text === "x😀y")!;
+	const page = (await ops.read(client, { threadId: tid("b"), itemId: sent.itemId, textOffset: 2 })).items[0]!;
+	expect(page.text).toBe("😀y");
+});
+
 it("withholds a webhook URL's token and a webhook's signing secret from a read (T3 0.1.12)", { timeout: 60_000 }, async () => {
 	const { f, ops } = await setup();
 	f.model.respond(fauxAssistantMessage("Done: https://host.example/api/hooks/task-1/AbC_123-xyz is the URL."));

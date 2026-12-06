@@ -123,6 +123,14 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
 	return end - 1 > offset ? end - 1 : end + 1;
 }
 
+/** T3 0.1.14's `textPageStart`: a page asked to start inside a surrogate pair starts at its first half. */
+function textPageStart(text: string | null, offset: number): number {
+	if (text === null || offset <= 0 || offset >= text.length) return offset;
+	const code = text.charCodeAt(offset);
+	const prev = text.charCodeAt(offset - 1);
+	return code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? offset - 1 : offset;
+}
+
 /** The longest length in [low, high] that `fits`, or `low - 1` (T3's binary search). */
 function longestFitting(low: number, high: number, fits: (length: number) => boolean): number {
 	let best = low - 1;
@@ -464,7 +472,7 @@ export class ThreadOps {
 			// T3 0.1.12: a webhook URL's token is withheld (Settings shows the whole URL).
 			const itemText = turnItemText(row.item);
 			const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
-			const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
+			const offset = textPageStart(text, input.itemId === undefined ? 0 : (input.textOffset ?? 0));
 			const end = textPageEnd(text, offset, chars);
 			const truncated = text !== null && text.length > end;
 			const messageId = row.item.type === "user_message" || row.item.type === "assistant_message" ? row.item.messageId : null;
