@@ -300,6 +300,11 @@ export class ThreadQueue {
 		}, BACKGROUND_CONTEXT);
 	}
 
+	/** Was this request admitted already? A restart sent again after its first try landed (`Bridge.sendMessage`). */
+	async admitted(conversationId: number, requestId: string): Promise<boolean> {
+		return this.#threads.harness.commit(async (tx) => (await tx.submissionByRequest(conversationId as ConversationId, requestId)) !== undefined, BACKGROUND_CONTEXT);
+	}
+
 	/**
 	 * A message that runs now, ahead of the messages queued: they follow it, as T3 puts a restart's message first in its
 	 * queue. One commit, as `Threads.continue`: pi-durable starts an idle conversation's next run with what is queued, so

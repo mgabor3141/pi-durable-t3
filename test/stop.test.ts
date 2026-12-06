@@ -265,6 +265,25 @@ it("a restart keeps the queue: its message runs now and the queued one follows",
 	expect(ended!.map((run) => [run.userMessageId, run.status])).toEqual([["m1", "interrupted"], ["m3", "completed"], ["m2", "completed"]]);
 });
 
+// T3 commits a command's receipt with its message, so a command sent again is answered from the receipt. Here the receipt
+// is written after the message: a host that dies between the two has the client send the restart again, while the run
+// its first try started works. Sent again without a receipt, as `receipted` then does, it must not stop that run.
+it("a restart sent again after its first try landed does not stop the run that try started", { timeout: 60_000 }, async () => {
+	const { f, bridge } = await setup([defineExtension({ name: "deaf", tools: [abortable(deaf("slow", 30_000))] })]);
+	f.model.respond(fauxAssistantMessage([fauxToolCall("slow", {}, { id: "call-1" })], { stopReason: "toolUse" }), fauxAssistantMessage([fauxToolCall("slow", {}, { id: "call-2" })], { stopReason: "toolUse" }));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "go", mode: "start" });
+	await toolRunning("slow");
+	started.clear();
+	const restart = { threadId: "t", commandId: "c2", messageId: "m2", text: "no, do this", mode: "restart" as const };
+	await bridge.sendMessage(restart);
+	await toolRunning("slow");
+	await bridge.sendMessage(restart);
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	expect((await runsOf(bridge)).map((run) => [run.userMessageId, run.status])).toEqual([["m1", "interrupted"], ["m2", "running"]]);
+	await bridge.interrupt("t");
+	await runEnded(bridge, 10_000);
+});
+
 // Every message is submitted with pi-durable's `onAbort: "keep"`: whatever aborts the conversation (Stop, a restart, a
 // limit, an abort the integrator asks for itself), the queue stays in the inbox, each message with its queued
 // submission, and a host that dies at any point of it finds the queue where it was.

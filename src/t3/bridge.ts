@@ -1477,7 +1477,11 @@ export class Bridge {
 			// Who sent it, when no person did. A child's report gets none, as in T3: its wake notices name no sender.
 			const note = input.automatic === true ? undefined : senderNote(input.provenance ?? USER_WEB, input.messageId, input.text);
 			const sender: StopBy = { by: (input.provenance ?? USER_WEB).createdBy === "user" ? "user" : "agent" };
-			const restarts = input.mode === "restart" && busy;
+			// T3 commits a command's receipt with its message, so a command sent again is answered from its receipt
+			// (`dispatchCommandWithReceipt`). Here the receipt is written after the message (`receipted`): a restart sent
+			// again by a client after a host died between the two finds its message admitted, and the run that works is the
+			// one it started. It is not stopped; the submission below admits nothing new.
+			const restarts = input.mode === "restart" && busy && !(await this.#store.queue.admitted(head, input.commandId));
 			const promptBlocks: ContentBlock[] = [...(note === undefined ? [] : [note]), ...(transfer?.block === undefined ? [] : [transfer.block]), ...(attachmentBlocks ?? [])];
 			const request = {
 				threadId: input.threadId,
