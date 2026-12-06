@@ -62,4 +62,24 @@ describe("T3's settings patch, key by key", () => {
 			expect(store.current().textGenerationModelSelection).toEqual(t3.textGenerationModelSelection);
 		}
 	});
+
+	// T3 merges these maps entry by entry (`mergeSettingsEntries`: an entry is replaced whole, `null` removes it). The
+	// Usage page writes a model's price or mapping to every environment, and `null` to remove one; Settings → Usage
+	// removes a limit source with `null`.
+	it("usage prices, model mappings and limit sources: an entry is replaced whole, and null removes it", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		let t3 = DEFAULT_SERVER_SETTINGS as ServerSettings;
+		const steps = [
+			{ usagePriceOverrides: { "pi/one": { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 2, cacheReadCostPerMillionTokens: 0.1 } }, usageModelAliases: { "pi/one": "anthropic/one", "pi/two": "anthropic/two" }, usageLimitSources: { proxy: { kind: "cliproxy", url: "http://127.0.0.1:5649" } } },
+			{ usagePriceOverrides: { "pi/one": { inputCostPerMillionTokens: 3, outputCostPerMillionTokens: 4 } }, usageModelAliases: { "pi/one": null } },
+			{ usagePriceOverrides: { "pi/one": null }, usageLimitSources: { proxy: null } },
+		];
+		for (const step of steps) {
+			const patch = wire(step);
+			t3 = applyServerSettingsPatch(t3, patch);
+			const next = store.update(patch);
+			expect([next.usagePriceOverrides, next.usageModelAliases, next.usageLimitSources], JSON.stringify(step)).toEqual([t3.usagePriceOverrides, t3.usageModelAliases, t3.usageLimitSources]);
+		}
+		expect([store.current().usagePriceOverrides, store.current().usageModelAliases, store.current().usageLimitSources]).toEqual([{}, { "pi/two": "anthropic/two" }, {}]);
+	});
 });

@@ -105,6 +105,9 @@ function mergeModelSelectionOptionsById(input: {
 	return [...merged.entries()].map(([id, value]) => ({ id, value }));
 }
 
+/** The maps besides `mcpServers` that T3's `applyServerSettingsPatch` merges with `mergeSettingsEntries`. */
+const ENTRY_KEYS = ["usageLimitSources", "textGenerators", "secretProviders", "usagePriceOverrides", "usageModelAliases"] as const;
+
 /** The keys T3's `applyServerSettingsPatch` sets from the patch as they are, past `deepMerge`. */
 const WHOLE_VALUE_KEYS = ["defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "defaultProjectScripts", "disabledSkills", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
 
@@ -138,7 +141,7 @@ function mergeProjectSettingsOverridesPatch(
 }
 
 /** T3's `mergeSettingsEntries` (`packages/shared/src/serverSettings.ts`, not exported): each entry is replaced whole and
- * `null` removes it. Here for `mcpServers` alone, the one such map this host lets a client change (rpc.ts). */
+ * `null` removes it. */
 function mergeSettingsEntries<Value>(current: Readonly<Record<string, Value>>, patch: Readonly<Record<string, Value | null>>): Record<string, Value> {
 	const next = new Map(Object.entries(current));
 	for (const [id, config] of Object.entries(patch)) {
@@ -312,10 +315,13 @@ export class ServerSettingsStore {
 		// Each server is replaced whole: deepMerge would mix a stdio and an http transport, or keep a variable the client
 		// removed (T3's words), and would store a removal's `null`.
 		delete patchForMerge.mcpServers;
+		// Merged per entry too, as T3's: deepMerge would store a removal's `null`, which the save then refuses.
+		for (const key of ENTRY_KEYS) delete patchForMerge[key];
 		const merged = deepMerge(this.#full, patchForMerge);
 		// Replaced whole, as T3's patch does: deepMerge would keep the options of the model picked before.
 		for (const key of WHOLE_VALUE_KEYS) if (patch[key] !== undefined) merged[key] = patch[key];
 		if (patch.mcpServers !== undefined) merged.mcpServers = mergeSettingsEntries(this.#full.mcpServers as Record<string, unknown>, patch.mcpServers);
+		for (const key of ENTRY_KEYS) if (patch[key] !== undefined) merged[key] = mergeSettingsEntries(this.#full[key] as Record<string, unknown>, patch[key] as Record<string, unknown>);
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
 		const next = withIdleCompaction({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides } as ServerSettings, patchedIdleCompaction(this.#full as ServerSettings, patch));
