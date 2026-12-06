@@ -29,6 +29,7 @@ import type {
 	ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import { isNetworkPath } from "@t3tools/shared/path";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 import { messageOf } from "../host-errors.ts";
 import { expandEnvHome } from "./browse.ts";
@@ -42,6 +43,8 @@ const INDEX_MAX_ENTRIES = 25_000;
 /** The content-search budget and per-file match cap T3's index applies. */
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
+/** T3's `CONTENT_LINE_MAX_LENGTH`: how much of a matching line a result shows. */
+const CONTENT_LINE_MAX_LENGTH = 512;
 
 /** A list/search failure: `failure` is the contract's `ProjectEntriesFailure`. */
 export class EntriesError extends Error {
@@ -585,7 +588,8 @@ export class WorkspaceFiles {
 			if (text.value.includes("\0")) continue;
 			const lines = text.value.split("\n");
 			let fileMatches = 0;
-			for (const [index, line] of lines.entries()) {
+			for (const [index, rawLine] of lines.entries()) {
+				const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 				const ranges = matcher.ranges(line).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
 				if (ranges.length === 0) continue;
 				// T3 0.1.14: at most 100 matching lines a file; a file past them makes the result cut.
@@ -594,7 +598,10 @@ export class WorkspaceFiles {
 					break;
 				}
 				fileMatches += 1;
-				matches.push({ path: entry.path, lineNumber: index + 1, lineContent: line, matchRanges: ranges });
+				// T3's shown line: 512 characters, since 0.1.14 not cut inside a surrogate pair; a match that does not fit
+				// keeps the line without its range.
+				const lineContent = line.slice(0, splitsSurrogatePair(line, CONTENT_LINE_MAX_LENGTH) ? CONTENT_LINE_MAX_LENGTH - 1 : CONTENT_LINE_MAX_LENGTH);
+				matches.push({ path: entry.path, lineNumber: index + 1, lineContent, matchRanges: ranges.filter((range) => range.end <= lineContent.length) });
 				if (matches.length > input.limit) break;
 			}
 			if (matches.length > input.limit) break;

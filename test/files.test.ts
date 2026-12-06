@@ -607,6 +607,17 @@ describe("search", () => {
 		expect((await files.searchContents({ ...base, limit: 1 })).truncated).toBe(true);
 	});
 
+	// T3 (WorkspaceSearchIndex.ts `searchContentsWithGit`): a line's `\r` is not shown, the line is cut at 512 characters,
+	// since 0.1.14 not inside a surrogate pair, and a match that does not fit keeps the line without its range.
+	it("shows a line without its CR, cut at 512 characters but not inside an emoji, a match past the cut without its range", async () => {
+		const { root, files } = await fixture();
+		await writeFile(join(root, "crlf.txt"), "a needle here\r\nnext\r\n");
+		await writeFile(join(root, "long.txt"), `${"x".repeat(511)}😀 needle\n`);
+		const result = await files.searchContents({ cwd: root, query: "needle", limit: 10, caseSensitive: false, wholeWord: true, useRegex: false });
+		expect(result.matches.find((match) => match.path === "crlf.txt")).toMatchObject({ lineContent: "a needle here", matchRanges: [{ start: 2, end: 8 }] });
+		expect(result.matches.find((match) => match.path === "long.txt")).toMatchObject({ lineContent: "x".repeat(511), matchRanges: [] });
+	});
+
 	it("an invalid regex falls back and says why", async () => {
 		const { root, files } = await fixture();
 		await writeFile(join(root, "r.txt"), "a(b\n");
