@@ -10,6 +10,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
 import { messageOf } from "./host-errors.ts";
+import { withStoredSecrets } from "./settings-secrets.ts";
 
 /** T3's server settings document, in the state dir: prefixed, as the one file there in T3's format rather than ours. */
 export const SETTINGS_FILE = "t3-settings.json";
@@ -307,7 +308,7 @@ export class ServerSettingsStore {
 	 * the fold. */
 	update(patch: ServerSettingsPatch): ServerSettings {
 		this.#reload();
-		return this.#commit(this.#patched(patch), false);
+		return this.#commit(this.#withStoredSecrets(this.#patched(patch)), false);
 	}
 
 	/** The document with a client's patch applied, by T3's rules for a patch as far as they are replicated here
@@ -438,7 +439,13 @@ export class ServerSettingsStore {
 				}),
 			);
 		}
-		return this.#commit(next, true);
+		return this.#commit(this.#withStoredSecrets(next), true);
+	}
+
+	/** A client is sent the settings redacted (`redactServerSettingsForClient`): what it sends back redacted keeps the
+	 * values this document holds (`withStoredSecrets`). */
+	#withStoredSecrets(next: Record<string, unknown>): Record<string, unknown> {
+		return withStoredSecrets(this.#full as ServerSettings, next as ServerSettings) as Record<string, unknown>;
 	}
 
 	subscribe(listener: () => void): () => void {

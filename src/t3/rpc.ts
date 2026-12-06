@@ -65,6 +65,7 @@ import { AGENT_TOOLS_UNSUPPORTED, MCP_GATEWAY_UNSUPPORTED, TEXT_GENERATORS_UNSUP
 import type { SecretRequests } from "./secret-requests.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import { messageOf } from "../host-errors.ts";
+import { redactServerSettingsForClient } from "../settings-secrets.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: handler payloads are decoded by the RPC schemas
 type Any = any;
@@ -108,9 +109,9 @@ interface RpcDeps {
 }
 
 /** The host-wide settings T3 reads: the settings store's current document — one source every settings read answers from
- * (state.md). */
+ * (state.md) — with its sensitive values redacted, as T3 sends them to every client. */
 function serverSettings(deps: RpcDeps) {
-	return deps.bridge.config.settings.current();
+	return redactServerSettingsForClient(deps.bridge.config.settings.current());
 }
 
 /** The live threads among `threadIds`, as their shell names them (an untitled thread is "New thread"). */
@@ -312,13 +313,16 @@ export function makeRpcLayer(deps: RpcDeps) {
 					const settings = deps.bridge.config.settings;
 					const patch = input?.patch ?? {};
 					const stored = settings.stored();
+					// What is written back is what the file holds, or what a client was sent of it: its sensitive values redacted.
+					const shown = redactServerSettingsForClient(stored);
 					// Saved, a text generator would be offered as the text generation model and never run (unsupported.ts): adding
 					// or changing one is refused. Removing one, switching it off and writing back what the file holds pass: only a hand
 					// edit puts one there.
 					if (
 						Object.entries(patch.textGenerators ?? {}).some(([id, generator]) => {
 							const kept = stored.textGenerators[id as keyof typeof stored.textGenerators];
-							return generator !== null && (kept === undefined || !(isDeepStrictEqual(generator, kept) || isDeepStrictEqual(generator, { ...kept, enabled: false })));
+							const sent = shown.textGenerators[id as keyof typeof shown.textGenerators]!;
+							return generator !== null && (kept === undefined || ![kept, sent].some((entry) => isDeepStrictEqual(generator, entry) || isDeepStrictEqual(generator, { ...entry, enabled: false })));
 						})
 					)
 						throw new Error(TEXT_GENERATORS_UNSUPPORTED);
@@ -329,17 +333,18 @@ export function makeRpcLayer(deps: RpcDeps) {
 					// refused. Removing one, emptying a list, and writing back what the file holds pass: only a hand edit puts them
 					// there, and the web app writes a project's whole entry, spread from the stored one.
 					if (patch.mcpGatewayEnabled === true && stored.mcpGatewayEnabled !== true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
-					const addsServer = (servers: Readonly<Record<string, object | null>> | undefined, kept: Readonly<Record<string, object>> | undefined) =>
-						Object.entries(servers ?? {}).some(([name, server]) => server !== null && (kept?.[name] === undefined || !(isDeepStrictEqual(server, kept[name]) || isDeepStrictEqual(server, { ...kept[name], enabled: false }))));
+					const addsServer = (servers: Readonly<Record<string, object | null>> | undefined, kept: Readonly<Record<string, object>> | undefined, sent: Readonly<Record<string, object>> | undefined) =>
+						Object.entries(servers ?? {}).some(([name, server]) => server !== null && (kept?.[name] === undefined || ![kept[name], sent?.[name]].some((entry) => isDeepStrictEqual(server, entry) || isDeepStrictEqual(server, { ...entry, enabled: false }))));
 					const addsSkill = (skills: Readonly<Record<string, boolean>> | undefined, kept: Readonly<Record<string, boolean>> | undefined) => Object.entries(skills ?? {}).some(([name, off]) => kept?.[name] !== off);
 					const keptProjects = stored.projectSettingsOverrides as Readonly<Record<string, ProjectSettingsOverrides>> | undefined;
+					const sentProjects = shown.projectSettingsOverrides as Readonly<Record<string, ProjectSettingsOverrides>> | undefined;
 					if (
-						addsServer(patch.mcpServers, stored.mcpServers) ||
+						addsServer(patch.mcpServers, stored.mcpServers, shown.mcpServers) ||
 						(patch.disabledSkills ?? []).some((name) => !stored.disabledSkills.includes(name)) ||
-						Object.entries(patch.projectSettingsOverrides ?? {}).some(([projectId, entry]) => addsServer(entry?.mcpServers, keptProjects?.[projectId]?.mcpServers) || addsSkill(entry?.disabledSkills, keptProjects?.[projectId]?.disabledSkills))
+						Object.entries(patch.projectSettingsOverrides ?? {}).some(([projectId, entry]) => addsServer(entry?.mcpServers, keptProjects?.[projectId]?.mcpServers, sentProjects?.[projectId]?.mcpServers) || addsSkill(entry?.disabledSkills, keptProjects?.[projectId]?.disabledSkills))
 					)
 						throw new Error(AGENT_TOOLS_UNSUPPORTED);
-					return input?.providerInstanceMutation === undefined ? settings.update(patch) : settings.updateProviderInstance(input.providerInstanceMutation, patch);
+					return redactServerSettingsForClient(input?.providerInstanceMutation === undefined ? settings.update(patch) : settings.updateProviderInstance(input.providerInstanceMutation, patch));
 				},
 				// Build the contract's own class: `settingsPath` and `operation` are required, so a hand-rolled literal fails
 				// the schema encode at the boundary and reaches the client as a defect, not a refusal (capabilities.md).
