@@ -109,6 +109,8 @@ export async function browseFilesystem(input: {
 		if (info.kind !== "directory" && info.kind !== "symlink") continue;
 		if (!info.name.toLowerCase().startsWith(lowerPrefix)) continue;
 		if (!showHidden && info.name.startsWith(".")) continue;
+		// T3 0.1.14: "Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path."
+		if (info.name.trimEnd() !== info.name) continue;
 		(info.kind === "directory" ? entries : links).push({ name: info.name, fullPath: info.path });
 	}
 	// T3 0.1.12: a link to a folder is listed as one, under its own name. Each target is asked of the environment with
@@ -118,7 +120,7 @@ export async function browseFilesystem(input: {
 		const folders = await Promise.all(batch.map((link) => linksToFolder(input.env, link.fullPath, context)));
 		for (const [index, link] of batch.entries()) if (folders[index] === true) entries.push(link);
 	}
-	entries.sort((left, right) => left.name.localeCompare(right.name));
+	entries.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
 	return { parentPath, entries };
 }
 

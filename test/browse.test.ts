@@ -50,6 +50,19 @@ describe("browseFilesystem (the picker's directory listing)", () => {
 		expect(names((await browseFilesystem({ partialPath: `${base}/h`, env: env(), platform: "linux" })).entries)).not.toContain(".hidden");
 	});
 
+	// T3 0.1.14 (WorkspaceEntries.ts `browse`): names in numeric order, and a folder whose name ends in whitespace is left
+	// out ("Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path").
+	it("lists folders in numeric order and leaves out one whose name ends in whitespace (T3 0.1.14)", async () => {
+		const numbered = await mkdtemp(join(tmpdir(), "pi-durable-t3-browse-numbered-"));
+		try {
+			for (const dir of ["v10", "v2", "v1", "spaced ", "tabbed\t"]) await mkdir(join(numbered, dir));
+			await symlink(join(numbered, "v1"), join(numbered, "linked "));
+			expect(names((await browseFilesystem({ partialPath: `${numbered}/`, env: env(), platform: "linux" })).entries)).toEqual(["v1", "v2", "v10"]);
+		} finally {
+			await rm(numbered, { recursive: true, force: true });
+		}
+	});
+
 	it("a link to a folder is listed under its own name; a link to a file or to nothing is not (T3 0.1.12)", async () => {
 		const links = await mkdtemp(join(tmpdir(), "pi-durable-t3-browse-links-"));
 		try {
