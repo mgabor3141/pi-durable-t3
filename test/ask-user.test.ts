@@ -13,6 +13,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { snapshotItem } from "../src/t3/thread-stream.ts";
+import { ThreadOps } from "../src/t3/thread-ops.ts";
 import { bridgeConfig, conversation, createNamed, idle, makeThreads, quietLog, restart, type ThreadsFixture } from "./threads-harness.ts";
 
 type Request = { id: string; kind: string; status: string; responseCapability: { type: string }; answers?: Record<string, unknown> };
@@ -101,6 +102,9 @@ it("asks with T3's card, and the answer is what the call returns", { timeout: 60
 	expect(await slot(f.harness, thread.head, "call-1")).toBe("sleeping");
 	expect(await idleProcess(f.harness), "nothing needs a process").toBe(true);
 	expect(waiting!.item.status).toBe("waiting");
+	// A card not answered reads as its questions (T3's `t3_thread_read`).
+	const asked = await new ThreadOps(bridge, "env-1", quietLog).read({ client: { sessionId: "s1", access: "full-access" } }, { threadId: "t" as never, view: "activity", limit: 50, maxCharsPerItem: 10_000 });
+	expect(asked.items.find((item) => item.type === "user_input_request")!.text).toBe(JSON.stringify(waiting!.item.questions, null, 2));
 	expect(runs).toBe(1);
 	// The questions as T3's card takes them: an id each, and an open question takes the user's own words.
 	expect(waiting!.item.questions).toEqual([
@@ -129,6 +133,9 @@ it("asks with T3's card, and the answer is what the call returns", { timeout: 60
 	expect(answered!.projection.messages.at(-1)!.text).toBe("SQLite it is.");
 	// The card is answered once.
 	await expect(command({ type: "runtime-request.respond", requestId: "uq-call-1", answers: { q1: "Postgres" } })).rejects.toThrow("Runtime request uq-call-1 is no longer pending.");
+	// T3 0.1.14's `t3_thread_read`: an answered card reads as its answers and its questions.
+	const answeredRead = await new ThreadOps(bridge, "env-1", quietLog).read({ client: { sessionId: "s1", access: "full-access" } }, { threadId: "t" as never, view: "activity", limit: 50, maxCharsPerItem: 10_000 });
+	expect(answeredRead.items.find((item) => item.type === "user_input_request")!.text).toBe(JSON.stringify({ answers: answered!.item.questionAnswer!.answers, questions: answered!.item.questions }, null, 2));
 });
 
 it("a card that is dismissed, or whose run is stopped, ends without an answer and says so", { timeout: 60_000 }, async () => {

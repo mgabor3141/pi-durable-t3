@@ -266,6 +266,17 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
 			return (it.result as string | null) ?? (it.progress as string | undefined) ?? (it.prompt as string);
 		case "dynamic_tool":
 			return json({ toolName: it.toolName, input: withoutWebhookSigningSecret(it.input), output: it.output });
+		case "user_input_request": {
+			// T3 0.1.14: an answered card reads as its answers (with any files by question) and its questions.
+			const card = item as Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>;
+			if (card.questionAnswer === undefined) return json(card.questions);
+			const attachmentsByQuestionId = Object.fromEntries(
+				Object.entries(card.questionAnswer.attachmentsByQuestionId).flatMap(([questionId, attachments]) =>
+					attachments === undefined || attachments.length === 0 ? [] : [[questionId, attachments.map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }))]],
+				),
+			);
+			return json({ answers: card.questionAnswer.answers, ...(Object.keys(attachmentsByQuestionId).length === 0 ? {} : { attachmentsByQuestionId }), questions: card.questions });
+		}
 		default:
 			return null;
 	}
