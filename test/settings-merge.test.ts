@@ -140,4 +140,18 @@ describe("T3's settings patch, key by key", () => {
 		}
 		expect(store.current().sourceControlHosts).toEqual({ github: { hosts: { "github.com": {} }, tokens: {} } });
 	});
+
+	// T3 completes a custom worktree cleanup from the stored rules, else from the machine's storage cleanup
+	// (`applyServerSettingsPatch`'s `worktreeCleanupPatch`); the patch's contract takes partial rules.
+	it("worktree cleanup: partial custom rules are completed from the stored ones and the storage cleanup", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		let t3 = DEFAULT_SERVER_SETTINGS as ServerSettings;
+		const steps = [{ storageCleanup: { worktreeAfterDays: 9 } }, { worktreeCleanup: { mode: "custom", rules: { worktreeOnMerge: false } } }, { worktreeCleanup: { mode: "custom", rules: { worktreeAfterDays: 3 } } }, { worktreeCleanup: { mode: "off" } }];
+		for (const step of steps) {
+			const patch = wire(step);
+			t3 = applyServerSettingsPatch(t3, patch);
+			expect(store.update(patch).worktreeCleanup, JSON.stringify(step)).toEqual(t3.worktreeCleanup);
+		}
+		expect(store.current().worktreeCleanup).toEqual({ mode: "off" });
+	});
 });

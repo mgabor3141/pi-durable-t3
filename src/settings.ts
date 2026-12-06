@@ -323,6 +323,7 @@ export class ServerSettingsStore {
 		// T3's background activity, below; deepMerge would mix two Durations into a plain object the save refuses.
 		for (const key of ["automaticGitFetchInterval", "providerHealthRefreshInterval", "backgroundActivityProfile", "backgroundActivity"]) delete patchForMerge[key];
 		delete patchForMerge.sourceControlHosts;
+		delete patchForMerge.worktreeCleanup;
 		// Merged per entry too, as T3's: deepMerge would store a removal's `null`, which the save then refuses.
 		for (const key of ENTRY_KEYS) delete patchForMerge[key];
 		const merged = deepMerge(this.#full, patchForMerge);
@@ -330,6 +331,27 @@ export class ServerSettingsStore {
 		for (const key of WHOLE_VALUE_KEYS) if (patch[key] !== undefined) merged[key] = patch[key];
 		if (patch.mcpServers !== undefined) merged.mcpServers = mergeSettingsEntries(this.#full.mcpServers as Record<string, unknown>, patch.mcpServers);
 		for (const key of ENTRY_KEYS) if (patch[key] !== undefined) merged[key] = mergeSettingsEntries(this.#full[key] as Record<string, unknown>, patch[key] as Record<string, unknown>);
+		// T3's: custom rules are completed from the stored ones, else from the machine's storage cleanup; `off` drops them.
+		if (patch.worktreeCleanup !== undefined) {
+			const storageCleanup = merged.storageCleanup as Record<string, unknown>;
+			const current = this.#full.worktreeCleanup as { mode: string; rules?: Record<string, unknown> } | null;
+			merged.worktreeCleanup =
+				patch.worktreeCleanup?.mode === "custom"
+					? {
+							mode: "custom" as const,
+							rules: {
+								worktreeKeepWhen: storageCleanup.worktreeKeepWhen,
+								worktreeAfterDays: storageCleanup.worktreeAfterDays,
+								worktreeSettledAfterDays: storageCleanup.worktreeSettledAfterDays,
+								worktreeOnMerge: storageCleanup.worktreeOnMerge,
+								worktreeOnDelete: storageCleanup.worktreeOnDelete,
+								worktreeUnchanged: storageCleanup.worktreeUnchanged,
+								...(current?.mode === "custom" ? current.rules : {}),
+								...patch.worktreeCleanup.rules,
+							},
+						}
+					: patch.worktreeCleanup;
+		}
 		// T3's: "Per host, a patched field replaces the saved one: deepMerge would keep a cleared account pin." "Older clients
 		// send the whole token map; a host missing from it keeps its saved token. An empty map still clears them all."
 		if (patch.sourceControlHosts !== undefined) {
