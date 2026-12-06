@@ -111,7 +111,7 @@ function mergeModelSelectionOptionsById(input: {
 const ENTRY_KEYS = ["usageLimitSources", "textGenerators", "secretProviders", "usagePriceOverrides", "usageModelAliases"] as const;
 
 /** The keys T3's `applyServerSettingsPatch` sets from the patch as they are, past `deepMerge`. */
-const WHOLE_VALUE_KEYS = ["defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "defaultProjectScripts", "disabledSkills", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
+const WHOLE_VALUE_KEYS = ["providerInstances", "defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "defaultProjectScripts", "disabledSkills", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
 
 const knownProjectOverrideKeys = new Set(Object.keys(ProjectSettingsOverrides.fields));
 

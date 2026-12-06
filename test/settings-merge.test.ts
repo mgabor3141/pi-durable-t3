@@ -104,4 +104,21 @@ describe("T3's settings patch, key by key", () => {
 		}
 		expect(view(ServerSettingsStore.open(dir).current())).toBe(view(t3));
 	});
+
+	// T3: `...(patch.providerInstances !== undefined ? { providerInstances: patch.providerInstances } : {})`. T3's web
+	// app changes an instance with `providerInstanceMutation`; a client that patches the map sends it whole.
+	it("a patched provider-instance map replaces the stored one: an instance left out is removed", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		const pi = { driver: "pi", displayName: "pi", enabled: true };
+		const first = wire({ providerInstances: { pi, codex: { driver: "codex", enabled: true, config: { binaryPath: "/usr/bin/codex" } } } });
+		const second = wire({ providerInstances: { pi, codex: { driver: "codex", enabled: false } } });
+		const third = wire({ providerInstances: { pi } });
+		let t3 = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS as ServerSettings, first);
+		expect(store.update(first).providerInstances).toEqual(t3.providerInstances);
+		t3 = applyServerSettingsPatch(t3, second);
+		expect(store.update(second).providerInstances, "an instance is replaced whole").toEqual(t3.providerInstances);
+		t3 = applyServerSettingsPatch(t3, third);
+		expect(store.update(third).providerInstances, "one left out is removed").toEqual(t3.providerInstances);
+		expect(t3.providerInstances).toEqual({ pi });
+	});
 });
