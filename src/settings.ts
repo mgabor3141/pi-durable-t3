@@ -4,7 +4,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Equal, Schema } from "effect";
-import { DEFAULT_SERVER_SETTINGS, defaultInstanceIdForDriver, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, defaultInstanceIdForDriver, type ModelSelection, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
 import { messageOf } from "./host-errors.ts";
@@ -79,6 +80,30 @@ function applyModelPreferences(current: Record<string, unknown>, patch: ServerSe
 /** The patch keys the model-preference fold consumes per key: never deep-merged into the document (they read the
  * CURRENT lists, not the file), stripped from the merge input symmetrically. */
 const MODEL_PREF_KEYS = ["setModelFavorites", "setModelsHidden", "setProviderModelOrder", "favorites", "providerModelPreferences", "migrateModelPreferences"] as const;
+
+/** T3's `shouldReplaceTextGenerationModelSelection` (`packages/shared/src/serverSettings.ts`, not exported). */
+function shouldReplaceTextGenerationModelSelection(patch: ServerSettingsPatch["textGenerationModelSelection"] | undefined): boolean {
+	return Boolean(patch && (patch.instanceId !== undefined || patch.model !== undefined));
+}
+
+/** T3's `mergeModelSelectionOptionsById` (`packages/shared/src/serverSettings.ts`, not exported). */
+function mergeModelSelectionOptionsById(input: {
+	current: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
+	patch: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
+}): Array<{ id: string; value: string | boolean }> | undefined {
+	if (input.patch === undefined) {
+		return input.current ? [...input.current] : undefined;
+	}
+	if (input.patch.length === 0) {
+		return undefined;
+	}
+
+	const merged = new Map((input.current ?? []).map((selection) => [selection.id, selection.value]));
+	for (const selection of input.patch) {
+		merged.set(selection.id, selection.value);
+	}
+	return [...merged.entries()].map(([id, value]) => ({ id, value }));
+}
 
 /** The keys T3's `applyServerSettingsPatch` sets from the patch as they are, past `deepMerge`. */
 const WHOLE_VALUE_KEYS = ["defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "defaultProjectScripts", "disabledSkills", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
@@ -294,7 +319,14 @@ export class ServerSettingsStore {
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
 		const next = withIdleCompaction({ ...merged, favorites, providerModelPreferences, ...projectSettingsOverrides } as ServerSettings, patchedIdleCompaction(this.#full as ServerSettings, patch));
-		return next as Record<string, unknown>;
+		// T3's: another model starts with the options the patch gives; options alone are merged by id, and none clear them.
+		const selectionPatch = patch.textGenerationModelSelection;
+		if (!selectionPatch) return next as Record<string, unknown>;
+		const current = this.#full.textGenerationModelSelection as ModelSelection;
+		const instanceId = selectionPatch.instanceId ?? current.instanceId;
+		const model = selectionPatch.model ?? current.model;
+		const options = shouldReplaceTextGenerationModelSelection(selectionPatch) ? selectionPatch.options : mergeModelSelectionOptionsById({ current: current.options, patch: selectionPatch.options });
+		return { ...next, textGenerationModelSelection: createModelSelection(instanceId, model, options) };
 	}
 
 	/** `providerInstanceMutation` + patch against one snapshot (T3's `updateProviderInstance`): a `create` for an id

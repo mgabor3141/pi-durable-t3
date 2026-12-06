@@ -41,4 +41,25 @@ describe("T3's settings patch, key by key", () => {
 			expect(store.current()[key], key).toEqual(t3[key]);
 		}
 	});
+
+	// T3's patch of the text generation model (`applyServerSettingsPatch`'s `selectionPatch`): another model starts with
+	// the options the patch gives, options alone are merged by id, and an empty list clears them. The host reads its
+	// thinking level for titles (`T3Attachment.textGenerationModel()`).
+	it("the text generation model: another model drops the old options, options alone merge by id, none clear them", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		let t3 = DEFAULT_SERVER_SETTINGS as ServerSettings;
+		const steps = [
+			[{ instanceId: "pi", model: "anthropic/one", options: [{ id: "thinking", value: "high" }] }, { instanceId: "pi", model: "anthropic/one", options: [{ id: "thinking", value: "high" }] }],
+			[{ instanceId: "pi", model: "anthropic/two" }, { instanceId: "pi", model: "anthropic/two" }],
+			[{ options: [{ id: "thinking", value: "low" }] }, { instanceId: "pi", model: "anthropic/two", options: [{ id: "thinking", value: "low" }] }],
+			[{ options: [{ id: "fast", value: true }] }, { instanceId: "pi", model: "anthropic/two", options: [{ id: "thinking", value: "low" }, { id: "fast", value: true }] }],
+			[{ options: [] }, { instanceId: "pi", model: "anthropic/two" }],
+		] as const;
+		for (const [selection, expected] of steps) {
+			const patch = wire({ textGenerationModelSelection: selection });
+			t3 = applyServerSettingsPatch(t3, patch);
+			expect(store.update(patch).textGenerationModelSelection, JSON.stringify(selection)).toEqual(expected);
+			expect(store.current().textGenerationModelSelection).toEqual(t3.textGenerationModelSelection);
+		}
+	});
 });
