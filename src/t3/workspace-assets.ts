@@ -229,7 +229,7 @@ export class WorkspaceAssets {
 	}
 
 	/** Resolve a signed asset URL to bytes. Null on any failure: the HTTP route answers 404. */
-	async resolve(token: string, relativePath: string): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string; readonly fileName: string } | null> {
+	async resolve(token: string, relativePath: string): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string; readonly fileName: string; readonly renderIntent?: "file-preview" } | null> {
 		const dot = token.indexOf(".");
 		if (dot <= 0) return null;
 		const payload = token.slice(0, dot);
@@ -250,7 +250,9 @@ export class WorkspaceAssets {
 		const read = await this.#env.readBinaryFile(path, this.#context);
 		if (!read.ok || read.value.byteLength > MAX_ASSET_BYTES) return null;
 		const mimeType = mimeTypeOf(path);
-		return mimeType === null ? null : { bytes: read.value, mimeType, fileName: basename(path) };
+		if (mimeType === null) return null;
+		// T3 0.1.14 marks what a page preview serves (`renderIntent: "file-preview"`): the asset route has it revalidated.
+		return { bytes: read.value, mimeType, fileName: basename(path), ...(claims.kind === "workspace-file" ? { renderIntent: "file-preview" as const } : {}) };
 	}
 
 	async #resolveClaimPath(claims: Exclude<Claims, { kind: "tool-output-image" }>, requested: string): Promise<string | null> {

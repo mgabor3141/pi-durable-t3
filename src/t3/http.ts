@@ -32,6 +32,7 @@ import * as Mime from "effect/http/Mime";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM, splitLargeSocketFrames } from "@t3tools/shared/socketFrameParts";
+import { HTML_RENDER_ESCAPE_SCRIPT, HTML_RENDER_FULLSCREEN_PARAM } from "@t3tools/shared/htmlRender";
 import { withSocketHeartbeat } from "@t3tools/t3-server/socketHeartbeat";
 import { WsRpcGroup } from "@t3tools/contracts";
 import { type AuthStore, offersDpop, PairingRateLimit } from "./auth.ts";
@@ -71,11 +72,13 @@ const XML_DOCUMENT_MIME_TYPE = /(?:\/xml(?:$|-)|\+xml$)/i;
 /**
  * The type and headers an asset is served with (T3's `assetResponseHeaders` for an inline asset). HTML is sandboxed as
  * T3 sandboxes it, and since 0.1.13 every XML document type as SVG is. In the app these load in sandboxed frames
- * anyway; the headers hold when an asset URL is opened in its own tab.
+ * anyway; the headers hold when an asset URL is opened in its own tab. Since 0.1.14 a page preview's files (`file-preview`)
+ * are revalidated on each load: "The signed URL stays the same while the workspace file changes, so a reload must
+ * revalidate."
  */
-export function assetResponse(mimeType: string): { contentType: string; headers: Record<string, string> } {
+export function assetResponse(mimeType: string, renderIntent?: "file-preview"): { contentType: string; headers: Record<string, string> } {
 	const type = mimeType.split(";", 1)[0]!.trim().toLowerCase();
-	const headers: Record<string, string> = { "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" };
+	const headers: Record<string, string> = { "cache-control": renderIntent === "file-preview" ? "private, no-cache" : "private, max-age=3600", "x-content-type-options": "nosniff" };
 	if (type === "text/html") {
 		headers["content-security-policy"] = HTML_CONTENT_SECURITY_POLICY;
 		return { contentType: "text/html; charset=utf-8", headers };
@@ -379,8 +382,12 @@ export function makeServerLayer(deps: {
 				const attachment = attachments === undefined ? null : yield* Effect.promise(() => attachments.resolveAsset(token, filename).catch(() => null));
 				const asset = attachment ?? (yield* Effect.promise(() => assets.resolve(token, filename).catch(() => null)));
 				if (asset === null) return HttpServerResponse.text("Not Found", { status: 404 });
-				const served = assetResponse(asset.mimeType);
-				return HttpServerResponse.uint8Array(asset.bytes, { contentType: served.contentType, headers: served.headers });
+				const renderIntent = "renderIntent" in asset ? asset.renderIntent : undefined;
+				const served = assetResponse(asset.mimeType, renderIntent);
+				// T3 0.1.14: an inline page opened fullscreen (`?t3-fullscreen`) gets the script that hands Escape back to the app.
+				// T3 serves a page preview's HTML before this, with its own script.
+				const escape = renderIntent === undefined && served.contentType === "text/html; charset=utf-8" && new URL(request.url, "http://bridge").searchParams.has(HTML_RENDER_FULLSCREEN_PARAM);
+				return HttpServerResponse.uint8Array(escape ? Buffer.concat([asset.bytes, Buffer.from(HTML_RENDER_ESCAPE_SCRIPT)]) : asset.bytes, { contentType: served.contentType, headers: served.headers });
 			}),
 		),
 		// The upload route (T3's `AttachmentUpload`): the signed URL is the credential, and the POST body is the file's
