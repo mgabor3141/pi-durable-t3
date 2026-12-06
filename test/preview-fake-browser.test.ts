@@ -175,6 +175,30 @@ describe("a preview tab on a recording browser", () => {
 			await preview.closeAll();
 		}
 	});
+
+	// A person who closes the agent's tab while it loads ends that open, and only that: the browser is not unwell, so it
+	// is not restarted (a restart closes every other thread's tabs). T3 fails such a tab's opening and nothing else.
+	it("a tab closed while the agent's page loads does not restart the browser", async () => {
+		let fail = (_error: Error) => {};
+		const { calls, source } = fakeBrowser(new Promise<void>((_resolve, reject) => (fail = reject)));
+		const preview = new PreviewSessions({ source: { ...source, restart: async (reason) => void calls.push(`restart ${reason}`) } }, nullLogger);
+		try {
+			let tabId = "";
+			preview.subscribe((event) => {
+				if (event.type === "opened") tabId = event.tabId;
+			});
+			const opened = preview.openAgentSession("thread", "http://workspace:3000/").catch((error: Error) => error);
+			while (!calls.includes("goto")) await new Promise((resolve) => setTimeout(resolve, 5));
+			await preview.close({ threadId: ThreadId.make("thread"), tabId });
+			// Chromium fails the navigation of a page that closed.
+			fail(new Error("page.goto: Target page, context or browser has been closed"));
+			expect(await opened).toBeInstanceOf(Error);
+			expect(calls.filter((call) => call.startsWith("restart"))).toEqual([]);
+		} finally {
+			fail(new Error("done"));
+			await preview.closeAll();
+		}
+	});
 });
 
 /** The preview stream's route alone, in process, on port 4840, over the recording browser and a paired client. */

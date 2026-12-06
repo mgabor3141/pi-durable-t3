@@ -819,8 +819,11 @@ export class PreviewSessions {
 				close: () => this.close({ threadId: thread, tabId: snapshot.tabId }),
 			};
 		} catch (error) {
+			// A tab someone closed while it opened failed because of that close, not because the browser is unwell: restarting
+			// it would close every other tab.
+			const closedMeanwhile = tab.closed;
 			await withTimeout(this.closeTab(tab, "agent open failed"), PAGE_OPEN_TIMEOUT_MS, "preview tab close").catch(() => undefined);
-			void this.#discardBrowser("agent preview failed");
+			if (!closedMeanwhile) void this.#discardBrowser("agent preview failed");
 			throw error;
 		}
 	}
