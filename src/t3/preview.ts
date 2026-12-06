@@ -94,10 +94,13 @@ type EventDraft =
 const now = () => new Date().toISOString();
 const keyOf = (threadId: string, tabId: string) => `${threadId}\u0000${tabId}`;
 
+/** A step that did not answer in time: the browser may be unwell, where any other failure has a cause of its own. */
+export class TimeoutError extends Error {}
+
 /** A CDP/Playwright promise can wait forever when a target dies mid-command. Bound every step that crosses that line. */
 export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(() => reject(new Error(`${what} timed out after ${String(ms)} ms`)), ms);
+		const timer = setTimeout(() => reject(new TimeoutError(`${what} timed out after ${String(ms)} ms`)), ms);
 		timer.unref();
 		promise.then(
 			(value) => {
@@ -827,8 +830,8 @@ export class PreviewSessions {
 			};
 		} catch (error) {
 			// A tab someone closed while it opened failed because of that close, not because the browser is unwell: restarting
-			// it would close every other tab.
-			const closedMeanwhile = tab.closed;
+			// it would close every other tab. A step that timed out says the browser hung, closed or not.
+			const closedMeanwhile = tab.closed && !(error instanceof TimeoutError);
 			await withTimeout(this.closeTab(tab, "agent open failed"), PAGE_OPEN_TIMEOUT_MS, "preview tab close").catch(() => undefined);
 			if (!closedMeanwhile) void this.#discardBrowser("agent preview failed");
 			throw error;

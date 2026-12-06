@@ -242,6 +242,30 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
+	// A person who closes a tab stuck because the browser hangs does not make the hang the person's: the open fails by
+	// its own time limit, and the browser is restarted as for any open that timed out.
+	it("a tab closed while a hung browser opens its page still restarts the browser", async () => {
+		const { calls, source } = fakeBrowser(undefined, { newPage: new Promise<void>(() => {}) });
+		const preview = new PreviewSessions({ source: { ...source, restart: async (reason) => void calls.push(`restart ${reason}`) } }, nullLogger);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			let tabId = "";
+			preview.subscribe((event) => {
+				if (event.type === "opened") tabId = event.tabId;
+			});
+			const opened = preview.openAgentSession("thread", "http://workspace:3000/").catch((error: Error) => error);
+			await vi.advanceTimersByTimeAsync(10);
+			expect(calls).toContain("newPage");
+			await preview.close({ threadId: ThreadId.make("thread"), tabId });
+			await vi.advanceTimersByTimeAsync(20_001);
+			expect(((await opened) as Error).message).toBe("preview page timed out after 20000 ms");
+			expect(calls.filter((call) => call.startsWith("restart"))).toEqual(["restart agent preview failed"]);
+		} finally {
+			vi.useRealTimers();
+			await preview.closeAll();
+		}
+	});
+
 	// A tab closed while its page is set up (user agent, viewport) fails the open with the same words as a tab closed
 	// before its page came, not with a TypeError from the CDP session `close()` let go: an agent reads that error.
 	it("a tab closed while its page is being set up fails the open with the closed tab's words", async () => {
