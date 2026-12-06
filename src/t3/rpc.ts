@@ -687,10 +687,11 @@ export function makeRpcLayer(deps: RpcDeps) {
 		"scheduledTasks.getWebhookDelivery": (input) => scheduled(async () => deps.scheduledTasks.getWebhookDelivery(input)),
 		[`orchestration.dispatchCommand`]: dispatch,
 		// T3's command-palette / sidebar thread search, answered from the host's conversations (design.md, replication
-		// rule). The client validates the query (2..200) and limit; `limit` defaults to T3's 50.
+		// rule). The client validates the query (2..200) and limit; `limit` defaults to T3's 50. Since 0.1.14 a client may
+		// limit it to `projectIds`.
 		[`orchestration.searchThreads`]: (input) =>
 			toPromiseEffect(
-				() => bridge.searchThreads(input.query, input.limit ?? 50),
+				() => bridge.searchThreads(input.query, input.limit ?? 50, false, input.projectIds),
 				(message) => new OrchestrationSearchThreadsError({ message }),
 			),
 	};

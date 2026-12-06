@@ -406,8 +406,10 @@ export class Threads {
 	 * document, so a search never names one (design.md, Invariants); archived ones, subagents, side chats and messages an
 	 * agent wrote are not searched, as in T3. `forAgent` (an agent's `thread_search`, this host's tool) searches them all,
 	 * and ranks without the user's palette picks and recent use, which say nothing about what an agent looks for.
+	 * `projectIds` (T3 0.1.14) leaves other projects' threads out before anything is matched, so their stronger matches
+	 * cannot use up the limit.
 	 */
-	async search(query: string, limit: number, forAgent = false): Promise<ThreadSearchMatch[]> {
+	async search(query: string, limit: number, forAgent = false, projectIds?: readonly string[]): Promise<ThreadSearchMatch[]> {
 		const threads = await this.list();
 		const subjects = new Map<string, SearchSubject>();
 		const candidates: SearchCandidate[] = [];
@@ -415,6 +417,7 @@ export class Threads {
 		for (const thread of threads) {
 			// A live thread's read is kept even when this search passes it over: the agent's search reads it next.
 			heads.add(thread.head);
+			if (projectIds !== undefined && !projectIds.includes(thread.projectId)) continue;
 			if (!forAgent && (thread.archivedAt !== undefined || thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)) continue;
 			const read = await this.#searchable(thread);
 			if (read === undefined) continue;

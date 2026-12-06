@@ -74,6 +74,10 @@ it("searches a thread's committed message text and answers T3's shape", async ()
 		expect(match!.snippet).toContain("pangolin");
 		expect(match!.messageCreatedAt, "an ISO timestamp").toMatch(/^\d{4}-\d{2}-\d{2}T/);
 
+		// T3 0.1.14: a client may limit the search to some projects.
+		expect((exitValue(await ws.call("orchestration.searchThreads", { query: "pangolin", projectIds: ["p-alpha"] }), "searchThreads: in p-alpha") as Result).matches.map((m) => m.threadId)).toEqual(["t-search"]);
+		expect((exitValue(await ws.call("orchestration.searchThreads", { query: "pangolin", projectIds: ["p-other"] }), "searchThreads: in another project") as Result).matches).toEqual([]);
+
 		// T3 0.1.9's thread links: the titles (and projects) of the threads named that exist; an unknown id is absent.
 		expect(exitValue(await ws.call("orchestration.getThreadTitles", { threadIds: ["t-search", "t-nothing", "t-unknown"] }), "getThreadTitles")).toEqual({ "t-search": "Search", "t-nothing": "Nothing" });
 		expect(exitValue(await ws.call("orchestration.getThreadLinkMetadata", { threadIds: ["t-search", "t-unknown"] }), "getThreadLinkMetadata")).toEqual({ "t-search": { title: "Search", projectId: "p-alpha" } });

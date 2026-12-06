@@ -139,6 +139,25 @@ describe("Threads.search", () => {
 		expect(hits[0]!.projectId).toBe("one");
 	});
 
+	it("T3 0.1.14: limited to projectIds when given, before the limit cuts; an empty list matches nothing", async () => {
+		const { threads, harness, model } = await makeThreads({ projects: [{ id: "one" }, { id: "other" }] });
+		const create = createNamed(threads, harness, model);
+		const send = async (threadId: string, projectId: string) => {
+			const thread = await create({ threadId, projectId });
+			model.respond(fauxAssistantMessage("ok"));
+			await threads.submit({ threadId, conversationId: thread.head, requestId: `r-${threadId}`, message: "plover" }, undefined);
+			await idle(harness, thread.head);
+		};
+		await send("recent", "one");
+		for (const index of [0, 1, 2]) await send(`other-${index}`, "other");
+		// Without the scope the other project's newer matches fill the limit.
+		const unscoped = await threads.search("plover", 3);
+		expect(unscoped).toHaveLength(3);
+		expect(unscoped.map((hit) => hit.threadId)).not.toContain("recent");
+		expect((await threads.search("plover", 3, false, ["one"])).map((hit) => hit.threadId)).toEqual(["recent"]);
+		expect(await threads.search("plover", 3, false, [])).toEqual([]);
+	});
+
 	it("a deleted thread is never returned", async () => {
 		const { threads, harness, model } = await makeThreads();
 		const create = createNamed(threads, harness, model);
