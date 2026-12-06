@@ -283,6 +283,10 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	for (const value of ["December 1", "7", "12/01/2026"]) await expect(orchestration.search({ query: "tea", before: value })).rejects.toThrow(`Not a date: ${value}.`);
 	expect(() => orchestration.list(undefined, { after: "December 1" })).toThrow("Not a date: December 1.");
 	// A query is a scan of every text for each word, on the host's only thread: a long one is refused (review 2, C).
+	// Words under three letters alone are refused, not answered with nothing; in quotes they are searched as written.
+	const short = "Every word of the query is under three letters: add a longer word, or put the words in quotes to find them as written.";
+	for (const query of ["CI", "ci cd", "v2 a"]) await expect(orchestration.search({ query })).rejects.toThrow(short);
+	expect(await orchestration.search({ query: '"ci cd"' })).toEqual({ matches: [], more: false });
 	const tooLong = "The query is too long: at most 64 words (no more than 16 of them under three letters) and 1,000 characters.";
 	// Words under three letters cost the most: at most 16 (review 3, F1).
 	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => "a").join(" ")}` })).rejects.toThrow(tooLong);

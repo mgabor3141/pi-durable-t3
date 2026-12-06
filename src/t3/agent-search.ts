@@ -61,6 +61,13 @@ export const QUERY_CHARS = 1_000;
  * it grades, and "a" is everywhere (63 of them took 5 s on 5.4 M characters). */
 export const QUERY_SHORT_WORDS = 16;
 
+/** A query of words under three letters only, not in quotes: T3 searches such a query for nothing (its index cannot),
+ * which an agent would read as "not found". In quotes T3's matcher finds them as written, whole words together. */
+export function onlyShortWords(query: string): boolean {
+	const tokens = messageSearchTokens(query);
+	return tokens.long.length === 0 && tokens.short.length > 0 && !tokens.exact;
+}
+
 /** How many of `query`'s words are under three letters, as T3's matcher tells them (two CJK characters are a word). */
 export const shortWords = (query: string): number => messageSearchTokens(query).short.length;
 
@@ -100,7 +107,8 @@ export interface AgentSearchFilter {
  * `threadId`, that thread's rows from `offset` on, oldest first. `more` when some are left. */
 export function searchForAgent(candidates: readonly Candidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
 	const tokens = messageSearchTokens(query);
-	if (tokens.long.length === 0) return { matches: [], more: false };
+	// Words under three letters alone are searched only in quotes, as written (`onlyShortWords`).
+	if (tokens.long.length === 0 && !(tokens.exact && tokens.words.length > 0)) return { matches: [], more: false };
 	// `words`: how many of the query's words the entry holds.
 	type Hit = { readonly row: Candidate; readonly quality: number; readonly words: number; readonly snippet: string };
 	const { threadId, after, before, kinds } = options;

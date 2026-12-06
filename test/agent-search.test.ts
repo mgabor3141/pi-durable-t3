@@ -183,4 +183,14 @@ describe("an agent's search", () => {
 		expect(whole[3], "the any-word rows after the every-word ones").toBe(`t#${one[3]!.entryId}`);
 		for (const limit of [1, 2, 3]) expect(pageAll(one, limit, { threadId: "t" }), `one thread, limit ${limit}`).toEqual(whole);
 	});
+
+	it("words under three letters in quotes are found as written, whole words together; one alone where a word starts with it", () => {
+		const ci = c({ threadId: "ci", text: "the CI CD pipeline failed" });
+		const apart = c({ threadId: "apart", text: "CI is green, CD is not" });
+		const inside = c({ threadId: "inside", text: "decide on cicd" });
+		expect(search([ci, apart, inside], '"ci cd"').matches.map((match) => match.threadId)).toEqual(["ci"]);
+		// T3's matcher: a short word only narrows, so one alone in quotes is found where a word starts with it.
+		expect(search([ci, apart, inside], '"ci"').matches.map((match) => match.threadId).toSorted()).toEqual(["apart", "ci", "inside"]);
+		expect(search([ci, apart, inside], "ci cd").matches).toEqual([]);
+	});
 });
