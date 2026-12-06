@@ -51,6 +51,8 @@ export interface AgentSearchMatch {
 const HIT_LIMIT = 2000;
 /** The rows one thread shows. */
 const THREAD_ROWS = 3;
+/** The most words the any-word pass looks for: a pasted paragraph would otherwise scan every text once a word. */
+const ANY_WORDS = 16;
 
 /** One of an answer's tool calls, which only an agent's search looks in: its tool's name and its arguments. */
 export interface CallCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {
@@ -103,10 +105,14 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 			.sort((left, right) => right.words - left.words || newest(left, right))
 			.slice(0, HIT_LIMIT)
 			.map(({ row, quality, words, offset }) => ({ row, quality, words, snippet: buildSearchSnippet(row.text, offset) }));
+	// Each word is a scan of every kept text: a word once, and the longest `ANY_WORDS` (the most telling), in the
+	// order typed among words of one length.
+	const distinct = [...new Set(tokens.long)];
+	const anyWords = distinct.toSorted((left, right) => Array.from(right).length - Array.from(left).length).slice(0, ANY_WORDS);
 	const every = messageMatcher(query);
 	const found = pass((text) => {
 		const match = every(text);
-		return match === null ? null : { ...match, words: tokens.long.length };
+		return match === null ? null : { ...match, words: distinct.length };
 	});
 	// Too little with every word: entries with some of the words follow, more words first. Not for "words in quotes".
 	// Counted as shown, rows with one snippet as one; a page that is just full also asks, so `more` is true when a
@@ -116,8 +122,8 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 		const snippets = new Set(hits.map((hit) => hit.snippet));
 		return threadId === undefined ? new Set(hits.filter((hit) => snippets.delete(hit.snippet)).map((hit) => hit.row.threadId)).size : snippets.size;
 	};
-	if (!tokens.exact && tokens.long.length > 1 && shown(found) <= enough) {
-		const each = tokens.long.map((word) => messageMatcher(word));
+	if (!tokens.exact && distinct.length > 1 && shown(found) <= enough) {
+		const each = anyWords.map((word) => messageMatcher(word));
 		// Not the entries the first pass returned. One that pass passed over may hold every word all the same: T3's
 		// matcher also wants each short word to start a word, and keeps a quote as part of its word.
 		const taken = new Set(found.map((hit) => hit.row));

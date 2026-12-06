@@ -127,4 +127,14 @@ describe("an agent's search", () => {
 		const repeated = [c({ threadId: "r1", text: "tea and cake" }), c({ threadId: "r2", text: "tea and cake" }), c({ threadId: "r3", text: "cake with tea" })];
 		expect(pages([...repeated, ...some], 2)).toHaveLength(4);
 	});
+
+	it("the any-word pass counts a word once, and looks for the 16 longest", () => {
+		const tea = c({ threadId: "tea", text: "green tea" });
+		const coffee = c({ threadId: "coffee", text: "black coffee" });
+		// "tea" typed three times is one word: neither entry has more of the words, so the newer comes first.
+		expect(search([tea, coffee], "tea tea tea coffee").matches.map((match) => match.threadId)).toEqual(["coffee", "tea"]);
+		const long = Array.from({ length: 15 }, (_, n) => `longword${String.fromCharCode(97 + n)}`).join(" ");
+		// 17 words: the shortest, "tea", is left out.
+		expect(search([tea, coffee], `${long} tea coffee`).matches.map((match) => match.threadId)).toEqual(["coffee"]);
+	});
 });
