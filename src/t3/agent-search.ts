@@ -53,6 +53,10 @@ const HIT_LIMIT = 2000;
 const THREAD_ROWS = 3;
 /** The most words the any-word pass looks for: a pasted paragraph would otherwise scan every text once a word. */
 const ANY_WORDS = 16;
+/** The longest query searched. The every-word pass is T3's matcher on the query as typed, a scan of every text for each
+ * word, a repeated one too (leaving repeats out changes T3's grades), on the host's only thread. */
+export const QUERY_WORDS = 64;
+export const QUERY_CHARS = 1_000;
 
 /** One of an answer's tool calls, which only an agent's search looks in: its tool's name and its arguments. */
 export interface CallCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {

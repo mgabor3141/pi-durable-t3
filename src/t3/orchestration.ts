@@ -39,7 +39,7 @@ import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
 import { awaitsChildren, exchanges, isActiveIn, isActiveRun, isActiveShell, isBusy, type Report, report, settledReport, takesSteer, type Verdict, worstVerdict } from "./reports.ts";
 import { subagentThreadTitle } from "./child-title.ts";
-import type { SearchKind } from "./agent-search.ts";
+import { QUERY_CHARS, QUERY_WORDS, type SearchKind } from "./agent-search.ts";
 import { messageOf } from "../host-errors.ts";
 
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
@@ -610,6 +610,7 @@ export class Orchestration {
 	 * `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
 	async search(input: { readonly query: string; readonly threadId?: string; readonly after?: string; readonly before?: string; readonly kinds?: readonly SearchKind[]; readonly limit?: number; readonly offset?: number }) {
 		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) throw new ThreadToolError(`No thread ${input.threadId}.`);
+		if (input.query.length > QUERY_CHARS || input.query.split(/\s+/).filter((word) => word !== "").length > QUERY_WORDS) throw new ThreadToolError(`The query is too long: at most ${QUERY_WORDS} words and ${QUERY_CHARS.toLocaleString("en")} characters.`);
 		const [after, before] = [dateOf(input.after), dateOf(input.before)];
 		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
 		const found = await this.#bridge.searchForAgent(input.query, {
