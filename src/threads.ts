@@ -250,7 +250,7 @@ export class Threads {
 		this.#env = deps.env;
 		this.#context = deps.context ?? BACKGROUND_CONTEXT;
 		this.#onWarn = deps.onWarn ?? (() => {});
-		this.queue = new ThreadQueue({ harness: deps.harness, thread: (threadId) => this.thread(threadId), watermark: (threadId) => this.watermark(threadId), draft: (input) => this.draft(input), submitted: (input) => this.submitted(input), compact: (threadId, guidance, messageId) => this.compact(threadId, guidance, messageId), reload: (threadId, messageId) => this.reload(threadId, messageId) });
+		this.queue = new ThreadQueue({ harness: deps.harness, thread: (threadId) => this.thread(threadId), live: (tx, threadId) => this.live(tx, threadId), watermark: (threadId) => this.watermark(threadId), draft: (input) => this.draft(input), submitted: (input) => this.submitted(input), compact: (threadId, guidance, messageId) => this.compact(threadId, guidance, messageId), reload: (threadId, messageId) => this.reload(threadId, messageId) });
 	}
 
 	/** The integrator's Harness; the bridge reads and watches conversation views through it. */
@@ -480,6 +480,12 @@ export class Threads {
 
 	async thread(threadId: string): Promise<Thread | undefined> {
 		return (await this.list()).find((candidate) => candidate.threadId === threadId);
+	}
+
+	/** Refuse a thread that is not live (the typed not-found), in the commit `tx` that admits a message to it: a removal
+	 * that committed first wins, as T3's thread lock never lets a delete and a message interleave. */
+	async live(tx: Tx, threadId: string): Promise<void> {
+		await new Writes(tx).live(threadId);
 	}
 
 	/** A new record; `lineage` defaults to a root thread of its own. */

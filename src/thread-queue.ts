@@ -2,7 +2,7 @@
 // them (remove, edit, send now, promote to a steer), Stop, and "send now" ahead of the queue. Every message is
 // submitted with `onAbort: "keep"` (`Threads.draft`), so Stop's abort leaves the queue where it is.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
+import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, type LiveState, type SubmissionDraft, type SubmissionId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { hostError } from "./host-errors.ts";
@@ -31,6 +31,7 @@ export function takeQueued(items: InboxItem[]): InboxItem[] {
 type QueueHost = {
 	readonly harness: Harness;
 	thread(threadId: string): Promise<Thread | undefined>;
+	live(tx: Tx, threadId: string): Promise<void>;
 	watermark(threadId: string): Promise<void>;
 	draft(input: MessageInput): SubmissionDraft;
 	submitted(input: MessageInput): Promise<void>;
