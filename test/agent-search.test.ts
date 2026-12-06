@@ -210,4 +210,14 @@ describe("an agent's search", () => {
 		expect(threads("“connection refused” postgres")).toEqual(["hit"]);
 		expect(threads('"earl grey" hot', [c({ threadId: "tea", text: "Earl Grey, hot" }), c({ threadId: "cold", text: "grey earl, hot" })])).toEqual(["tea"]);
 	});
+
+	it("punctuation touching the quotes goes with the phrase (review 4, R1)", () => {
+		const hit = c({ threadId: "hit", text: "postgres error: Connection refused on 5432" });
+		const other = c({ threadId: "other", text: "redis error: connection refused" });
+		const threads = (query: string) => search([hit, other], query).matches.map((match) => match.threadId);
+		for (const query of ['"connection refused", postgres', '("connection refused") postgres', "postgres (“connection refused”)"]) expect(threads(query), query).toEqual(["hit"]);
+		// "error:" is a word of its own, held by both; the full stop goes with the phrase.
+		expect(threads('postgres error: "connection refused".')[0]).toBe("hit");
+		expect(search([c({ threadId: "json", text: 'got {"error": "timeout"} back' })], '{"error":"timeout"}').matches.map((match) => match.threadId)).toEqual(["json"]);
+	});
 });

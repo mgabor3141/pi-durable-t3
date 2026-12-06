@@ -69,7 +69,9 @@ export function queryParts(query: string): { readonly phrases: readonly string[]
 	// T3's double quotes, curly ones too (`isExactQuery`). One phrase and nothing else is T3's own exact query.
 	if (/^["“”][^"“”]*["“”]$/.test(query.trim())) return { phrases: [], words: query };
 	const phrases: string[] = [];
-	const words = query.replace(/["“”]([^"“”]*)["“”]/g, (_quoted, phrase: string) => {
+	// Punctuation touching the quotes goes with the phrase ("…", or ("…") or "…".): left behind it would be a word
+	// every hit must hold.
+	const words = query.replace(/[^\s\p{L}\p{N}"“”]*["“”]([^"“”]*)["“”][^\s\p{L}\p{N}"“”]*/gu, (_quoted, phrase: string) => {
 		if (phrase.trim() !== "") phrases.push(phrase.trim());
 		return " ";
 	});
