@@ -317,6 +317,10 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	// Words under three letters cost the most: at most 16 (review 3, F1).
 	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => "a").join(" ")}` })).rejects.toThrow(tooLong);
 	expect(await orchestration.search({ query: `which ${Array.from({ length: 16 }, () => "a").join(" ")}` })).toEqual({ matches: [], more: false });
+	// Inside quotes too (review 4, R2): each "a" is a phrase of one short word.
+	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => '"a"').join(" ")}` })).rejects.toThrow(tooLong);
+	await expect(orchestration.search({ query: `which "${Array.from({ length: 17 }, () => "a").join(" ")}"` })).rejects.toThrow(tooLong);
+	expect(await orchestration.search({ query: `which ${Array.from({ length: 16 }, () => '"a"').join(" ")}` })).toEqual({ matches: [], more: false });
 	await expect(orchestration.search({ query: Array.from({ length: 65 }, () => "which").join(" ") })).rejects.toThrow(tooLong);
 	await expect(orchestration.search({ query: "x".repeat(1_001) })).rejects.toThrow(tooLong);
 	expect(await orchestration.search({ query: Array.from({ length: 64 }, () => "which").join("  ") })).toEqual({ matches: [], more: false });

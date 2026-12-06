@@ -86,8 +86,12 @@ export function onlyShortWords(query: string): boolean {
 	return phrases.length === 0 && tokens.long.length === 0 && tokens.short.length > 0 && !tokens.exact;
 }
 
-/** How many of `query`'s words are under three letters, as T3's matcher tells them (two CJK characters are a word). */
-export const shortWords = (query: string): number => messageSearchTokens(query).short.length;
+/** How many of `query`'s words are under three letters, as T3's matcher tells them (two CJK characters are a word),
+ * inside quotes too: `"a"` is a phrase of one short word, and as costly. */
+export function shortWords(query: string): number {
+	const { phrases, words } = queryParts(query);
+	return [words, ...phrases].reduce((count, part) => count + messageSearchTokens(part).short.length, 0);
+}
 
 /** One of an answer's tool calls, which only an agent's search looks in: its tool's name and its arguments. */
 export interface CallCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {
