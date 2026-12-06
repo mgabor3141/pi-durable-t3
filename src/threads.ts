@@ -136,11 +136,31 @@ async function configureNewConversation(tx: Tx, agent: Awaited<ReturnType<Conver
 /**
  * A thread works where its head's `cwd` says, and a fork starts with the agent its parent had at the fork entry: a fork
  * of an entry from before a move (T3's `thread.workspace.move`) would go back to the folder the thread left. It takes
- * the folder of `from`, the thread's head, as T3's undo and fork keep the thread's workspace.
+ * the folder of `from`, the thread's head, as T3's undo and fork keep the thread's workspace. True when it changed the
+ * folder: the prompt the fork shows names the old one, and is then rendered afresh (`Threads.#renderPromptAfresh`).
  */
-async function keepFolder(tx: Tx, conversationId: ConversationId, from: ConversationId): Promise<void> {
+async function keepFolder(tx: Tx, conversationId: ConversationId, from: ConversationId): Promise<boolean> {
 	const cwd = (await tx.doc(AgentDoc, from)).cwd;
-	if (cwd !== undefined && (await tx.doc(AgentDoc, conversationId)).cwd !== cwd) await configure(tx, conversationId, { cwd });
+	if (cwd === undefined || (await tx.doc(AgentDoc, conversationId)).cwd === cwd) return false;
+	await configure(tx, conversationId, { cwd });
+	return true;
+}
+
+/** The system entry `/reload` writes: every shown section removed, so the next request renders the prompt afresh. */
+function sectionsRemoved(shown: readonly string[]) {
+	return { kind: "pi.system", model: [{ role: "system" as const, content: "", sections: Object.fromEntries(shown.map((key) => [key, null])), timestamp: Date.now() }] };
+}
+
+/** A `sectionsRemoved` entry: a system message that only removes sections. */
+function removesSectionsOnly(entry: { readonly kind: string; readonly model?: readonly unknown[] }): boolean {
+	return (
+		entry.kind === "pi.system" &&
+		(entry.model ?? []).length > 0 &&
+		(entry.model ?? []).every((message) => {
+			const sections = (message as { sections?: Record<string, unknown> }).sections;
+			return sections !== undefined && Object.values(sections).every((value) => value === null);
+		})
+	);
 }
 
 /** Whether a conversation owes a turn right now: a run in progress or an input queued behind a failed one. */
@@ -626,12 +646,20 @@ export class Threads {
 	 * one that owes a turn, and a project that is gone (checked in the commit, as a create's is).
 	 */
 	async moveWorkspace(input: { readonly threadId: string; readonly projectId: string; readonly cwd: string; readonly expectedProjectId: string }): Promise<void> {
+		const { conversationId: head } = await this.#headOf(input.threadId);
+		const conversation = await this.#harness.conversation(head, BACKGROUND_CONTEXT);
+		if (conversation === undefined) throw hostError("unknown_thread", `no such conversation: ${input.threadId}`);
+		const shown = shownPromptSections(await conversation.context(BACKGROUND_CONTEXT));
 		await this.#commit(async (tx, writes) => {
 			const record = await writes.live(input.threadId);
-			if (record.projectId !== input.expectedProjectId) throw hostError("workspace_changed", "The thread's workspace changed. Try again.");
-			if (await owedIn(tx, record.head as ConversationId)) throw hostError("turn_running", "Finish or stop the thread's current work before moving it.");
+			if (record.projectId !== input.expectedProjectId || record.head !== head) throw hostError("workspace_changed", "The thread's workspace changed. Try again.");
+			if (await owedIn(tx, head)) throw hostError("turn_running", "Finish or stop the thread's current work before moving it.");
 			if (!(await projectsInCommit(tx)).some((project) => project.id === input.projectId)) throw hostError("unknown_project", "The destination project is unavailable.");
-			await configure(tx, record.head as ConversationId, { cwd: input.cwd });
+			// T3 detaches the thread's provider sessions, so its next turn starts with a fresh prompt. Here the prompt the
+			// thread shows is removed, as `/reload` removes it: a host that keeps its prompt fixed (claw) would otherwise go on
+			// telling the agent the old folder. One full prompt, uncached, per move.
+			if ((await tx.doc(AgentDoc, head)).cwd !== input.cwd && shown.length > 0) await tx.appendEntry(head, sectionsRemoved(shown));
+			await configure(tx, head, { cwd: input.cwd });
 			if (record.projectId === input.projectId) return;
 			record.projectId = input.projectId;
 			await writes.putRecord(record);
@@ -1164,7 +1192,8 @@ export class Threads {
 		const before = await head.entries({ maxEntryId: (target.id - 1) as EntryId, order: "descending" }, 1, undefined, BACKGROUND_CONTEXT);
 		const forkAt: number | undefined = before.items[0]?.id;
 		const headAgent = forkAt === undefined ? await head.agent(BACKGROUND_CONTEXT) : undefined;
-		return this.#commit(async (tx, writes) => {
+		let moved = false;
+		const forked = await this.#commit(async (tx, writes) => {
 			const thread = await writes.record(input.threadId);
 			const applied = thread?.undos.find((undo) => undo.requestId === input.requestId);
 			if (applied !== undefined) return applied.head;
@@ -1188,7 +1217,7 @@ export class Threads {
 				await writes.putRecord(thread);
 				return fork.id;
 			}
-			await keepFolder(tx, fork.id, thread.head as ConversationId);
+			moved = await keepFolder(tx, fork.id, thread.head as ConversationId);
 			if (thread.head === input.expectedHead) {
 				// Move this thread's head to the fork — unless a turn is owed on it, then roll the fork back.
 				if (await owedIn(tx, expectedHead)) throw hostError("turn_running", "a turn is running");
@@ -1212,6 +1241,8 @@ export class Threads {
 			await writes.putRecord(thread);
 			return fork.id;
 		});
+		if (moved) await this.#renderPromptAfresh(forked);
+		return forked;
 	}
 
 	/**
@@ -1223,14 +1254,17 @@ export class Threads {
 	async redo(input: { readonly threadId: string; readonly expectedHead: number }): Promise<number> {
 		const head = await this.#harness.conversation(input.expectedHead as ConversationId, BACKGROUND_CONTEXT);
 		if (head === undefined) throw hostError("unknown_thread", `no such conversation: ${input.expectedHead}`);
-		const newest = (await head.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id ?? null;
-		return this.#commit(async (tx, writes) => {
+		// The prompt removal a move, or an undo past one, writes (`sectionsRemoved`) is not the thread going on.
+		const recent = (await head.entries({ order: "descending" }, 5, undefined, BACKGROUND_CONTEXT)).items as unknown as readonly import("./t3/model-types.ts").EntryRecord[];
+		const newest = recent.find((entry) => !removesSectionsOnly(entry))?.id ?? null;
+		let moved = false;
+		const back = await this.#commit(async (tx, writes) => {
 			const thread = await writes.live(input.threadId);
 			const undo = thread.undos.findLast((candidate) => candidate.redone !== true && candidate.head === thread.head);
 			if (thread.head !== input.expectedHead || undo === undefined || undo.at === undefined) throw hostError("nothing_to_redo", "there is no undo to take back");
 			if (newest !== undo.at) throw hostError("nothing_to_redo", "the thread has gone on since the undo");
 			if (await owedIn(tx, input.expectedHead as ConversationId)) throw hostError("turn_running", "a turn is running");
-			await keepFolder(tx, undo.from as ConversationId, thread.head as ConversationId);
+			moved = await keepFolder(tx, undo.from as ConversationId, thread.head as ConversationId);
 			undo.redone = true;
 			thread.head = undo.from;
 			await writes.putRecord(thread);
@@ -1239,6 +1273,8 @@ export class Threads {
 			await writes.putDirectory(directory);
 			return undo.from;
 		});
+		if (moved) await this.#renderPromptAfresh(back);
+		return back;
 	}
 
 	/**
@@ -1295,12 +1331,13 @@ export class Threads {
 	 * (`not_rewindable`) and while a turn is owed (`turn_running`).
 	 */
 	async moveTo(input: { readonly threadId: string; readonly expectedHead: number; readonly conversation: number; readonly entryId: number; readonly requestId: string }): Promise<number> {
-		return this.#commit(async (tx, writes) => {
+		let moved = false;
+		const stepped = await this.#commit(async (tx, writes) => {
 			const thread = await writes.live(input.threadId);
 			if (thread.head !== input.expectedHead) throw hostError("not_rewindable", "the thread has moved on");
 			if (await owedIn(tx, input.expectedHead as ConversationId)) throw hostError("turn_running", "a turn is running");
 			const fork = await tx.forkConversation(input.conversation as ConversationId, input.entryId as EntryId, { ownership: { kind: "ownerless" } });
-			await keepFolder(tx, fork.id, thread.head as ConversationId);
+			moved = await keepFolder(tx, fork.id, thread.head as ConversationId);
 			thread.head = fork.id;
 			thread.undos = [...thread.undos, { requestId: input.requestId, head: fork.id, from: input.expectedHead, at: input.entryId }].slice(-MAX_UNDOS);
 			await writes.putRecord(thread);
@@ -1309,6 +1346,8 @@ export class Threads {
 			await writes.putDirectory(directory);
 			return fork.id;
 		});
+		if (moved) await this.#renderPromptAfresh(stepped);
+		return stepped;
 	}
 
 	/**
@@ -1339,7 +1378,8 @@ export class Threads {
 			if (head === undefined) throw hostError("unknown_thread", `no such thread: ${input.sourceThreadId}`);
 			sourceAgent = await head.agent(BACKGROUND_CONTEXT);
 		}
-		return this.#commit(async (tx, writes) => {
+		let moved = false;
+		const created = await this.#commit(async (tx, writes) => {
 			const existing = await writes.record(input.targetThreadId);
 			if (existing !== undefined) {
 				if (existing.deletedAt !== null) throw hostError("unknown_thread", `thread ${input.targetThreadId} was deleted`);
@@ -1350,7 +1390,7 @@ export class Threads {
 				input.entryId === undefined
 					? await configureNewConversation(tx, sourceAgent!)
 					: await tx.forkConversation((input.conversation ?? source.head) as ConversationId, input.entryId as EntryId, { ownership: { kind: "ownerless" } });
-			await keepFolder(tx, fork.id, source.head as ConversationId);
+			moved = await keepFolder(tx, fork.id, source.head as ConversationId);
 			const projectId = await this.#projectForConversation(tx, fork.id);
 			if (projectId === undefined) throw hostError("unknown_project", `the fork of ${input.sourceThreadId} matches no registered project`);
 			// T3's `ThreadForkService`: the source's title with " fork" unless one is named, the source's root, and the run
@@ -1384,6 +1424,20 @@ export class Threads {
 			await this.#addThread(writes, record);
 			return record;
 		});
+		if (moved) await this.#renderPromptAfresh(created.head);
+		return created;
+	}
+
+	/**
+	 * After a conversation was given the folder its thread moved to (`keepFolder`): remove the prompt it shows, as
+	 * `/reload` does, so its next request names the new folder. After the commit, which made the conversation: no
+	 * handle reads it before. A crash in between leaves the old prompt until a `/reload`.
+	 */
+	async #renderPromptAfresh(conversationId: number): Promise<void> {
+		const conversation = await this.#harness.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT);
+		if (conversation === undefined) return;
+		const shown = shownPromptSections(await conversation.context(BACKGROUND_CONTEXT));
+		if (shown.length > 0) await conversation.submit({ type: "write", entry: sectionsRemoved(shown) }, BACKGROUND_CONTEXT);
 	}
 
 	/**

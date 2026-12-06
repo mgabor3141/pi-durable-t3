@@ -23,8 +23,9 @@ type ShellItem = { kind: string; thread?: { id?: string; projectId?: string; wor
 type Projection = { thread: { projectId: string; worktreePath: string | null }; runs: { status: string }[] };
 
 it("moves a thread to another project and to No project over the wire, with its next turn, its tasks and T3's refusals", { timeout: 90_000 }, async () => {
-	// The agent's `cwd` section, as an integrator's prompt has one (claw's, the example's): what the next turn is told.
-	const cwdSection = defineExtension({ name: "cwd-section", sections: [section("cwd", (input) => input.env?.cwd)] });
+	// The agent's `cwd` section, kept as the thread shows it once shown, as claw's fixed prompt keeps it: what the next
+	// turn is told.
+	const cwdSection = defineExtension({ name: "cwd-section", sections: [section("cwd", (input) => input.shown.cwd ?? `<cwd>\n${input.env?.cwd}\n</cwd>`, { tag: false })] });
 	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }], coding: true, extensions: [cwdSection] });
 	const alpha = f.projects[0]!.cwd;
 	const beta = f.projects[1]!.cwd;
@@ -108,7 +109,8 @@ it("moves a thread to another project and to No project over the wire, with its 
 	};
 	expect(await boundTo("beta"), "the bound task follows its thread").toBe("beta");
 	expect(tasks().find((entry) => entry.id === loose.task.id)?.projectId, "a task not bound to it stays").toBe("alpha");
-	// The cwd section changed, so pi-durable places it after the message, as a system entry: the request ends with it.
+	// The move removed the prompt the thread showed (as `/reload` does), so the request renders it afresh after the
+	// message, as a system entry: the request ends with it.
 	let told = "";
 	f.model.respond(
 		(context) => {

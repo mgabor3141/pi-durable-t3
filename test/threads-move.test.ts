@@ -1,11 +1,12 @@
 // The threads layer's half of a move to another project (T3's `thread.workspace.move`): the thread's project and its
 // head's `cwd` change in one commit. A fork starts with the agent its parent had at the fork entry, so without more an
 // undo, a redo, a step back in the tree or a fork made after a move would run in the folder the thread left; T3 keeps
-// the thread's workspace through all of them, and so does this host.
+// the thread's workspace through all of them, and so does this host. A host that keeps its prompt fixed (claw) is told
+// the new folder too: the move removes the prompt the thread shows, as T3 drops the thread's provider session.
 import { expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { UserEntry } from "@earendil-works/pi-durable";
+import { defineExtension, section, UserEntry } from "@earendil-works/pi-durable";
 import { conversation, createNamed, firstUserEntry, idle, makeThreads } from "./threads-harness.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -51,4 +52,61 @@ it("an undo, a redo, a step back in the tree and a fork made after a move keep t
 	// The commit refuses a thread that is no longer where the caller saw it.
 	await expect(threads.moveWorkspace({ threadId: "t", projectId: "alpha", cwd: f.projects[0]!.cwd, expectedProjectId: "alpha" })).rejects.toThrow("The thread's workspace changed. Try again.");
 	await expect(threads.moveWorkspace({ threadId: "t", projectId: "gone", cwd: beta, expectedProjectId: "beta" })).rejects.toThrow("The destination project is unavailable.");
+});
+
+/** A `cwd` section kept as the thread shows it, as claw's fixed prompt keeps every section: rendered only when the
+ * thread shows none (a new thread, `/reload`, a compaction). */
+const fixedCwd = defineExtension({ name: "fixed-cwd", sections: [section("cwd", (input) => input.shown.cwd ?? `<cwd>\n${input.env?.cwd}\n</cwd>`, { tag: false })] });
+
+it("a thread whose prompt is kept fixed is told its new folder after a move, and after an undo, a redo, a step back or a fork past it", { timeout: 60_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }], coding: true, extensions: [fixedCwd] });
+	const { threads, harness, model } = f;
+	const [alpha, beta] = [f.projects[0]!.cwd, f.projects[1]!.cwd];
+	let told: string | undefined;
+	const turn = async (threadId: string, text: string) => {
+		const head = (await threads.thread(threadId))!.head;
+		model.respond((context) => {
+			// The `cwd` the request's prompt says: the newest system message that sets it.
+			told = (context.messages.findLast((message) => (message as { sections?: Record<string, string | null> }).sections?.cwd != null) as { sections: { cwd: string } } | undefined)?.sections.cwd;
+			return fauxAssistantMessage(`answer to ${text}`);
+		});
+		await threads.submit({ threadId, conversationId: head, requestId: `${threadId}-${text}`, message: text }, undefined);
+		await idle(harness, head);
+	};
+	const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "alpha" });
+	await turn("t", "one");
+	expect(told).toBe(`<cwd>\n${alpha}\n</cwd>`);
+	await turn("t", "two");
+	const entries = (await (await conversation(harness, t.head)).context(ctx)).entries;
+	const second = entries.findLast((entry) => entry.kind === UserEntry.kind)!.id as number;
+	// The end of the first turn: its prompt is written after its message, so a fork here shows it.
+	const endOfOne = entries.findLast((entry) => entry.id < second)!.id as number;
+
+	await threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: beta, expectedProjectId: "alpha" });
+	await turn("t", "three");
+	expect(told, "the move's next request").toBe(`<cwd>\n${beta}\n</cwd>`);
+
+	// An undo to before the move: the fork showed the old prompt, and is told the new folder.
+	// A redo after a move made after an undo: the conversation the undo left is told the folder too. The prompt removal
+	// the undo wrote is not the thread going on, so the undo can still be taken back.
+	const undone = await threads.rewind({ threadId: "t", expectedHead: t.head, entryId: second, requestId: "undo" });
+	await idle(harness, undone);
+	await threads.moveWorkspace({ threadId: "t", projectId: "alpha", cwd: alpha, expectedProjectId: "beta" });
+	await idle(harness, undone);
+	const newest = (await (await conversation(harness, undone)).entries({ order: "descending" }, 1, undefined, ctx)).items[0];
+	expect(newest?.kind, "the undo removed the prompt it showed (the move then had none to remove)").toBe("pi.system");
+	expect(await threads.redo({ threadId: "t", expectedHead: undone })).toBe(t.head);
+	await turn("t", "after redo");
+	expect(told, "after the redo").toBe(`<cwd>\n${alpha}\n</cwd>`);
+	await threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: beta, expectedProjectId: "alpha" });
+	await threads.rewind({ threadId: "t", expectedHead: t.head, entryId: second, requestId: "undo-2" });
+	await turn("t", "after undo");
+	expect(told, "after the undo").toBe(`<cwd>\n${beta}\n</cwd>`);
+	// A step back in the tree to the end of the first turn, and a fork of it.
+	await threads.moveTo({ threadId: "t", expectedHead: (await threads.thread("t"))!.head, conversation: undone, entryId: endOfOne, requestId: "tree" });
+	await turn("t", "after the step back");
+	expect(told, "after the step back").toBe(`<cwd>\n${beta}\n</cwd>`);
+	await threads.fork({ sourceThreadId: "t", targetThreadId: "f", entryId: endOfOne, conversation: t.head });
+	await turn("f", "in the fork");
+	expect(told, "in the fork").toBe(`<cwd>\n${beta}\n</cwd>`);
 });
