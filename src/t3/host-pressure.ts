@@ -31,6 +31,8 @@ export class HostPressureFeed {
 	#timer: NodeJS.Timeout | undefined;
 	/** Bumped when nobody listens any more, so a reading still on its way is dropped. */
 	#round = 0;
+	/** The read on its way, if any: a new round waits for it, so there is one read at a time, as T3 samples. */
+	#reading: Promise<unknown> | undefined;
 
 	constructor(read: ReadHostPressure, log: Logger) {
 		this.#read = read;
@@ -40,7 +42,10 @@ export class HostPressureFeed {
 	/** Listens: the latest pressure, then each change. Returns the unsubscribe. */
 	watch(listener: (pressure: T3HostPressure) => void): () => void {
 		this.#listeners.add(listener);
-		if (this.#listeners.size === 1) void this.#sample(this.#round);
+		if (this.#listeners.size === 1) {
+			const round = this.#round;
+			void (this.#reading ?? Promise.resolve()).then(() => this.#sample(round));
+		}
 		else if (this.#latest !== undefined) listener(this.#latest);
 		return () => {
 			if (!this.#listeners.delete(listener) || this.#listeners.size > 0) return;
@@ -53,15 +58,22 @@ export class HostPressureFeed {
 	}
 
 	async #sample(round: number): Promise<void> {
-		let reading: Omit<T3HostPressure, "severeSince"> | undefined;
-		try {
-			reading = decodeReading(await this.#read());
-		} catch (error) {
-			if (this.#unread === 0) this.#log.warn("host pressure: cannot read", { error: messageOf(error) });
-			this.#unread++;
-		}
+		// A round that ended while this one waited for the read on its way: a later one has started, or none listens.
 		if (round !== this.#round) return;
-		if (reading !== undefined) this.#unread = 0;
+		const reading$ = (async () => decodeReading(await this.#read()))().then(
+			(reading) => ({ reading }),
+			(error: unknown) => ({ error }),
+		);
+		this.#reading = reading$;
+		const outcome = await reading$;
+		this.#reading = undefined;
+		// What a round that ended read is none of the next one's, its failure included.
+		if (round !== this.#round) return;
+		const reading = "reading" in outcome ? outcome.reading : undefined;
+		if ("error" in outcome) {
+			if (this.#unread === 0) this.#log.warn("host pressure: cannot read", { error: messageOf(outcome.error) });
+			this.#unread++;
+		} else this.#unread = 0;
 		const now = Date.now();
 		const sampledBefore = this.#lastSampledAt;
 		this.#lastSampledAt = now;

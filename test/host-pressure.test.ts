@@ -111,6 +111,37 @@ it("logs a reading that fails or is not T3's shape once, keeps the last one, and
 	stop();
 });
 
+it("a watcher that comes while the last round's read is still on its way waits for it, and that read's outcome is not its own", async () => {
+	vi.useFakeTimers({ now: 1_000_000 });
+	let reads = 0;
+	let inFlight = 0;
+	let mostInFlight = 0;
+	const { warnings, log } = recordingLog();
+	const feed = new HostPressureFeed(async () => {
+		const read = ++reads;
+		mostInFlight = Math.max(mostInFlight, ++inFlight);
+		await new Promise((resolve) => setTimeout(resolve, 20_000));
+		inFlight--;
+		// The first read hangs and fails, as a read of a workspace that stopped answering does.
+		if (read === 1) throw new Error("workspace unreachable");
+		return short;
+	}, log);
+	const stop = feed.watch(() => {});
+	await vi.advanceTimersByTimeAsync(1_000);
+	stop();
+	const seen: unknown[] = [];
+	const stopAgain = feed.watch((pressure) => seen.push(pressure));
+	await vi.advanceTimersByTimeAsync(18_000);
+	expect(reads, "the new round waits for the read on its way").toBe(1);
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(reads, "and reads once it has ended").toBe(2);
+	expect(warnings, "a failure of the round that ended is not told").toEqual([]);
+	await vi.advanceTimersByTimeAsync(19_000);
+	expect(mostInFlight, "one read at a time").toBe(1);
+	expect(seen).toEqual([{ ...short, severeSince: { memory: 1_040_000 } }]);
+	stopAgain();
+});
+
 it("advertises hostPressure only when the integrator reads it, and sends hostPressureUpdated to a config stream that asks", async () => {
 	const f = await makeThreads({ projects: [{ id: "p" }] });
 	let reading = calm;
