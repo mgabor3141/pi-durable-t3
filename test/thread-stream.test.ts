@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { expect, it, onTestFinished } from "vitest";
 import { Bridge, type StreamUpdate } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
+import { encodeThreadHistoryCursor } from "@t3tools/t3-server/threadHistoryPaging";
 import { applyOrchestrationV2ProjectionEvent } from "../src/t3/t3-server.ts";
 import { boundedSnapshot, historyPage, snapshotItem, subscriberFilter, type ThreadStreamItem, type ThreadStreamOptions } from "../src/t3/thread-stream.ts";
 import { createNamed, makeThreads, bridgeConfig } from "./threads-harness.ts";
@@ -173,6 +174,18 @@ it("the bounded snapshot stays small on a long thread, and its history pages wal
 		cursor = page.hasMoreHistory ? page.nextCursor : null;
 	}
 	expect(seen, "the pages and the window are the whole timeline, once each, in order").toEqual(stream.projection.visibleTurnItems.map((row) => row.sourceItemId as string));
+});
+
+// T3 0.1.14 (ProjectionStore.ts `getThreadHistoryPage`): the bounded pass is given what lies before the page (its
+// `prefix`), and a page that holds no user turn says whether an earlier user message exists (`hasEarlierUserMessage`).
+it("a history page inside one long turn pages by the turn and says an earlier user message exists", () => {
+	const row = (n: number, item: Record<string, unknown>) => ({ sourceThreadId: "t", sourceItemId: `i${n}`, visibility: "local", item: { id: `i${n}`, ordinal: n, runId: "r1", threadId: "t", ...item } });
+	const rows = [row(0, { type: "user_message", messageId: "m0", createdBy: "user", inputIntent: "turn_start", text: "go", attachments: [] }), ...Array.from({ length: 1100 }, (_, k) => row(k + 1, { type: "assistant_message", text: `step ${k}` }))];
+	const cursor = encodeThreadHistoryCursor({ snapshotSequence: 1, sourceThreadId: "t", sourceItemId: "i1100", position: 1100 });
+	const page = historyPage({ projection: { visibleTurnItems: rows } as never, snapshotSequence: 1, cursor, deferWork: false });
+	expect(page.hasMoreHistory).toBe(true);
+	expect(page.items, "a turn's page, not a screenful of 150").toHaveLength(1000);
+	expect(page).toMatchObject({ hasEarlierUserMessage: true });
 });
 
 // T3's web app restores the reverted prompt once its own projection shows what T3's server streams on a rollback:

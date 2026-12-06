@@ -18,6 +18,7 @@ import {
 	dedupeSnapshotBodies,
 	deferWorkHistoryRows,
 	isConversationHistoryItem,
+	isThreadHistoryHumanUserMessage,
 	isThreadHistoryUserTurn,
 	makeLiveBodyDeduper,
 	missingInterruptRequests,
@@ -366,14 +367,22 @@ export function historyPage(input: {
 			item: projectTurnItemForWire(row.item.deferredWork === undefined ? visible[row.canonicalPosition]!.item : { ...visible[row.canonicalPosition]!.item, deferredWork: row.item.deferredWork }),
 		}));
 	const items = materialize(conversationOnly && hasUserTurns ? page.items.filter((row) => isConversationHistoryItem(row.item)) : page.items);
-	const bounded = selectRecentTimelineWindow({ items, snapshotSequence: input.snapshotSequence, policy: pagePolicy });
+	// T3 0.1.14: the bounded pass is told what lies before the page, so it pages by turns and knows of earlier messages.
+	const beforeStart = items[0]?.position ?? page.items[0]?.canonicalPosition;
+	const beforePage = beforeStart === undefined ? [] : indexed.filter((row) => row.canonicalPosition < beforeStart);
+	const startedRuns = new Set(beforePage.flatMap((row) => (row.item.runId != null && (row.item.type === "user_message" || row.item.type === "notification") ? [row.item.runId as string] : [])));
+	const prefix = workMode === "work" ? undefined : { hasUserTurn: beforePage.some((row) => isThreadHistoryUserTurn(row.item)), hasHumanUserMessage: beforePage.some((row) => isThreadHistoryHumanUserMessage(row.item)), startedRuns };
+	const bounded = selectRecentTimelineWindow({ items, snapshotSequence: input.snapshotSequence, policy: pagePolicy, prefix });
 	const requests = workMode === "work" ? [] : materialize(missingInterruptRequests(indexed, bounded.items));
 	const pageItems = [...requests, ...bounded.items].map((row, position) => ({ ...row, position }));
+	const hasMoreHistory = bounded.hasMoreHistory || page.hasMoreHistory;
+	const hasEarlierUserMessage = workMode === "work" || !hasMoreHistory ? undefined : bounded.hasMoreHistory ? bounded.hasEarlierUserMessage : page.hasEarlierUserMessage;
 	return {
 		snapshotSequence: input.snapshotSequence,
 		items: conversationOnly ? pageItems.filter((row) => isConversationHistoryItem(row.item)) : pageItems,
 		nextCursor: bounded.hasMoreHistory ? bounded.nextCursor : page.nextCursor,
-		hasMoreHistory: bounded.hasMoreHistory || page.hasMoreHistory,
+		hasMoreHistory,
+		...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
 	};
 }
 

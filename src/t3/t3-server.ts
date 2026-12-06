@@ -6,6 +6,7 @@ export {
 	deferWorkHistoryRows,
 	InvalidThreadHistoryCursorError,
 	isConversationHistoryItem,
+	isThreadHistoryHumanUserMessage,
 	isThreadHistoryUserTurn,
 	projectedRowEncodedBytes,
 	missingInterruptRequests,
