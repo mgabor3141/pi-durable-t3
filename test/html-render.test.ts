@@ -12,16 +12,18 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { renderToolOutputType } from "@earendil-works/pi-codemode/declarations";
 import { chromium, type Browser } from "playwright-core";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import type { Threads } from "../src/threads.ts";
+import { attachT3, mintPairingCode } from "../src/bridge.ts";
 import { AuthStore } from "../src/t3/auth.ts";
 import { Attachments } from "../src/t3/attachments.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { assetResponse } from "../src/t3/http.ts";
-import { HtmlPageError, inlineLocalImages, measureHtml, pageSource, preparePublish, previewHtml, rejectViewportHeight } from "../src/t3/html-render.ts";
+import { HtmlPageError, inlineLocalImages, measureHtml, pageSource, preparePublish, PreviewThemes, previewHtml, rejectViewportHeight } from "../src/t3/html-render.ts";
 import { htmlToolsExtension } from "../src/t3/html-tools.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { createNamed, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
+import { connectWs, getJson, pair, waitListening } from "./ws-rpc.ts";
 
 const log: Logger = { info: () => {}, warn: () => {} };
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
@@ -142,6 +144,7 @@ it("html_render keeps the page and shows it in the thread as T3's html_render it
 		attachments,
 		env,
 		context: BACKGROUND_CONTEXT,
+		previewThemes: new PreviewThemes(),
 	});
 	const f = await makeThreads({ projects: [{ id: "p" }], extensions: [extension] });
 	holder.threads = f.threads;
@@ -206,6 +209,7 @@ it("a script's html_render (the way an agent that acts through codemode calls it
 			attachments,
 			env,
 			context: BACKGROUND_CONTEXT,
+			previewThemes: new PreviewThemes(),
 		},
 		{ callers: ["tools"] },
 	);
@@ -238,7 +242,7 @@ it("html_render outside a T3 thread, and a page T3 refuses, answer the agent wit
 	const dir = await scratch();
 	const attachments = new Attachments({ stateDir: join(dir, "state"), signer: new AuthStore(join(dir, "state"), { tokenTtlSeconds: 60 }), env, dir: join(dir, "a"), context: BACKGROUND_CONTEXT });
 	let thread: string | undefined;
-	const extension = htmlToolsExtension({ threads: undefined as never, threadIdOf: async () => thread, attachments, env, context: BACKGROUND_CONTEXT });
+	const extension = htmlToolsExtension({ threads: undefined as never, threadIdOf: async () => thread, attachments, env, context: BACKGROUND_CONTEXT, previewThemes: new PreviewThemes() });
 	const render = (extension as unknown as { tools: { name: string; execute: (args: unknown, api: unknown) => Promise<{ output: { text: string }[]; isError?: boolean }> }[] }).tools.find((tool) => tool.name === "html_render")!;
 	const api = { conversationId: 1, taskId: "1", callId: "c" };
 	expect(await render.execute({ html: "<p>x</p>", title: "x", height: 100 }, api)).toMatchObject({ isError: true, output: [{ text: expect.stringMatching(/not one/) }] });
@@ -249,7 +253,7 @@ it("html_render outside a T3 thread, and a page T3 refuses, answer the agent wit
 });
 
 it("html_render's declaration, which describeTool shows a script, says what its value holds: measured heights are numbers", () => {
-	const extension = htmlToolsExtension({ threads: undefined as never, threadIdOf: async () => undefined, attachments: undefined as never, env, context: BACKGROUND_CONTEXT });
+	const extension = htmlToolsExtension({ threads: undefined as never, threadIdOf: async () => undefined, attachments: undefined as never, env, context: BACKGROUND_CONTEXT, previewThemes: new PreviewThemes() });
 	const render = (extension as unknown as { tools: { name: string; structuredOutputSchema: object }[] }).tools.find((tool) => tool.name === "html_render")!;
 	const declared = renderToolOutputType(render.structuredOutputSchema as never);
 	expect(declared).toContain("heights?: Array<Array<number>>;");
@@ -281,9 +285,10 @@ it("a page is given inline or as an .html file in the environment, exactly one o
 const chrome = process.env["CHROMIUM"];
 const browser: Browser | undefined = chrome === undefined ? undefined : await chromium.launch({ headless: true, executablePath: chrome, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 
+afterAll(() => browser?.close());
+
 describe.skipIf(browser === undefined)("in a browser", () => {
 	it("previews a page: a PNG at the width asked, its content height, its console, and the images it could not inline", { timeout: 60_000 }, async () => {
-		onTestFinished(() => browser?.close());
 		const page = '<!doctype html><html><body style="margin:0"><div style="height:300px">tall</div><script>console.log("hello", 1); console.error("bad")</script><img src="/nope/x.png"></body></html>';
 		const preview = await previewHtml(env, browser!, { html: page, width: 390, appearance: "light" }, BACKGROUND_CONTEXT);
 		expect(preview.width).toBe(390);
@@ -300,5 +305,77 @@ describe.skipIf(browser === undefined)("in a browser", () => {
 		const boxes = `<!doctype html><html><body style="margin:0"><div style="display:flex;flex-wrap:wrap">${'<div style="width:100px;height:50px"></div>'.repeat(40)}</div></body></html>`;
 		const heights = await measureHtml(browser!, boxes);
 		expect(heights).toEqual([320, 375, 430, 520, 640, 728, 860, 1000, 1144].map((width) => [width, Math.ceil(40 / Math.floor(width / 100)) * 50]));
+	});
+});
+
+// T3 0.1.14: a client that shows a thread sends its theme, and html_preview follows it while the client stays.
+const THEME_PORT = 4931;
+const viewerTheme = { appearance: "light" as const, colors: { "--background": "#123456" } };
+
+it("advertises htmlPreviewTheme and keeps a viewer's theme while its subscription stays open", async () => {
+	const themes = new PreviewThemes();
+	const stopFirst = themes.watch("t", viewerTheme);
+	const stopSecond = themes.watch("t", { appearance: "dark", colors: {} });
+	expect(themes.previewTheme("t")).toEqual({ appearance: "dark", colors: {} });
+	stopSecond();
+	expect(themes.previewTheme("t"), "the previous viewer's palette").toEqual(viewerTheme);
+	stopFirst();
+	expect(themes.previewTheme("t")).toBeUndefined();
+
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const stateDir = join(f.root, "t3-state");
+	const t3 = await attachT3(f.harness, { models: f.model.models, stateDir, env: new NodeExecutionEnv({ cwd: f.root }), listen: { host: "127.0.0.1", port: THEME_PORT } });
+	try {
+		expect(await waitListening(THEME_PORT)).toBe(true);
+		const descriptor = await getJson(THEME_PORT, "/.well-known/t3/environment");
+		expect((descriptor.body["capabilities"] as Record<string, unknown>)["htmlPreviewTheme"]).toBe(true);
+		const ws = await connectWs(THEME_PORT, await pair(THEME_PORT, mintPairingCode(stateDir).code));
+		try {
+			const id = await ws.open("subscribeHtmlPreviewTheme", { threadId: "t", theme: viewerTheme });
+			await expect.poll(() => JSON.stringify(ws.chunks(id))).toContain("true");
+			expect(ws.frames().some((frame) => frame._tag === "Exit"), "the stream stays open").toBe(false);
+		} finally {
+			ws.close();
+		}
+	} finally {
+		await t3.close();
+	}
+}, 60_000);
+
+describe.skipIf(browser === undefined)("html_preview in the viewer's theme", () => {
+	it("renders in the theme of the client that shows the thread, its colors over T3's, and dark again once it leaves", { timeout: 60_000 }, async () => {
+		const f = await makeThreads({ projects: [{ id: "p" }] });
+		const thread = await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p" });
+		const stateDir = join(f.root, "t3-state");
+		const t3 = await attachT3(f.harness, {
+			models: f.model.models,
+			stateDir,
+			attachmentsDir: join(f.root, "attachments"),
+			env: new NodeExecutionEnv({ cwd: f.root }),
+			listen: { host: "127.0.0.1", port: THEME_PORT + 1 },
+			preview: { source: { browser: async () => browser!, context: async () => browser!.newContext() } },
+		});
+		try {
+			expect(await waitListening(THEME_PORT + 1)).toBe(true);
+			const tools = (t3.htmlTools() as unknown as { tools: { name: string; execute: (args: unknown, api: unknown) => Promise<{ structuredOutput?: { consoleMessages: { text: string }[] } }> }[] }).tools;
+			const preview = tools.find((tool) => tool.name === "html_preview")!;
+			const page = '<!doctype html><html><body><script>addEventListener("load", () => console.log(matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark", getComputedStyle(document.documentElement).getPropertyValue("--background").trim()))</script></body></html>';
+			const shown = async (args: Record<string, unknown> = {}) => (await preview.execute({ html: page, ...args }, { conversationId: thread.head, taskId: "1", callId: "c" })).structuredOutput?.consoleMessages.map((message) => message.text);
+			const dark = await shown();
+			expect(dark?.[0]).toMatch(/^dark #/);
+			const ws = await connectWs(THEME_PORT + 1, await pair(THEME_PORT + 1, mintPairingCode(stateDir).code));
+			try {
+				const id = await ws.open("subscribeHtmlPreviewTheme", { threadId: "t", theme: viewerTheme });
+				await expect.poll(() => ws.chunks(id).length).toBeGreaterThan(0);
+				expect(await shown()).toEqual(["light #123456"]);
+				// `appearance` overrides the viewer's mode, and then T3's own palette is used.
+				expect(await shown({ appearance: "dark" })).toEqual(dark);
+			} finally {
+				ws.close();
+			}
+			await expect.poll(async () => (await shown())?.[0], { timeout: 10_000 }).toBe(dark?.[0]);
+		} finally {
+			await t3.close();
+		}
 	});
 });

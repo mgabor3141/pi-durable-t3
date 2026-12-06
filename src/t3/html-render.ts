@@ -25,6 +25,7 @@ import {
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
 import { isNetworkPath } from "@t3tools/shared/path";
 import { T3_CODE_DARK_THEME_COLORS, T3_CODE_LIGHT_THEME_COLORS } from "@t3tools/shared/themePalettes";
+import type { HtmlPreviewTheme } from "@t3tools/contracts";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { Context } from "@earendil-works/chord/context";
 import { withTimeout } from "./preview.ts";
@@ -373,6 +374,31 @@ async function openPage(browser: Browser, width: number, appearance: "dark" | "l
 	}
 }
 
+/**
+ * T3's preview themes (0.1.14, `ThreadViewers`): the theme of each client that shows a thread, while it shows it
+ * (`subscribeHtmlPreviewTheme`). `html_preview` follows the latest; once a viewer leaves, the previous viewer's palette is
+ * used. Nothing is kept: "without persisting device settings".
+ */
+export class PreviewThemes {
+	readonly #themes = new Map<string, Set<HtmlPreviewTheme>>();
+
+	previewTheme(threadId: string): HtmlPreviewTheme | undefined {
+		return [...(this.#themes.get(threadId) ?? [])].at(-1);
+	}
+
+	/** Until the returned function is called. */
+	watch(threadId: string, theme: HtmlPreviewTheme): () => void {
+		const active = this.#themes.get(threadId) ?? new Set<HtmlPreviewTheme>();
+		const entry = { ...theme };
+		active.add(entry);
+		this.#themes.set(threadId, active);
+		return () => {
+			active.delete(entry);
+			if (active.size === 0) this.#themes.delete(threadId);
+		};
+	}
+}
+
 /** T3's preview: the page at a width, in a theme, as a PNG of up to 4,000 px, with its content height and console. */
 type HtmlPreview = {
 	width: number;
@@ -383,11 +409,26 @@ type HtmlPreview = {
 	screenshot: { mimeType: "image/png"; data: string; width: number; height: number };
 };
 
-export async function previewHtml(env: ExecutionEnv, browser: Browser, input: { html?: string; path?: string; width?: number; appearance?: "dark" | "light" }, context: Context): Promise<HtmlPreview> {
+/** `viewerTheme`: the theme of the client that shows the caller's thread (`PreviewThemes`), when one does. */
+export async function previewHtml(
+	env: ExecutionEnv,
+	browser: Browser,
+	input: { html?: string; path?: string; width?: number; appearance?: "dark" | "light"; viewerTheme?: HtmlPreviewTheme | undefined },
+	context: Context,
+): Promise<HtmlPreview> {
 	const width = Math.min(MAX_PREVIEW_WIDTH, Math.max(MIN_PREVIEW_WIDTH, Math.round(input.width ?? HTML_RENDER_COLUMN_WIDTH)));
-	const appearance = input.appearance ?? "dark";
+	const viewerTheme = input.viewerTheme;
+	const appearance = input.appearance ?? viewerTheme?.appearance ?? "dark";
 	const page = await preparePage(env, await pageSource(env, input, context), context);
-	const theme = htmlRenderTheme(appearance === "light" ? T3_CODE_LIGHT_THEME_COLORS : T3_CODE_DARK_THEME_COLORS, appearance, HTML_RENDER_MEASURE_FONTS);
+	const baseTheme = htmlRenderTheme(appearance === "light" ? T3_CODE_LIGHT_THEME_COLORS : T3_CODE_DARK_THEME_COLORS, appearance, HTML_RENDER_MEASURE_FONTS);
+	// T3 0.1.14: the viewer's colors over the base theme, its radius and fonts kept.
+	const theme =
+		viewerTheme?.appearance === appearance
+			? {
+					appearance,
+					variables: Object.fromEntries(Object.entries(baseTheme.variables).map(([key, value]) => [key, key === "--radius" || key.startsWith("--font-") ? value : (viewerTheme.colors[key] ?? value)])),
+				}
+			: baseTheme;
 	const opened = await withTimeout(openPage(browser, width, appearance), CAPTURE_TIMEOUT_MS, "opening the preview page");
 	try {
 		return await withTimeout(

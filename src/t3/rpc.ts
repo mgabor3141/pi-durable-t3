@@ -467,6 +467,13 @@ export function makeRpcLayer(deps: RpcDeps) {
 					.catch(() => null),
 			).pipe(Effect.flatMap((minted) => (minted === null ? Effect.fail(new AssetAttachmentNotFoundError({ resource })) : Effect.succeed(minted))));
 		},
+		// T3 0.1.14's `ThreadViewers.watchPreviewTheme`: the client's theme counts while it keeps the stream open.
+		subscribeHtmlPreviewTheme: ({ threadId, theme }) =>
+			fromListener<true>((emit) => {
+				const stop = bridge.previewThemes.watch(threadId, theme);
+				emit(true);
+				return stop;
+			}),
 		// The config stream: the store's change signal is what emits `settingsUpdated`, the event on which the projection
 		// replaces `config.settings` (capabilities.md). As T3 does, the changes are listened to before the config is read
 		// ("Buffer changes through discovery and the initial snapshot's send."), and those made meanwhile follow the snapshot.

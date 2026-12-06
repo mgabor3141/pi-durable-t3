@@ -53,6 +53,7 @@ import { MessageContexts } from "./message-contexts.ts";
 import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
+import { PreviewThemes } from "./html-render.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
 import { type CatalogEntry, type StreamUpdate, ThreadView, type ThreadViewHost } from "./thread-view.ts";
 
@@ -225,6 +226,8 @@ export class Bridge {
 	readonly navigator: ThreadNavigator;
 	/** The commands that wait in the queue (`T3Attachment.queuedCommands`). */
 	readonly queuedCommands = new QueuedCommands();
+	/** The themes of the clients that show each thread (`subscribeHtmlPreviewTheme`), which `html_preview` follows. */
+	readonly previewThemes = new PreviewThemes();
 	/** Context for the model about each message, from the integrator (`T3Attachment.messageContext`). */
 	readonly messageContexts: MessageContexts;
 

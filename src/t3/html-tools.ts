@@ -18,6 +18,7 @@ import {
 	HTML_RENDER_MESSAGE,
 	HTML_RENDER_TOOL_NAME,
 	HtmlPageError,
+	type PreviewThemes,
 	preparePublish,
 	previewHtml,
 } from "./html-render.ts";
@@ -37,6 +38,8 @@ interface HtmlToolsDeps {
 	readonly context: Context;
 	/** The host's browser (`preview`), when it has one: `html_preview`, and the heights a published page is measured at. */
 	readonly browser?: () => Promise<Browser>;
+	/** The themes of the clients that show each thread: `html_preview` follows them. */
+	readonly previewThemes: PreviewThemes;
 }
 
 // T3's parameters: the page inline, or (0.1.9) as a file. Exactly one of the two (`pageSource`).
@@ -52,7 +55,7 @@ const previewParameters = object({
 	path,
 	html,
 	width: opt(int({ description: HTML_PREVIEW_WIDTH_DESCRIPTION })),
-	appearance: opt(union([literal("dark"), literal("light")], { description: "Default dark." })),
+	appearance: opt(union([literal("dark"), literal("light")], { description: "Override viewer mode." })),
 });
 // What `html_render`'s text holds, as the value a script gets: the page's reference (its `heights`, [width, height], when a
 // browser measured it) and the line for the agent. Each pair is a list, not a tuple: pi-codemode's declaration of a tuple
@@ -115,10 +118,11 @@ export function htmlToolsExtension(deps: HtmlToolsDeps, options: { readonly call
 			structuredOutputSchema: PREVIEW_RESULT_SCHEMA,
 			callers,
 			replay: "safe",
-			async execute(args: { html?: string; path?: string; width?: number; appearance?: "dark" | "light" }) {
+			async execute(args: { html?: string; path?: string; width?: number; appearance?: "dark" | "light" }, api: Api) {
+				const threadId = await deps.threadIdOf(api.conversationId);
 				let result: Awaited<ReturnType<typeof previewHtml>>;
 				try {
-					result = await previewHtml(deps.env, await browser(), args, deps.context);
+					result = await previewHtml(deps.env, await browser(), { ...args, viewerTheme: threadId === undefined ? undefined : deps.previewThemes.previewTheme(threadId) }, deps.context);
 				} catch (error) {
 					if (error instanceof HtmlPageError) return failure(error.message);
 					return failure(`The page could not be previewed: ${messageOf(error)}`);

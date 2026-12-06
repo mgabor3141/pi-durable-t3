@@ -172,6 +172,7 @@ export function startFacet(deps: {
 					env: config.env,
 					context: config.context ?? BACKGROUND_CONTEXT,
 					...(preview === undefined ? {} : { browser: () => preview.browser() }),
+					previewThemes: bridge.previewThemes,
 				},
 				options,
 			);
