@@ -37,11 +37,10 @@ describe("threads document checkpoints", () => {
 			const revisions = () => {
 				const db = new DatabaseSync(dbPath, { readOnly: true });
 				try {
-					// The `kind` column stores the JSON-encoded kind string; decode to match, not a hand-quoted literal.
 					const doc = db
 						.prepare("SELECT id, kind FROM documents")
 						.all()
-						.find((row) => JSON.parse((row as { kind: string }).kind) === THREADS_KIND) as { id: number } | undefined;
+						.find((row) => (row as { kind: string }).kind === THREADS_KIND) as { id: number } | undefined;
 					if (doc === undefined) return { base: -1, delta: -1, total: -1 };
 					const group = (kind: string) =>
 						(db.prepare("SELECT count(*) c FROM document_revisions WHERE document_id = ? AND kind = ?").get(doc.id, kind) as { c: number }).c;

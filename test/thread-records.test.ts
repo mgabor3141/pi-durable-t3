@@ -20,7 +20,7 @@ function storedRows(root: string): Map<string, { documents: number; rows: number
 	try {
 		const out = new Map<string, { documents: number; rows: number }>();
 		for (const row of db.prepare("SELECT id, kind FROM documents").all() as { id: number; kind: string }[]) {
-			const kind = JSON.parse(row.kind) as string;
+			const kind = row.kind;
 			if (!kind.startsWith("pi-durable-t3.")) continue;
 			const rows = (db.prepare("SELECT count(*) c FROM document_revisions WHERE document_id = ?").get(row.id) as { c: number }).c;
 			const current = out.get(kind) ?? { documents: 0, rows: 0 };

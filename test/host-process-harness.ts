@@ -66,7 +66,7 @@ export function storedProjects(root: string): { id: string; title: string; path:
 	const db = new DatabaseSync(join(root, "durable.db"), { readOnly: true });
 	try {
 		for (const row of db.prepare("SELECT id, kind FROM documents").all() as { id: number; kind: string }[]) {
-			if (JSON.parse(row.kind) !== "pi-durable-t3.projects") continue;
+			if (row.kind !== "pi-durable-t3.projects") continue;
 			const base = db.prepare("SELECT content FROM document_revisions WHERE document_id = ? AND kind = 'base' ORDER BY seq DESC LIMIT 1").get(row.id) as { content: string } | undefined;
 			return base === undefined ? [] : (JSON.parse(base.content) as { projects: { id: string; title: string; path: string }[] }).projects;
 		}
