@@ -206,7 +206,11 @@ export class ScheduledTasks {
 					runAt !== undefined &&
 					!(await this.#dispatch
 						.dispatched({ projectId: task.projectId, threadId: task.threadId, since: startedAt, messageIds: ["scheduled", "manual"].map((trigger) => `scheduled-task-message:${task.id}:${startedAt}:${trigger}`) })
-						.catch(() => true));
+						.catch((error: unknown) => {
+							// Then the run counts as sent, and the log says why it was not run again.
+							this.#log?.warn("could not tell whether an interrupted one-time run was sent: it is not run again", { taskId: task.id, error: errorMessage(error) });
+							return true;
+						}));
 				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: retry ? new Date(runAt).toISOString() : next, updatedAt: now.toISOString(), runCount: task.runCount + (retry ? 0 : 1) });
 			}
 			// A task whose model was taken out of the catalog while the host was off is given the project's default model

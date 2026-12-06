@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ScheduledTaskError, type ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt, parseTimeOfDay } from "../src/t3/schedule.ts";
 import { scheduledTaskOf } from "../src/t3/scheduled-message.ts";
+import type { Logger } from "../src/t3/logging.ts";
 import { FRESH_SESSION_UNSUPPORTED, INTERRUPTED_BY_RESTART, MISSED_RUN, HELD_OCCURRENCE, ScheduledTasks, type ScheduledRunOutcome, type ScheduledTaskDispatch, FULL_ACCESS_ONLY, NO_PLAN_MODE, WORKTREES_UNSUPPORTED } from "../src/t3/scheduled-tasks.ts";
 
 describe("schedule math (T3's Schedule.ts)", () => {
@@ -87,7 +88,7 @@ afterEach(async () => {
 
 type Call = { kind: "launch" | "queue"; commandId: string; messageId: string; text: string; threadId?: string };
 
-async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTaskDispatch> } = {}) {
+async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTaskDispatch>; log?: Logger } = {}) {
 	const dir = options.dir ?? (await mkdtemp(join(tmpdir(), "pi-durable-t3-sched-")));
 	if (options.dir === undefined) dirs.push(dir);
 	const clock = { now: new Date("2026-07-01T12:00:00.000Z") };
@@ -110,7 +111,7 @@ async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTask
 	};
 	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "durable.db")), { models: createModels(), registry: createRegistry() }, BACKGROUND_CONTEXT);
 	harnesses.push(harness);
-	const tasks = new ScheduledTasks({ harness, dispatch, now: () => new Date(clock.now) });
+	const tasks = new ScheduledTasks({ harness, dispatch, now: () => new Date(clock.now), ...(options.log === undefined ? {} : { log: options.log }) });
 	await tasks.load();
 	const advance = (ms: number) => {
 		clock.now = new Date(clock.now.getTime() + ms);
@@ -685,6 +686,21 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 			await reopened.tasks.tick();
 			expect(reopened.calls.length, accepted ? "not run again" : "run again").toBe(accepted ? 0 : 1);
 		}
+	});
+
+	it("restart: a one-time run whose dispatch cannot be read is not run again, and the log says why", async () => {
+		const { dir, tasks, harness, advance } = await fixture({ dispatch: { launch: () => new Promise<void>(() => {}) } });
+		const task = (await tasks.upsert(input({ schedule: { type: "once", runAt: "2026-07-01T12:30:00Z" } }))).task;
+		advance(30 * 60_000);
+		void tasks.tick();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await harness.close(BACKGROUND_CONTEXT);
+
+		const warned: { message: string; fields?: Record<string, unknown> }[] = [];
+		const log: Logger = { info: () => {}, warn: (message, fields) => void warned.push({ message, ...(fields === undefined ? {} : { fields }) }) };
+		const reopened = await fixture({ dir, log, dispatch: { dispatched: async () => Promise.reject(new Error("the thread list has not loaded")) } });
+		expect(reopened.tasks.list().tasks[0]).toMatchObject({ lastRunError: INTERRUPTED_BY_RESTART, runCount: 1, nextRunAt: null });
+		expect(warned).toEqual([{ message: "could not tell whether an interrupted one-time run was sent: it is not run again", fields: { taskId: task.id, error: "the thread list has not loaded" } }]);
 	});
 
 	it("restart: a run interrupted before a fixed-time slot the host is back in time for is given that slot (T3 0.1.14)", async () => {
