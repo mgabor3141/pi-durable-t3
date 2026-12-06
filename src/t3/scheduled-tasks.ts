@@ -58,10 +58,10 @@ export interface ScheduledTaskDispatch {
 	/** T3's `queuedOccurrence`: whether a message of this task still waits in the thread's queue (`"queued"`), in a queue
 	 * that is held (`"held"`), or not at all (`null`). */
 	queuedOccurrence(taskId: string, threadId: string): Promise<"queued" | "held" | null>;
-	/** T3's `waitForThread` on the run that carries `messageId`: how it ended, or `null` when there is nothing to record
-	 * (the thread is gone, no run carries the message, it did not end within `timeoutMs`, `signal` aborted, or the message
-	 * moved into another run). */
-	runOutcome(threadId: string, messageId: string, timeoutMs: number, signal: AbortSignal): Promise<ScheduledRunOutcome | null>;
+	/** T3's `waitForThread` on the run that carries `messageId`: how it ended, `null` when there is nothing to record (the
+	 * thread is gone, no run carries the message, `signal` aborted, or the message moved into another run), or `undefined`
+	 * when it did not end within `timeoutMs`. */
+	runOutcome(threadId: string, messageId: string, timeoutMs: number, signal: AbortSignal): Promise<ScheduledRunOutcome | null | undefined>;
 	/** Whether a run's dispatch was accepted: a thread holds one of `messageIds`, its bound `threadId`, or for a launch one
 	 * the project made at or after `since` (T3 reads the dispatch's command receipt). */
 	dispatched(run: { projectId: string; threadId: string | null; since: number; messageIds: readonly string[] }): Promise<boolean>;
@@ -483,8 +483,9 @@ export class ScheduledTasks {
 		let before: Task | undefined;
 		const following = (async () => {
 			const outcome = await this.#dispatch.runOutcome(threadId, messageId, RUN_OUTCOME_WAIT_MS, this.#stopFollowing.signal);
-			// A host that stops keeps the run stored, and follows it again when it starts.
-			if (this.#stopFollowing.signal.aborted) return;
+			// A host that stops keeps the run stored, and follows it again when it starts; so does a run that has not ended
+			// within the wait (T3: "if (!isTerminalRunStatus(run.status)) return").
+			if (this.#stopFollowing.signal.aborted || outcome === undefined) return;
 			finished = this.#pendingOutcomes.get(taskId)?.messageId === messageId && this.#pendingOutcomes.delete(taskId);
 			before = this.#tasks.get(taskId);
 			const current = this.#tasks.get(taskId);
@@ -791,7 +792,7 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			// T3 follows a run its first read finds; a slash command this host answers on the spot starts none.
 			if (!(await bridge.projection(threadId)).projection.runs.some((run) => run.userMessageId === messageId)) return null;
 			try {
-				return (await bridge.waitFor(threadId, (projection) => scheduledRunOutcome(projection, messageId), timeoutMs, signal)) ?? null;
+				return await bridge.waitFor(threadId, (projection) => scheduledRunOutcome(projection, messageId), timeoutMs, signal);
 			} catch (error) {
 				// A Stop of the host, or the thread deleted meanwhile. T3 cancels a deleted thread's active runs first, so its task
 				// records "The run was cancelled."; here the deletion stops the run, which this wait reads as stopped (or, for a

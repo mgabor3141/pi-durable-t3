@@ -642,6 +642,26 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(third.waiting.size).toBe(0);
 	});
 
+	it("a run still going when the day's wait ends stays stored, and a start follows it again (T3 0.1.14)", async () => {
+		const launch: ScheduledTaskDispatch["launch"] = async () => "t-long";
+		let waited = 0;
+		// The wait ends with the run not ended (`undefined`, the bridge's timeout).
+		const { dir, tasks, harness } = await fixture({ dispatch: { launch, runOutcome: async () => void waited++ } });
+		const task = (await tasks.upsert(input())).task;
+		await tasks.runNow({ id: task.id });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(waited).toBe(1);
+		// A later write of the task keeps it stored.
+		await tasks.setEnabled({ id: task.id, enabled: false });
+		await tasks.stop();
+		await harness.close(BACKGROUND_CONTEXT);
+
+		const again = followedRuns();
+		await fixture({ dir, dispatch: { launch, runOutcome: again.runOutcome } });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(again.waiting.size).toBe(1);
+	});
+
 	it("restart: a one-time task's run interrupted before its dispatch was accepted runs again; one accepted does not (T3 0.1.14)", async () => {
 		for (const accepted of [false, true]) {
 			const asked: Parameters<ScheduledTaskDispatch["dispatched"]>[0][] = [];
