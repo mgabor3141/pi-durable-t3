@@ -408,6 +408,24 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null });
 	});
 
+	it("a held occurrence's warning is cleared once that run completes (T3 0.1.14's clearHeldWarning)", async () => {
+		const runs = followedRuns();
+		let occurrence: "queued" | "held" | null = null;
+		const { tasks, calls, advance } = await fixture({ dispatch: { runOutcome: runs.runOutcome, queuedOccurrence: async () => occurrence } });
+		await tasks.upsert(input({ threadId: "t1" as never }));
+		advance(60_000);
+		await tasks.tick();
+		const scheduled = calls.at(-1)!.messageId;
+		occurrence = "held";
+		advance(60_000);
+		await tasks.tick();
+		const held = tasks.list().tasks[0]!;
+		expect(held).toMatchObject({ lastRunStatus: "failed", lastRunError: HELD_OCCURRENCE });
+		// Resumed, it completes: the task no longer says it is held, and nothing else of it changes.
+		await runs.end(scheduled, { status: "completed", error: null });
+		expect(tasks.list().tasks[0]).toEqual({ ...held, lastRunStatus: "succeeded", lastRunError: null });
+	});
+
 	it("a task bound to a thread queues the prompt there; a failed dispatch is a failed run", async () => {
 		let fail = false;
 		const queued: Call[] = [];

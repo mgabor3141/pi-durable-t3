@@ -444,6 +444,11 @@ export class ScheduledTasks {
 			const current = this.#tasks.get(taskId);
 			if (outcome === null || current === undefined || current.lastRunAt !== startedAtIso) return;
 			if (outcome.status === "completed") {
+				// T3 0.1.14's `clearHeldWarning`: the held occurrence ran after all, so the task no longer says it is held.
+				if (current.lastRunStatus === "failed" && current.lastRunError === HELD_OCCURRENCE) {
+					await this.#write({ ...current, lastRunStatus: "succeeded", lastRunError: null });
+					return;
+				}
 				if (current.lastRunStatus === "succeeded" && current.nextRunAt === null && current.schedule.type === "once" && Date.parse(startedAtIso) >= Date.parse(current.schedule.runAt)) {
 					await this.#remove([taskId], "Could not delete schedule task.");
 				}
