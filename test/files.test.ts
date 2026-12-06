@@ -355,6 +355,22 @@ describe("listEntries", () => {
 		expect(entries.find((entry) => entry.path === "README.md")).toEqual({ path: "README.md", kind: "file" });
 	});
 
+	// T3 0.1.14 (WorkspaceEntries.ts `list`): "check-ignore reads each path as a glob pathspec when it looks for tracked
+	// files, so `[id]/page.tsx` counts as tracked when `i/page.tsx` is. status takes literal pathspecs."
+	it("marks an ignored entry whose name holds glob characters, by git status, in a folder inside a repository", async () => {
+		const { base, root, files } = await fixture();
+		const { execFileSync } = await import("node:child_process");
+		execFileSync("git", ["init", "-q"], { cwd: base });
+		await writeFile(join(base, ".gitignore"), "*.log\nbuild*/\n");
+		for (const folder of ["i", "[id]", "build[1]"]) await mkdir(join(root, folder));
+		for (const file of ["i/x.log", "[id]/x.log", "build[1]/out.txt"]) await writeFile(join(root, file), "x\n");
+		execFileSync("git", ["add", "-f", "project/i/x.log"], { cwd: base });
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "i"], { cwd: base });
+		expect((await files.list({ cwd: root, directoryPath: "[id]" })).entries).toEqual([{ path: "[id]/x.log", kind: "file", ignored: true }]);
+		const top = (await files.list({ cwd: root, directoryPath: "" })).entries;
+		expect(top.filter((entry) => entry.ignored === true).map((entry) => entry.path)).toEqual(["build[1]"]);
+	});
+
 	it("marks an ignored entry whose name is not ASCII", async () => {
 		const { root, files } = await fixture();
 		const { execFileSync } = await import("node:child_process");

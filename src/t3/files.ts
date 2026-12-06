@@ -255,8 +255,12 @@ async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly strin
 	if (paths.length === 0) return new Set();
 	const ignored = new Set<string>();
 	const chunkSize = 1000;
-	for (let offset = 0; offset < paths.length; offset += chunkSize) {
-		const chunk = paths.slice(offset, offset + chunkSize);
+	// T3 0.1.14: "check-ignore reads each path as a glob pathspec when it looks for tracked files, so `[id]/page.tsx`
+	// counts as tracked when `i/page.tsx` is. status takes literal pathspecs."
+	const isGlobPath = (path: string) => /[*?[\\]/.test(path);
+	const plain = paths.filter((path) => !isGlobPath(path));
+	for (let offset = 0; offset < plain.length; offset += chunkSize) {
+		const chunk = plain.slice(offset, offset + chunkSize);
 		let output = "";
 		// `./` keeps a name that starts with `:` from being read as pathspec magic (T3 0.1.12; `check-ignore` refuses
 		// `--literal-pathspecs`), and is taken off what git answers. `core.quotePath=false`: git answers a name outside
@@ -273,6 +277,27 @@ async function gitIgnored(env: ExecutionEnv, root: string, paths: readonly strin
 		);
 		if (!run.ok || (run.value.exitCode !== 0 && run.value.exitCode !== 1)) break;
 		for (const ignoredPath of output.split("\n")) if (ignoredPath !== "") ignored.add(toPosix(ignoredPath).replace(/^\.\//, ""));
+	}
+	const globs = paths.filter(isGlobPath);
+	if (globs.length === 0) return ignored;
+	const stdout = async (argv: string[]): Promise<string | undefined> => {
+		let output = "";
+		const run = await env.exec(argv, { cwd: root, onOutput: (text, _context, info) => void (info.stream === "stdout" && (output += text)) }, context);
+		return run.ok && run.value.exitCode === 0 ? output : undefined;
+	};
+	// status prints paths from the repository root, while pathspecs are read from the folder asked.
+	const prefix = (await stdout(["git", "rev-parse", "--show-prefix"]))?.replace(/\n$/, "");
+	if (prefix === undefined) return ignored;
+	// Pathspecs go in arguments, so batches stay well under a command line's limit.
+	for (let offset = 0, end = 0; offset < globs.length; offset = end) {
+		for (let length = 0; end < globs.length && (end === offset || length + globs[end]!.length <= 16_000); end++) length += globs[end]!.length + 1;
+		const batch = globs.slice(offset, end);
+		const output = await stdout(["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--ignored=matching", "--untracked-files=normal", "--", ...batch]);
+		if (output === undefined) continue;
+		// `matching` reports a folder as `name/` only when a rule matches the folder itself.
+		const ignoredPaths = new Set(output.split("\0").filter((record) => record.startsWith(`!! ${prefix}`)).map((record) => record.slice(3 + prefix.length)));
+		const ignoredFolders = [...ignoredPaths].filter((path) => path.endsWith("/"));
+		for (const path of batch) if (ignoredPaths.has(path) || ignoredFolders.some((folder) => `${path}/`.startsWith(folder))) ignored.add(path);
 	}
 	return ignored;
 }
