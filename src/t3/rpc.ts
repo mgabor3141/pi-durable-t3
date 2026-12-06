@@ -1,6 +1,7 @@
 // T3 `/ws` RPC handlers (Effect RPC over WsRpcGroup), behind T3's per-method scope check. Every method this host does
 // not implement is refused with a message the UI shows (`unsupported.ts`), streams included, and logged.
 import { basename } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { advertisedRemoteAccess } from "./remote-access.ts";
 import {
 	AssetAttachmentNotFoundError,
@@ -54,7 +55,7 @@ import { piUsagePricing, summarizeUsage } from "./usage.ts";
 import type { Attachments } from "./attachments.ts";
 import type { WorkspaceAssets } from "./workspace-assets.ts";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
-import { AssetAccessError, AssetWorkspaceResolutionError, ThreadId, PreviewInvalidUrlError, PreviewSessionLookupError, type AuthEnvironmentScope } from "@t3tools/contracts";
+import { AssetAccessError, AssetWorkspaceResolutionError, ThreadId, PreviewInvalidUrlError, PreviewSessionLookupError, type AuthEnvironmentScope, type ProjectSettingsOverrides } from "@t3tools/contracts";
 
 const isAssetAccessError = Schema.is(AssetAccessError);
 import type { PreviewSessions } from "./preview.ts";
@@ -314,12 +315,22 @@ export function makeRpcLayer(deps: RpcDeps) {
 					if (Object.keys(patch.textGenerators ?? {}).length > 0) throw new Error(TEXT_GENERATORS_UNSUPPORTED);
 					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
 					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
-					// T3 0.1.14's Labs → MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts).
-					// A patch that names none (`{}`, `[]`) changes nothing and passes; one that removes an entry is refused too, as
-					// none can be stored.
-					if (patch.mcpGatewayEnabled === true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
-					const namesAgentTools = (entry: { mcpServers?: object; disabledSkills?: object } | null | undefined) => Object.keys(entry?.mcpServers ?? {}).length > 0 || Object.keys(entry?.disabledSkills ?? {}).length > 0;
-					if (namesAgentTools(patch) || Object.values(patch.projectSettingsOverrides ?? {}).some(namesAgentTools)) throw new Error(AGENT_TOOLS_UNSUPPORTED);
+					// T3 0.1.14's Labs → MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts):
+					// turning the gateway on, adding a server or a skill switch, or changing one (but for turning a server off) is
+					// refused. Removing one, emptying a list, and writing back what the file holds pass: only a hand edit puts them
+					// there, and the web app writes a project's whole entry, spread from the stored one.
+					const stored = settings.stored();
+					if (patch.mcpGatewayEnabled === true && stored.mcpGatewayEnabled !== true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
+					const addsServer = (servers: Readonly<Record<string, object | null>> | undefined, kept: Readonly<Record<string, object>> | undefined) =>
+						Object.entries(servers ?? {}).some(([name, server]) => server !== null && (kept?.[name] === undefined || !(isDeepStrictEqual(server, kept[name]) || isDeepStrictEqual(server, { ...kept[name], enabled: false }))));
+					const addsSkill = (skills: Readonly<Record<string, boolean>> | undefined, kept: Readonly<Record<string, boolean>> | undefined) => Object.entries(skills ?? {}).some(([name, off]) => kept?.[name] !== off);
+					const keptProjects = stored.projectSettingsOverrides as Readonly<Record<string, ProjectSettingsOverrides>> | undefined;
+					if (
+						addsServer(patch.mcpServers, stored.mcpServers) ||
+						(patch.disabledSkills ?? []).some((name) => !stored.disabledSkills.includes(name)) ||
+						Object.entries(patch.projectSettingsOverrides ?? {}).some(([projectId, entry]) => addsServer(entry?.mcpServers, keptProjects?.[projectId]?.mcpServers) || addsSkill(entry?.disabledSkills, keptProjects?.[projectId]?.disabledSkills))
+					)
+						throw new Error(AGENT_TOOLS_UNSUPPORTED);
 					return input?.providerInstanceMutation === undefined ? settings.update(patch) : settings.updateProviderInstance(input.providerInstanceMutation, patch);
 				},
 				// Build the contract's own class: `settingsPath` and `operation` are required, so a hand-rolled literal fails
