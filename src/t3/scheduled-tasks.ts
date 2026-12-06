@@ -86,7 +86,13 @@ function resolveThreadMode(input: Pick<ScheduledTaskUpsertInput, "threadId" | "t
 const decodeTask = Schema.decodeUnknownSync(ScheduledTask);
 const encodeTask = Schema.encodeSync(ScheduledTask);
 
-/** Every task, encoded with T3's schema. One document: a host has few tasks. */
+/** The dispatched run a task still follows to its end (T3 0.1.14's `pending_outcome_thread_id` and `_message_id`). */
+const PendingOutcome = Schema.Struct({ threadId: Schema.String, messageId: Schema.String });
+type PendingOutcome = typeof PendingOutcome.Type;
+const decodePendingOutcome = Schema.decodeUnknownSync(PendingOutcome);
+
+/** Every task, encoded with T3's schema, with the run it still follows (`pendingOutcome`, absent when none). One
+ * document: a host has few tasks. */
 const ScheduledTasksDoc = defineDoc<{ tasks: JsonValue[] }>({
 	kind: "pi-durable-t3.scheduled-tasks",
 	version: 1,
@@ -136,9 +142,10 @@ export class ScheduledTasks {
 	readonly #tasks = new Map<string, Task>();
 	readonly #listeners = new Set<() => void>();
 	readonly #activeRuns = new Set<string>();
-	/** The runs being followed to their end (T3's `recordRunOutcome` fibers), and what stops them. In memory, as T3's
-	 * are: a restart forgets them, and the task keeps what its dispatch recorded. */
+	/** The runs being followed to their end (T3's `recordRunOutcome` fibers), and what stops them. */
 	readonly #following = new Set<Promise<void>>();
+	/** The run each task follows, stored with the task (`#write`), so a start follows it again, as T3 0.1.14 does. */
+	readonly #pendingOutcomes = new Map<string, PendingOutcome>();
 	readonly #stopFollowing = new AbortController();
 	readonly #dispatch: ScheduledTaskDispatch;
 	readonly #now: () => Date;
@@ -169,12 +176,16 @@ export class ScheduledTasks {
 			const stored = await this.#harness.snapshot(ScheduledTasksDoc, BACKGROUND_CONTEXT);
 			for (const entry of stored?.tasks ?? []) {
 				let task: Task;
+				let pending: PendingOutcome | undefined;
 				try {
 					task = decodeTask(entry);
+					const stored = (entry as { pendingOutcome?: unknown }).pendingOutcome;
+					pending = stored === undefined ? undefined : decodePendingOutcome(stored);
 				} catch (error) {
 					throw new Error(`Cannot read the scheduled tasks: ${errorMessage(error)}`, { cause: error });
 				}
 				this.#tasks.set(task.id, task);
+				if (pending !== undefined) this.#pendingOutcomes.set(task.id, pending);
 			}
 			await this.#webhooks.load([...this.#tasks.values()].filter((task) => task.schedule.type === "webhook").map((task) => task.id));
 			const now = this.#now();
@@ -196,6 +207,11 @@ export class ScheduledTasks {
 				if (fallback === undefined) continue;
 				await this.#write({ ...task, modelSelection: fallback, updatedAt: now.toISOString() });
 				this.#log?.warn("scheduled task's model is not in the catalog: the task now has the project's default model", { taskId: task.id, model: task.modelSelection.model, fallback: fallback.model });
+			}
+			// T3 0.1.14: "Resume outcome watches for turns a restart left unfinished."
+			for (const [taskId, pending] of this.#pendingOutcomes) {
+				const task = this.#tasks.get(taskId);
+				if (task?.lastRunAt != null) this.#followRun(taskId, task.lastRunAt, pending.threadId, pending.messageId);
 			}
 			this.#ready = true;
 		})();
@@ -358,6 +374,8 @@ export class ScheduledTasks {
 				if (reason !== null) throw new Error(reason);
 			}
 
+			// A new run is the one to follow (T3's `markRunning` clears the pending outcome).
+			this.#pendingOutcomes.delete(active.id);
 			await this.#write({ ...active, updatedAt: startedAtIso, lastRunAt: startedAtIso, lastRunStatus: "running", lastRunError: null });
 
 			const fireKey = webhook === undefined ? `${active.id}:${startedAt.getTime()}:${trigger}` : `${active.id}:webhook:${webhook.deliveryId}`;
@@ -400,8 +418,11 @@ export class ScheduledTasks {
 			};
 			// Only the row this run marked: a task deleted (and recreated) mid-run is not stamped.
 			const written = current !== undefined && current.lastRunStatus === "running" && current.lastRunAt === startedAtIso;
+			// The run to follow is stored with its record (T3's `markCompleted`), so a restart before its end follows it again.
+			const followed = written && lastRunError === null ? threadId : null;
+			if (followed !== null) this.#pendingOutcomes.set(active.id, { threadId: followed, messageId });
 			if (written) await this.#write(completed);
-			if (written && lastRunError === null && threadId !== null) this.#followRun(active.id, startedAtIso, threadId, messageId);
+			if (followed !== null) this.#followRun(active.id, startedAtIso, followed, messageId);
 			return { task: completed, threadId: lastRunError === null ? threadId : null };
 		} catch (error) {
 			// Anything failing after the mark leaves the task `running`, which the poll skips forever: record the attempt.
@@ -409,6 +430,8 @@ export class ScheduledTasks {
 			if (current !== undefined && current.lastRunStatus === "running" && current.lastRunAt === startedAtIso) {
 				try {
 					const now = this.#now();
+					// The run's record was not stored, so there is no run to follow.
+					this.#pendingOutcomes.delete(task.id);
 					await this.#write({ ...current, lastRunStatus: "failed", lastRunError: errorMessage(error), nextRunAt: nextRunAfterRun(current, now), updatedAt: now.toISOString(), runCount: current.runCount + 1 });
 				} catch (releaseError) {
 					this.#log?.warn("could not release a stuck scheduled task run", { taskId: task.id, error: errorMessage(releaseError) });
@@ -437,11 +460,20 @@ export class ScheduledTasks {
 	 * message was accepted, so the run is followed to its end, for up to a day. A one-time task whose run completed at or
 	 * after its time is spent and removed (its thread stays); a paused one's `nextRunAt` is null too, so the time is what
 	 * tells a manual run before it. A run that did not complete fails the task with its provider's error or T3's words for
-	 * how it ended. Either applies only while the task still shows this run, as succeeded or held behind a Stop.
+	 * how it ended. Either applies only while the task still shows this run, as succeeded or held behind a Stop. The run
+	 * stays stored with the task until its end is read (T3's `finished`): a host that stops meanwhile follows it again.
 	 */
 	#followRun(taskId: string, startedAtIso: string, threadId: string, messageId: string): void {
+		// T3's `finished`: once the run's end is read, the task no longer stores it, as part of what that end writes, or else
+		// on its own (`before`: the task as the end found it).
+		let finished = false;
+		let before: Task | undefined;
 		const following = (async () => {
 			const outcome = await this.#dispatch.runOutcome(threadId, messageId, RUN_OUTCOME_WAIT_MS, this.#stopFollowing.signal);
+			// A host that stops keeps the run stored, and follows it again when it starts.
+			if (this.#stopFollowing.signal.aborted) return;
+			finished = this.#pendingOutcomes.get(taskId)?.messageId === messageId && this.#pendingOutcomes.delete(taskId);
+			before = this.#tasks.get(taskId);
 			const current = this.#tasks.get(taskId);
 			if (outcome === null || current === undefined || current.lastRunAt !== startedAtIso) return;
 			// T3 0.1.14's `clearHeldWarning`: the held occurrence ran after all, completed or as a steer in another run, so the
@@ -462,7 +494,12 @@ export class ScheduledTasks {
 			}
 			if (current.lastRunStatus !== "succeeded" && !(current.lastRunStatus === "failed" && current.lastRunError === HELD_OCCURRENCE)) return;
 			await this.#write({ ...current, lastRunStatus: "failed", lastRunError: outcome.error ?? UNSUCCESSFUL_RUN_ERRORS[outcome.status] });
-		})().catch((error: unknown) => this.#log?.warn("could not record scheduled run outcome", { taskId, error: errorMessage(error) }));
+		})()
+			.then(async () => {
+				const current = this.#tasks.get(taskId);
+				if (finished && current !== undefined && current === before) await this.#write(current);
+			})
+			.catch((error: unknown) => this.#log?.warn("could not record scheduled run outcome", { taskId, error: errorMessage(error) }));
 		this.#following.add(following);
 		void following.finally(() => this.#following.delete(following));
 	}
@@ -647,7 +684,8 @@ export class ScheduledTasks {
 		const previous = this.#tasks.get(task.id);
 		this.#tasks.set(task.id, task);
 		this.#notify();
-		const encoded = encodeTask(task) as unknown as JsonValue;
+		const pending = this.#pendingOutcomes.get(task.id);
+		const encoded = { ...(encodeTask(task) as Record<string, JsonValue>), ...(pending === undefined ? {} : { pendingOutcome: pending }) } as JsonValue;
 		try {
 			await this.#harness.commit(async (tx) => {
 				const doc = await tx.doc(ScheduledTasksDoc);
@@ -672,6 +710,7 @@ export class ScheduledTasks {
 			return task === undefined ? [] : [task];
 		});
 		for (const task of removed) this.#tasks.delete(task.id);
+		for (const task of removed) this.#pendingOutcomes.delete(task.id);
 		this.#notify();
 		try {
 			await this.#harness.commit(async (tx) => {
@@ -733,6 +772,8 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			return occurrences.some((run) => run.queueHeld === true) ? "held" : occurrences.length > 0 ? "queued" : null;
 		},
 		runOutcome: async (threadId, messageId, timeoutMs, signal) => {
+			// A run stored with its task is followed again at boot, before the thread list may have loaded.
+			await bridge.loaded();
 			if (!bridge.hasThread(threadId)) return null;
 			// T3 follows a run its first read finds; a slash command this host answers on the spot starts none.
 			if (!(await bridge.projection(threadId)).projection.runs.some((run) => run.userMessageId === messageId)) return null;

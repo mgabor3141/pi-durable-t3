@@ -612,6 +612,34 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(reopened.list().tasks[0]).toMatchObject({ id: task.id, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, runCount: 1, nextRunAt: "2026-07-01T12:01:00.000Z" });
 	});
 
+	it("restart: a run still followed when the host stops is followed again after it starts, and its end recorded (T3 0.1.14)", async () => {
+		const first = followedRuns();
+		const launch: ScheduledTaskDispatch["launch"] = async () => "t-run";
+		const { dir, tasks, harness } = await fixture({ dispatch: { runOutcome: first.runOutcome, launch } });
+		const task = (await tasks.upsert(input())).task;
+		await tasks.runNow({ id: task.id });
+		const [messageId] = [...first.waiting.keys()];
+		expect(messageId).toBeDefined();
+		await tasks.stop();
+		await harness.close(BACKGROUND_CONTEXT);
+
+		// The next start follows the same run on the same thread, and its end fails the task.
+		const followed: string[] = [];
+		const second = followedRuns();
+		const reopened = await fixture({ dir, dispatch: { launch, runOutcome: (threadId, ...rest) => (followed.push(threadId), second.runOutcome(threadId, ...rest)) } });
+		await second.end(messageId!, { status: "failed", error: "Provider overloaded" });
+		expect(followed).toEqual(["t-run"]);
+		expect(reopened.tasks.list().tasks[0]).toMatchObject({ id: task.id, lastRunStatus: "failed", lastRunError: "Provider overloaded", runCount: 1 });
+		await reopened.tasks.stop();
+		await reopened.harness.close(BACKGROUND_CONTEXT);
+
+		// Once recorded, it is not followed again.
+		const third = followedRuns();
+		await fixture({ dir, dispatch: { launch, runOutcome: third.runOutcome } });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(third.waiting.size).toBe(0);
+	});
+
 	it("restart: a run interrupted before a fixed-time slot the host is back in time for is given that slot (T3 0.1.14)", async () => {
 		const back = new Date("2026-07-01T12:00:00.000Z");
 		const slot = new Date(back.getTime() - 3 * 60_000);
