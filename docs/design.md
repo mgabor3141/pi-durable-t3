@@ -59,7 +59,9 @@ them, on a contributor's `pnpm install`, in a consumer's install from git, and b
 
 - **One Harness is one T3 environment.** A different machine is a different Harness, paired separately.
 - **A project is a directory.** New threads in it run there. Each conversation records its own `cwd`, so
-  losing the registry loses names, not work.
+  losing the registry loses names, not work. A thread moved to another project (`threads.moveWorkspace`) has its
+  project and its head's `cwd` changed in one commit, and an undo, a redo or a fork takes the head's `cwd`, not the one
+  its fork entry had.
 - **A thread is a pointer to a conversation.** Forks and undos share history in the same storage and inherit
   the conversation's agent config (model, tools, `cwd`).
 

@@ -136,7 +136,7 @@ T3's server discovers these on its own machine; this host is told.
 
 ## What works
 
-Threads, "No project" threads, thread titles (rename, generated titles, "Regenerate title"), prompts, steering, queued follow-ups (send now, edit, cancel, promote to steer), the sidebar (settle, automatic settlement, pins and their order, the dragged order, archive, snooze, unread across devices, live order and status for threads nobody is looking at), inline HTML pages the agent publishes (`T3Attachment.htmlTools`: T3's `html_render`, and `html_preview` with `preview`), interrupts, per-thread model and thinking level, undo,
+Threads, "No project" threads, moving a thread to another project or to No project, thread titles (rename, generated titles, "Regenerate title"), prompts, steering, queued follow-ups (send now, edit, cancel, promote to steer), the sidebar (settle, automatic settlement, pins and their order, the dragged order, archive, snooze, unread across devices, live order and status for threads nobody is looking at), inline HTML pages the agent publishes (`T3Attachment.htmlTools`: T3's `html_render`, and `html_preview` with `preview`), interrupts, per-thread model and thinking level, undo,
 crash resume, T3's settings (star, hide and reorder models in the picker), adding, renaming, repointing and removing projects (an agent too, with T3's project tools), image attachments, thread search, the Usage page, scheduled tasks (interval, fixed time, one-time and webhook triggers), threads that start and drive other threads (`T3Attachment.threadTools`: a child shows as T3's subagent card and
 nests under its parent as a full thread, and what it asks with `ask_user` is its parent's to answer, with T3's
 `t3_pending_request`; the example agent has them),
