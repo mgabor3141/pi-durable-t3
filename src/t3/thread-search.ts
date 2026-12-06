@@ -7,8 +7,8 @@
 // What T3 does:
 //   searched  — every committed user/assistant message of a thread the sidebar lists (not archived, not a subagent, not
 //               a side chat), but not a user-role message an agent wrote (a `thread_prompt`, a child's report) and not
-//               the web app's attachment-only placeholder. (An agent's `thread_search` searches every thread and every
-//               message but the placeholder: `Threads.search`.) The text as it reads: an assistant quote as its words, a file
+//               the web app's attachment-only placeholder. (An agent's `thread_search` is this host's own search over
+//               every thread and every message but the placeholder: `agent-search.ts`.) The text as it reads: an assistant quote as its words, a file
 //               mention's escaped label unescaped, a link as its label.
 //   matched   — word by word (`messageMatcher`): every word of the query must be in the message, ignoring case and
 //               accents, and one shorter than four characters must start a word ("fts" is not in "drafts"). A query
@@ -201,7 +201,8 @@ const iso = (at: number | null) => (at === null ? null : new Date(at).toISOStrin
 /**
  * Search `candidates` for `query` and return at most `limit` matches in T3's order. `subjects` holds each thread's
  * recent use for the ranking (a thread missing from it ranks as one never used, with no palette picks); `now` is the
- * clock T3 ranks by. `picks: false` leaves the palette's picks out, as T3 does for an agent's search.
+ * clock T3 ranks by. `picks: false` leaves the palette's picks out, as T3 does for an agent's search; this host's agent
+ * search (`agent-search.ts`) ranks without them itself, so here nothing passes it, and it is kept as T3's.
  */
 export function searchThreads(candidates: readonly SearchCandidate[], subjects: ReadonlyMap<string, SearchSubject>, query: string, limit: number, now: number, picks = true): ThreadSearchMatch[] {
 	if (messageSearchTokens(query).long.length === 0) return [];
