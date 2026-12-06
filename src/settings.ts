@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Equal, Schema } from "effect";
-import { DEFAULT_SERVER_SETTINGS, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, defaultInstanceIdForDriver, globalIdleCompaction, type IdleCompactionMode, ProjectSettingsOverrides, ProviderDriverKind, ServerSettings, withIdleCompaction, type ProviderInstanceConfig, type ProviderInstanceMutation, type ServerSettingsPatch } from "@t3tools/contracts";
 import { fail } from "./config.ts";
 import { writeJsonAtomic } from "./t3/json-store.ts";
 import { messageOf } from "./host-errors.ts";
@@ -298,9 +298,23 @@ export class ServerSettingsStore {
 		this.#reload();
 		const instances: Record<string, unknown> = isPlainObject(this.#full.providerInstances) ? { ...this.#full.providerInstances } : {};
 		if (mutation.operation === "create" && instances[mutation.instanceId] !== undefined) throw new ProviderInstanceExists(mutation.instanceId);
+		const removedDriver = (instances[mutation.instanceId] as { driver?: unknown } | undefined)?.driver;
 		if (mutation.operation === "upsert" || mutation.operation === "create") instances[mutation.instanceId] = mutation.instance;
 		else delete instances[mutation.instanceId];
-		return this.#commit({ ...this.#patched(patch), providerInstances: instances }, true);
+		const next: Record<string, unknown> = { ...this.#patched(patch), providerInstances: instances };
+		// T3 0.1.14: "A new instance given the same id must not inherit the removed one's per-project switch"; resetting a
+		// built-in default keeps them.
+		if (mutation.operation !== "upsert" && mutation.operation !== "create" && typeof removedDriver === "string" && mutation.instanceId !== defaultInstanceIdForDriver(removedDriver as ProviderDriverKind)) {
+			const overrides = (isPlainObject(next.projectSettingsOverrides) ? next.projectSettingsOverrides : {}) as Record<string, ProjectSettingsOverrides | undefined>;
+			next.projectSettingsOverrides = Object.fromEntries(
+				Object.entries(overrides).map(([projectId, entry]) => {
+					if (entry?.providerInstances?.[mutation.instanceId as never] === undefined) return [projectId, entry];
+					const { [mutation.instanceId]: _removed, ...others } = entry.providerInstances as Record<string, unknown>;
+					return [projectId, { ...entry, providerInstances: others }];
+				}),
+			);
+		}
+		return this.#commit(next, true);
 	}
 
 	subscribe(listener: () => void): () => void {

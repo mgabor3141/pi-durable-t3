@@ -98,6 +98,20 @@ describe("the settings store (T3's patch + persistence semantics)", () => {
 		expect(() => store.updateProviderInstance({ operation: "create", instanceId: "fresh", instance: { driver: "pi", displayName: "pi", enabled: true } } as never)).not.toThrow();
 	});
 
+	// T3 0.1.14 (serverSettings.ts `applyProviderInstanceMutation`): "A new instance given the same id must not inherit the
+	// removed one's per-project switch"; "Resetting a built-in default keeps its per-project switches".
+	it("removing a custom instance removes its per-project switches; removing a built-in default keeps them", async () => {
+		const dir = join(scratch, "store-instance-switches");
+		await mkdir(dir);
+		const store = ServerSettingsStore.open(dir);
+		const instance = { driver: "pi", displayName: "pi 2", enabled: true };
+		store.updateProviderInstance({ operation: "create", instanceId: "pi-2", instance } as never, { projectSettingsOverrides: { p1: { providerInstances: { "pi-2": { enabled: false }, pi: { enabled: false } } } } } as never);
+		const removed = store.updateProviderInstance({ operation: "remove", instanceId: "pi-2" } as never);
+		expect(removed.projectSettingsOverrides).toEqual({ p1: { providerInstances: { pi: { enabled: false } } } });
+		const reset = store.updateProviderInstance({ operation: "remove", instanceId: "pi" } as never);
+		expect(reset.projectSettingsOverrides).toEqual({ p1: { providerInstances: { pi: { enabled: false } } } });
+	});
+
 	it("per-project provider overrides (projectSettingsOverrides, #17879) are stored and echoed as T3 does — a plain ServerSettings field the generic store keeps", async () => {
 		const dir = join(scratch, "store-project-overrides");
 		await mkdir(dir);
