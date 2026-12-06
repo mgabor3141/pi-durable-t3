@@ -94,6 +94,27 @@ type EventDraft =
 const now = () => new Date().toISOString();
 const keyOf = (threadId: string, tabId: string) => `${threadId}\u0000${tabId}`;
 
+const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
+
+/**
+ * T3's `stopUnresponsiveScript` (ServerBrowserPage.ts).
+ * A same-site navigation reuses the renderer, so it never commits while a page script holds it.
+ * Call before starting the navigation: Chrome does not deliver a terminate once one is pending.
+ */
+const stopUnresponsiveScript = async (cdp: CDPSession, budgetMs = Infinity) => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const answered = cdp.send("Runtime.evaluate", { expression: "0" }).then(
+		() => true,
+		() => true,
+	);
+	const expired = new Promise<boolean>((resolve) => {
+		timer = setTimeout(() => resolve(false), Math.min(budgetMs, UNRESPONSIVE_SCRIPT_PROBE_MS));
+	});
+	const responsive = await Promise.race([answered, expired]).finally(() => clearTimeout(timer));
+	// Not awaited: a renderer blocked on something other than script may never acknowledge it.
+	if (!responsive) void cdp.send("Runtime.terminateExecution").catch(() => undefined);
+};
+
 /** A step that did not answer in time: the browser may be unwell, where any other failure has a cause of its own. */
 export class TimeoutError extends Error {}
 
@@ -329,6 +350,11 @@ class PreviewTab {
 		await this.#navigate(url);
 	}
 
+	/** T3's `leaveBusyPage`: a pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
+	leaveBusyPage(cdp: CDPSession): Promise<void> {
+		return this.dialog ? Promise.resolve() : stopUnresponsiveScript(cdp);
+	}
+
 	async #navigate(url: string): Promise<void> {
 		this.touch();
 		const page = this.page;
@@ -546,14 +572,20 @@ class PreviewTab {
 			case "text":
 				if (typeof message.text === "string") await cdp.send("Input.insertText", { text: message.text });
 				return;
+			// T3 stops a page script that never yields before each navigation (`leaveBusyPage`), so the page can be left.
 			case "navigate":
-				if (typeof message.url === "string") await this.navigate(normalizeUrl(message.url));
+				if (typeof message.url === "string") {
+					await this.leaveBusyPage(cdp);
+					await this.navigate(normalizeUrl(message.url));
+				}
 				return;
 			case "history":
+				await this.leaveBusyPage(cdp);
 				if (message.delta === -1) await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				else if (message.delta === 1) await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				return;
 			case "reload":
+				await this.leaveBusyPage(cdp);
 				if (message.ignoreCache === true) {
 					await withTimeout(cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload");
 					return;
@@ -1001,7 +1033,10 @@ export class PreviewSessions {
 			// T3's order: clear, then reload.
 			if (input.clear === "cookies" && tab.context !== undefined) await tab.context.clearCookies().catch(() => undefined);
 			else if (input.clear === "cache") await tab.cdp?.send("Network.clearBrowserCache").catch(() => undefined);
-			if (input.hardReload === true && tab.cdp !== undefined) await withTimeout(tab.cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload").catch(() => undefined);
+			if (input.hardReload === true && tab.cdp !== undefined) {
+				await tab.leaveBusyPage(tab.cdp);
+				await withTimeout(tab.cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload").catch(() => undefined);
+			}
 		}
 		await tab.applySetting();
 		return tab.snapshot;

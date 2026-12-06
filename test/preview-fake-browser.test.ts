@@ -50,6 +50,10 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cd
 				calls.push("page.reload");
 				return null;
 			},
+			goBack: async () => {
+				calls.push("goBack");
+				return null;
+			},
 			title: async () => "",
 			url: () => "http://workspace:3000/",
 			close: async () => {
@@ -124,6 +128,37 @@ describe("a preview tab on a recording browser", () => {
 			await viewer.input({ type: "reload", ignoreCache: true });
 			expect(calls).toContain("cdp Page.reload ignoreCache");
 		} finally {
+			await preview.closeAll();
+		}
+	});
+
+	// T3's `leaveBusyPage` (ServerBrowser.ts, ServerBrowserPage.ts `stopUnresponsiveScript`): a page whose script never
+	// yields does not answer a probe within a second, and its script is terminated before the page is reloaded or left;
+	// else the navigation would wait on the script for good.
+	it("a page script that never yields is stopped before a reload, a navigation or a step back, as T3's is", async () => {
+		const { calls, source } = fakeBrowser(undefined, { cdp: { "Runtime.evaluate": new Promise<void>(() => {}) } });
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const viewer = await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+			await viewer.input({ type: "takeControl" });
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const steps = [
+				[() => viewer.input({ type: "reload" }), "page.reload"],
+				[() => viewer.input({ type: "reload", ignoreCache: true }), "cdp Page.reload ignoreCache"],
+				[() => viewer.input({ type: "navigate", url: "http://workspace:3000/next" }), "goto"],
+				[() => viewer.input({ type: "history", delta: -1 }), "goBack"],
+				[() => preview.adjust({ threadId: "thread", tabId: session.id, hardReload: true } as never), "cdp Page.reload ignoreCache"],
+			] as const;
+			for (const [step, call] of steps) {
+				calls.length = 0;
+				const done = step();
+				await vi.advanceTimersByTimeAsync(1_000);
+				await done;
+				expect(calls.filter((made) => made === "cdp Runtime.evaluate" || made === "cdp Runtime.terminateExecution" || made === call), call).toEqual(["cdp Runtime.evaluate", "cdp Runtime.terminateExecution", call]);
+			}
+		} finally {
+			vi.useRealTimers();
 			await preview.closeAll();
 		}
 	});
