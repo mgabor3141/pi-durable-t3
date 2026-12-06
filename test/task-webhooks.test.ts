@@ -44,6 +44,7 @@ async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["
 		thread: async () => ({ projectId: "p", archived: false }),
 		queuedOccurrence: async () => null,
 		runOutcome: async () => null,
+		dispatched: async () => false,
 		isNonGitProject: async () => false,
 		missingModel: () => undefined,
 		providerListed: () => true,

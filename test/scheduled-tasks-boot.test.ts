@@ -253,3 +253,34 @@ it("a scheduled task's prompt tells the model which task sent it (T3's withMessa
 		await rm(scratch, { recursive: true, force: true });
 	}
 });
+
+it("a run's dispatch was accepted once a thread holds its message: its bound thread, or one its project made since the run started (T3 0.1.14's retry)", { timeout: 30_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const { createNamed } = await import("./threads-harness.ts");
+	const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+	await createNamed(f.threads, f.harness, f.model)({ threadId: "bound", projectId: "p" });
+	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-sched-dispatched-"));
+	const bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry }), log, f.threads, f.model.models);
+	bridge.start();
+	await bridge.loaded();
+	try {
+		const dispatch = scheduledTaskDispatch(bridge);
+		const provenance = { createdBy: "user", creationSource: "web" } as const;
+		const since = Date.now();
+		const bound = { projectId: "p", threadId: "bound", since, messageIds: ["scheduled-task-message:t:1:scheduled"] };
+		expect(await dispatch.dispatched(bound), "nothing sent yet").toBe(false);
+		f.model.respond(fauxAssistantMessage("done"));
+		await dispatch.queue({ threadId: "bound", projectId: "p", commandId: "scheduled-task:t:1:scheduled", messageId: "scheduled-task-message:t:1:scheduled", text: "hourly", provenance });
+		expect(await dispatch.dispatched(bound)).toBe(true);
+
+		const launchedRun = { projectId: "p", threadId: null, since, messageIds: ["scheduled-task-message:u:2:scheduled", "scheduled-task-message:u:2:manual"] };
+		expect(await dispatch.dispatched(launchedRun), "no thread made yet holds it").toBe(false);
+		f.model.respond(fauxAssistantMessage("done"));
+		await dispatch.launch({ commandId: "scheduled-task:u:2:scheduled", messageId: "scheduled-task-message:u:2:scheduled", projectId: "p", title: "Digest", text: "go", modelSelection: { instanceId: "pi", model: `${f.model.modelRef.provider}/${f.model.modelRef.modelId}` } as never, provenance });
+		expect(await dispatch.dispatched(launchedRun)).toBe(true);
+		expect(await dispatch.dispatched({ ...launchedRun, since: Date.now() + 60_000 }), "a thread made before the run started is not its").toBe(false);
+	} finally {
+		await bridge.close();
+		await rm(scratch, { recursive: true, force: true });
+	}
+});

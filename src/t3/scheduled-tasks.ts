@@ -62,6 +62,9 @@ export interface ScheduledTaskDispatch {
 	 * (the thread is gone, no run carries the message, it did not end within `timeoutMs`, `signal` aborted, or the message
 	 * moved into another run). */
 	runOutcome(threadId: string, messageId: string, timeoutMs: number, signal: AbortSignal): Promise<ScheduledRunOutcome | null>;
+	/** Whether a run's dispatch was accepted: a thread holds one of `messageIds`, its bound `threadId`, or for a launch one
+	 * the project made at or after `since` (T3 reads the dispatch's command receipt). */
+	dispatched(run: { projectId: string; threadId: string | null; since: number; messageIds: readonly string[] }): Promise<boolean>;
 	/** T3's `ThreadLaunchService.isNonGitProject`: the project's folder is known and is not in a Git repository. */
 	isNonGitProject(projectId: string): Promise<boolean>;
 	/** The model a selection names when the catalog does not have it, which a launch refuses (`Bridge.missingModel`). */
@@ -194,7 +197,17 @@ export class ScheduledTasks {
 				// T3 0.1.14: "A slot still on time that came after the interrupted run started was never sent."
 				const slot = task.enabled ? currentFixedTimeSlot(task.schedule, now) : null;
 				const next = slot !== null && task.lastRunAt !== null && Date.parse(task.lastRunAt) < slot.getTime() ? slot.toISOString() : nextRunAfterRun(task, now);
-				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: next, updatedAt: now.toISOString(), runCount: task.runCount + 1 });
+				// T3 0.1.14: "A one-time run counts from its start, so an interrupted one has no next run. Its dispatch is
+				// committed with an accepted receipt; without one, run it again." Here a dispatch is accepted once a thread holds
+				// the run's message; one that cannot be read counts as accepted, as T3's failed read does.
+				const startedAt = task.lastRunAt === null ? Number.NaN : Date.parse(task.lastRunAt);
+				const runAt = next === null && task.enabled && task.schedule.type === "once" && Number.isFinite(startedAt) ? task.schedule.runAt : undefined;
+				const retry =
+					runAt !== undefined &&
+					!(await this.#dispatch
+						.dispatched({ projectId: task.projectId, threadId: task.threadId, since: startedAt, messageIds: ["scheduled", "manual"].map((trigger) => `scheduled-task-message:${task.id}:${startedAt}:${trigger}`) })
+						.catch(() => true));
+				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: retry ? new Date(runAt).toISOString() : next, updatedAt: now.toISOString(), runCount: task.runCount + (retry ? 0 : 1) });
 			}
 			// A task whose model was taken out of the catalog while the host was off is given the project's default model
 			// for good (`#fallbackModel`), as its runs would be, when its provider still lists other models. A provider that
@@ -786,6 +799,16 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 				if (signal.aborted || !bridge.hasThread(threadId)) return null;
 				throw error;
 			}
+		},
+		dispatched: async (run) => {
+			await bridge.loaded();
+			const threadIds = run.threadId !== null ? [run.threadId] : bridge.threadRecords().filter((thread) => thread.projectId === run.projectId && thread.createdAt >= run.since).map((thread) => thread.threadId);
+			for (const threadId of threadIds) {
+				if (!bridge.hasThread(threadId)) continue;
+				const { projection } = await bridge.projection(threadId);
+				if (projection.messages.some((message) => run.messageIds.includes(message.id))) return true;
+			}
+			return false;
 		},
 		isNonGitProject: async (projectId) => {
 			const project = bridge.config.registry.list().find((candidate) => candidate.id === projectId);

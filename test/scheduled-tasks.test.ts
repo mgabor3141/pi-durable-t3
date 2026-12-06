@@ -100,6 +100,8 @@ async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTask
 		thread: options.dispatch?.thread ?? (async () => ({ projectId: "p", archived: false })),
 		queuedOccurrence: options.dispatch?.queuedOccurrence ?? (async () => null),
 		runOutcome: options.dispatch?.runOutcome ?? (async () => null),
+		// No thread holds an interrupted run's message, unless the test says otherwise.
+		dispatched: options.dispatch?.dispatched ?? (async () => false),
 		isNonGitProject: options.dispatch?.isNonGitProject ?? (async () => false),
 		// The catalog has every model a test names, unless the test says otherwise.
 		missingModel: options.dispatch?.missingModel ?? (() => undefined),
@@ -638,6 +640,31 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await fixture({ dir, dispatch: { launch, runOutcome: third.runOutcome } });
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(third.waiting.size).toBe(0);
+	});
+
+	it("restart: a one-time task's run interrupted before its dispatch was accepted runs again; one accepted does not (T3 0.1.14)", async () => {
+		for (const accepted of [false, true]) {
+			const asked: Parameters<ScheduledTaskDispatch["dispatched"]>[0][] = [];
+			const { dir, tasks, harness, clock, advance } = await fixture({ dispatch: { launch: () => new Promise<void>(() => {}) } });
+			const task = (await tasks.upsert(input({ schedule: { type: "once", runAt: "2026-07-01T12:30:00Z" } }))).task;
+			advance(30 * 60_000);
+			void tasks.tick();
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await harness.close(BACKGROUND_CONTEXT);
+
+			const reopened = await fixture({ dir, dispatch: { dispatched: async (run) => (asked.push(run), accepted) } });
+			reopened.clock.now = clock.now;
+			const startedAt = Date.parse("2026-07-01T12:30:00Z");
+			expect(asked).toEqual([{ projectId: "p", threadId: null, since: startedAt, messageIds: [`scheduled-task-message:${task.id}:${startedAt}:scheduled`, `scheduled-task-message:${task.id}:${startedAt}:manual`] }]);
+			expect(reopened.tasks.list().tasks[0]).toMatchObject(
+				accepted
+					? { lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, runCount: 1, nextRunAt: null }
+					: { lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, runCount: 0, nextRunAt: "2026-07-01T12:30:00.000Z" },
+			);
+			reopened.advance(60_000);
+			await reopened.tasks.tick();
+			expect(reopened.calls.length, accepted ? "not run again" : "run again").toBe(accepted ? 0 : 1);
+		}
 	});
 
 	it("restart: a run interrupted before a fixed-time slot the host is back in time for is given that slot (T3 0.1.14)", async () => {
