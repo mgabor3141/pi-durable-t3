@@ -60,6 +60,9 @@ import { type CatalogEntry, type StreamUpdate, ThreadView, type ThreadViewHost }
 
 export { CommandError, ThreadIdTakenError, type StreamUpdate };
 
+/** T3's refusal of a `reuseExistingThread` launch onto a thread that is not empty, active and in the launch's project. */
+const NOT_REUSABLE = "Only an empty active thread in the target project can change workspace during launch.";
+
 
 /** Rebind the context's attachment ids to the adopted copies, so its inline image/file references keep resolving
  * after the client deletes the pending upload. */
@@ -1254,15 +1257,29 @@ export class Bridge {
 		initialMessage?: { messageId?: string; text: string; context?: OrchestrationMessageContext | undefined; attachments?: readonly AttachmentRecord[] | undefined } | undefined;
 		/** Who launched it: the thread and its first message carry it (T3's `ThreadLaunchService`). */
 		provenance?: Provenance;
+		/** T3 0.1.14: launch into the existing empty thread `threadId` instead of making one. */
+		reuseExistingThread?: boolean | undefined;
 	}): Promise<string> {
 		// A Scratch launch names the folder it claims: T3 names it from the first message, else the title.
 		const launchText = input.initialMessage?.text ?? input.title;
 		const provenance = input.provenance ?? USER_WEB;
+		const reuse = input.reuseExistingThread === true;
+		if (reuse && input.threadId === undefined) throw new CommandError("Reusing an existing thread requires a thread id.");
 		// T3 0.1.14 (`threadIdTaken`): a launch onto the id of a thread that another command made, a deleted one included
-		// (T3's tombstones keep their ids), creates nothing, and the client retries with a new id. A replay of the launch
-		// that made it finds the receipt that launch kept and goes on.
+		// (T3's tombstones keep their ids), creates nothing; T3's web app gives the draft a new thread id, and the person
+		// sends it again. A replay of the launch that made it finds the receipt that launch kept and goes on. An empty
+		// active thread of the launch's project is taken over, as T3 takes one over for `reuseExistingThread`
+		// (`validateReusableThread`), and unlike T3 without it too: here a launch makes its thread before its first message,
+		// which can then be refused, and the person's next send (T3 keeps the draft's id after such a refusal) goes there.
 		const replay = (await this.#store.receipt(input.commandId)) !== undefined;
-		if (!replay && input.threadId !== undefined && this.hasThread(input.threadId)) throw new ThreadIdTakenError();
+		if (!replay && input.threadId !== undefined) {
+			const existing = this.#thread(input.threadId);
+			if (existing === undefined && reuse) throw new CommandError("Failed to launch thread");
+			if (existing !== undefined) {
+				const empty = existing.projectId === input.projectId && existing.archivedAt === undefined && (await this.projection(input.threadId).then(({ projection }) => projection.messages.length === 0 && projection.runs.length === 0));
+				if (!empty) throw reuse ? new CommandError(NOT_REUSABLE) : new ThreadIdTakenError();
+			}
+		}
 		// T3 checks a launch's selection before it creates the thread (`assertProviderInstanceEnabled`), so a launch refused
 		// for it leaves no empty thread behind. A replayed launch, whose thread exists, is not checked again: T3 skips the
 		// check for a command it already accepted.

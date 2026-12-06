@@ -656,6 +656,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 						generateTitle: input.generateTitle === true,
 						modelSelection: input.modelSelection,
 						workspaceStrategy: input.workspaceStrategy,
+						reuseExistingThread: input.reuseExistingThread,
 						provenance: { createdBy: "user", creationSource: input.creationSource ?? "web" },
 						initialMessage:
 							message === undefined
@@ -672,7 +673,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 				},
 				// The declared failure is `OrchestrationV2ThreadLaunchError`, and its payload names the project the client
 				// asked about — the whole point of the field (design.md, Invariants).
-				// T3 0.1.14: a launch whose thread id was taken says so, and the client retries it with a new id.
+				// T3 0.1.14: a launch whose thread id was taken says so, and T3's web app gives the draft a new thread id.
 				(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}) }),
 			),
 		// T3's scheduled tasks (`scheduled-tasks.ts`); a refusal is the contract's typed error, which the edit dialog

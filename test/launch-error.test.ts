@@ -88,7 +88,8 @@ await seedProjects(root, [{ id: "p-registered-1", title: "Real", path: projectDi
 		expect((ok as { threadId: string }).threadId).toBe("launch-real");
 
 		// T3 0.1.14's `threadIdTaken`: a launch onto a thread id that another command made creates nothing and sends
-		// nothing into that thread, and says so, so the client retries with a new id (`wasLaunchThreadIdTaken`).
+		// nothing into that thread, and says so, so T3's web app gives the draft a new id (`wasLaunchThreadIdTaken`). The
+		// thread has a message: an empty one is taken over (launch-taken.test.ts).
 		const launchOnto = (commandId: string, threadId: string) =>
 			ws.call("orchestration.launchThread", {
 				commandId,
@@ -101,9 +102,11 @@ await seedProjects(root, [{ id: "p-registered-1", title: "Real", path: projectDi
 				workspaceStrategy: { type: "root" },
 				initialMessage: { messageId: `msg-${commandId}`, role: "user", text: "not for this thread", attachments: [] },
 			});
-		const taken = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadLaunchError))(exitError(await launchOnto("cmd-launch-taken", "launch-real"), "a launch onto another launch's thread"));
+		exitValue(await launchOnto("cmd-launch-full", "launch-full"), "a launch with a first message");
+		const taken = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadLaunchError))(exitError(await launchOnto("cmd-launch-taken", "launch-full"), "a launch onto another launch's thread"));
 		expect(taken).toMatchObject({ commandId: "cmd-launch-taken", projectId: "p-registered-1", message: "Failed to launch thread", threadIdTaken: true });
-		const messages = async () => (exitValue(await ws.call("orchestration.getThreadProjection", { threadId: "launch-real" }), "projection") as { messages: { id: string }[] }).messages.map((message) => message.id);
+		const messages = async () => (exitValue(await ws.call("orchestration.getThreadProjection", { threadId: "launch-full" }), "projection") as { messages: { id: string }[] }).messages.map((message) => message.id);
+		expect(await messages()).toContain("msg-cmd-launch-full");
 		expect(await messages(), "the other thread was not sent the message").not.toContain("msg-cmd-launch-taken");
 		// A replay of the launch that made the thread (the same commandId) is not a collision: it answers that thread.
 		const replayed = exitValue(await ws.call("orchestration.launchThread", {
