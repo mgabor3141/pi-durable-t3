@@ -20,9 +20,9 @@ import { makePreviewStreamHandler } from "../src/t3/preview-http.ts";
 import { PreviewSessions } from "../src/t3/preview.ts";
 
 /** A browser that answers every call a tab makes and records the ones that matter here. `loaded`: a page's `goto`
- * answers only once it has (a page that is still loading). `held`: a `newPage`, or a CDP method, answers only once its
- * promise has. */
-function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cdp?: Record<string, Promise<void>> } = {}) {
+ * answers only once it has (a page that is still loading). `held`: a `newPage`, `clearCookies` or a CDP method answers only
+ * once its promise has. */
+function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; clearCookies?: Promise<void>; cdp?: Record<string, Promise<void>> } = {}) {
 	const calls: string[] = [];
 	const cdp = {
 		send: async (method: string, params?: Record<string, unknown>) => {
@@ -63,7 +63,10 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cd
 		};
 		return page;
 	};
-	const context = { newPage, newCDPSession: async () => cdp, on: () => undefined, isClosed: () => false, clearCookies: async () => void calls.push("clearCookies") };
+	const context = { newPage, newCDPSession: async () => cdp, on: () => undefined, isClosed: () => false, clearCookies: async () => {
+		calls.push("clearCookies");
+		await held.clearCookies;
+	} };
 	const source: PreviewBrowserSource = { browser: async () => ({}) as never, context: async () => context as never };
 	return { calls, source };
 }
@@ -179,6 +182,25 @@ describe("a preview tab on a recording browser", () => {
 			void viewer.input({ type: "reload", ignoreCache: true }).then(() => settled.push("input"));
 			await vi.advanceTimersByTimeAsync(5_001);
 			expect(settled.sort()).toEqual(["adjust", "input"]);
+		} finally {
+			vi.useRealTimers();
+			await preview.closeAll();
+		}
+	});
+
+	// The same for T3's "Clear cookies" and "Clear cache": a browser that stops answering must not leave the request (and
+	// the panel's error toast) waiting for good.
+	it("a clear the browser never answers gives up after the CDP time limit", async () => {
+		const never = new Promise<void>(() => {});
+		const { source } = fakeBrowser(undefined, { clearCookies: never, cdp: { "Network.clearBrowserCache": never } });
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const settled: string[] = [];
+			for (const clear of ["cookies", "cache"] as const) void preview.adjust({ threadId: "thread", tabId: session.id, clear } as never).then(() => settled.push(clear));
+			await vi.advanceTimersByTimeAsync(5_001);
+			expect(settled.sort()).toEqual(["cache", "cookies"]);
 		} finally {
 			vi.useRealTimers();
 			await preview.closeAll();

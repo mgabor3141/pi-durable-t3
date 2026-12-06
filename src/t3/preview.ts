@@ -1031,8 +1031,8 @@ export class PreviewSessions {
 		});
 		if (tab.page !== undefined) {
 			// T3's order: clear, then reload.
-			if (input.clear === "cookies" && tab.context !== undefined) await tab.context.clearCookies().catch(() => undefined);
-			else if (input.clear === "cache") await tab.cdp?.send("Network.clearBrowserCache").catch(() => undefined);
+			if (input.clear === "cookies" && tab.context !== undefined) await withTimeout(tab.context.clearCookies(), CDP_TIMEOUT_MS, "preview clear cookies").catch(() => undefined);
+			else if (input.clear === "cache" && tab.cdp !== undefined) await withTimeout(tab.cdp.send("Network.clearBrowserCache"), CDP_TIMEOUT_MS, "preview clear cache").catch(() => undefined);
 			if (input.hardReload === true && tab.cdp !== undefined) {
 				await tab.leaveBusyPage(tab.cdp);
 				await withTimeout(tab.cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload").catch(() => undefined);
