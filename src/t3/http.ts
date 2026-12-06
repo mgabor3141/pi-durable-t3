@@ -32,7 +32,8 @@ import * as Mime from "effect/http/Mime";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM, splitLargeSocketFrames } from "@t3tools/shared/socketFrameParts";
-import { HTML_RENDER_ESCAPE_SCRIPT, HTML_RENDER_FULLSCREEN_PARAM } from "@t3tools/shared/htmlRender";
+import { FILE_PREVIEW_SCROLL_SCRIPT, HTML_RENDER_ESCAPE_SCRIPT, HTML_RENDER_FULLSCREEN_PARAM } from "@t3tools/shared/htmlRender";
+import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { withSocketHeartbeat } from "@t3tools/t3-server/socketHeartbeat";
 import { WsRpcGroup } from "@t3tools/contracts";
 import { type AuthStore, offersDpop, PairingRateLimit } from "./auth.ts";
@@ -386,10 +387,15 @@ export function makeServerLayer(deps: {
 				if (asset === null) return HttpServerResponse.text("Not Found", { status: 404 });
 				const renderIntent = "renderIntent" in asset ? asset.renderIntent : undefined;
 				const served = assetResponse(asset.mimeType, renderIntent);
-				// T3 0.1.14: an inline page opened fullscreen (`?t3-fullscreen`) gets the script that hands Escape back to the app.
-				// T3 serves a page preview's HTML before this, with its own script.
-				const escape = renderIntent === undefined && served.contentType === "text/html; charset=utf-8" && new URL(request.url, "http://bridge").searchParams.has(HTML_RENDER_FULLSCREEN_PARAM);
-				return HttpServerResponse.uint8Array(escape ? Buffer.concat([asset.bytes, Buffer.from(HTML_RENDER_ESCAPE_SCRIPT)]) : asset.bytes, { contentType: served.contentType, headers: served.headers });
+				const html = served.contentType === "text/html; charset=utf-8";
+				// T3's page preview ends with the script that reports and restores its scroll position across the reload that
+				// follows each workspace change; a page too large for T3 to buffer (`readMcpAppHtml`'s limit) is served as is.
+				const scroll = renderIntent === "file-preview" && html && asset.bytes.byteLength <= MCP_APP_MAX_HTML_BYTES + 128 * 1024;
+				// T3 0.1.14: otherwise an HTML asset opened fullscreen (`?t3-fullscreen`) gets the script that hands Escape back to
+				// the app.
+				const escape = !scroll && html && new URL(request.url, "http://bridge").searchParams.has(HTML_RENDER_FULLSCREEN_PARAM);
+				const script = scroll ? FILE_PREVIEW_SCROLL_SCRIPT : escape ? HTML_RENDER_ESCAPE_SCRIPT : undefined;
+				return HttpServerResponse.uint8Array(script === undefined ? asset.bytes : Buffer.concat([asset.bytes, Buffer.from(script)]), { contentType: served.contentType, headers: served.headers });
 			}),
 		),
 		// The upload route (T3's `AttachmentUpload`): the signed URL is the credential, and the POST body is the file's

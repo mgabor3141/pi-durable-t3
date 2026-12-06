@@ -5,7 +5,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { HTML_RENDER_ESCAPE_SCRIPT, HTML_RENDER_FULLSCREEN_PARAM } from "@t3tools/shared/htmlRender";
+import { FILE_PREVIEW_SCROLL_SCRIPT, HTML_RENDER_ESCAPE_SCRIPT, HTML_RENDER_FULLSCREEN_PARAM } from "@t3tools/shared/htmlRender";
+import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { expect, it } from "vitest";
 import { attachT3 } from "../src/bridge.ts";
 import { Attachments } from "../src/t3/attachments.ts";
@@ -41,7 +42,7 @@ it("leaves images, media and PDFs as they are", () => {
 	}
 });
 
-it("serves a page preview's files to be revalidated, and an inline page opened fullscreen with T3's Escape script (T3 0.1.14)", async () => {
+it("serves a page preview's files to be revalidated and its page with T3's scroll script, and an inline page opened fullscreen with T3's Escape script (T3 0.1.14)", async () => {
 	const f = await makeThreads({ projects: [{ id: "p" }] });
 	const root = f.projects[0]!.cwd;
 	await writeFile(join(root, "index.html"), "<h1>hi</h1>");
@@ -70,7 +71,15 @@ it("serves a page preview's files to be revalidated, and an inline page opened f
 			const served = await fetch(`http://127.0.0.1:${PORT}/api/assets/${token}/${name}?${HTML_RENDER_FULLSCREEN_PARAM}`);
 			expect(served.headers.get("cache-control"), name).toBe("private, no-cache");
 		}
-		expect(await (await fetch(`http://127.0.0.1:${PORT}/api/assets/${token}/index.html?${HTML_RENDER_FULLSCREEN_PARAM}`)).text()).toBe("<h1>hi</h1>");
+		// A page preview ends with T3's scroll script instead, and the files it loads are as they are.
+		expect(await (await fetch(`http://127.0.0.1:${PORT}/api/assets/${token}/index.html?${HTML_RENDER_FULLSCREEN_PARAM}`)).text()).toBe(`<h1>hi</h1>${FILE_PREVIEW_SCROLL_SCRIPT}`);
+		expect(await (await fetch(`http://127.0.0.1:${PORT}/api/assets/${token}/index.html`)).text()).toBe(`<h1>hi</h1>${FILE_PREVIEW_SCROLL_SCRIPT}`);
+		expect(await (await fetch(`http://127.0.0.1:${PORT}/api/assets/${token}/style.css`)).text()).toBe("h1 { color: red }");
+		// One too large for T3 to buffer is served as it is.
+		const large = `<p>${"x".repeat(MCP_APP_MAX_HTML_BYTES + 128 * 1024)}</p>`;
+		await writeFile(join(root, "large.html"), large);
+		const largeToken = (await assets.issue({ _tag: "workspace-file", threadId: "t", path: join(root, "large.html") } as never)).relativeUrl.split("/")[3]!;
+		expect((await (await fetch(`http://127.0.0.1:${PORT}/api/assets/${largeToken}/large.html`)).text()).length).toBe(large.length);
 	} finally {
 		await t3.close();
 	}
