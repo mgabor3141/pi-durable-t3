@@ -98,7 +98,8 @@ describe("an agent's search", () => {
 		expect(search([entry], "which hindsight version did we choose").matches.map((match) => match.entry)).toEqual([entry.entryId]);
 		const three = c({ threadId: "three", text: "the kept compaction entries" });
 		const one = c({ threadId: "one", text: "compaction only" });
-		expect(search([one, three], '"kept" compaction entries').matches.map((match) => match.threadId)).toEqual(["three", "one"]);
+		// A word in quotes is needed, as written, in both passes (since quoted parts are phrases wherever they stand).
+		expect(search([one, three], '"kept" compaction entries').matches.map((match) => match.threadId)).toEqual(["three"]);
 	});
 
 	it("the any-word pass ranks by words before it keeps the newest 2,000 hits", () => {
@@ -192,5 +193,21 @@ describe("an agent's search", () => {
 		// T3's matcher: a short word only narrows, so one alone in quotes is found where a word starts with it.
 		expect(search([ci, apart, inside], '"ci"').matches.map((match) => match.threadId).toSorted()).toEqual(["apart", "ci", "inside"]);
 		expect(search([ci, apart, inside], "ci cd").matches).toEqual([]);
+	});
+
+	it("a part in quotes is an exact phrase wherever it stands, the rest ordinary words; every phrase is needed in both passes", () => {
+		const hit = c({ threadId: "hit", text: "postgres says: Connection refused on 5432" });
+		const apart = c({ threadId: "apart", text: "the connection was refused by postgres" });
+		const other = c({ threadId: "other", text: "connection refused by redis" });
+		const threads = (query: string, candidates: readonly SearchCandidate[] = [hit, apart, other]) => search(candidates, query).matches.map((match) => match.threadId);
+		expect(threads('"connection refused" postgres')).toEqual(["hit"]);
+		expect(threads('postgres "connection refused"')).toEqual(["hit"]);
+		expect(search([hit], '"connection refused" postgres').matches[0]!.snippet).toBe("postgres says: Connection refused on 5432");
+		// With too few every-word threads, entries with every phrase and some of the other words follow; never one without a phrase.
+		expect(threads('"connection refused" postgres redis').toSorted()).toEqual(["hit", "other"]);
+		// Two phrases, and one of words under three letters.
+		expect(threads('"connection refused" "on 5432"')).toEqual(["hit"]);
+		expect(threads("“connection refused” postgres")).toEqual(["hit"]);
+		expect(threads('"earl grey" hot', [c({ threadId: "tea", text: "Earl Grey, hot" }), c({ threadId: "cold", text: "grey earl, hot" })])).toEqual(["tea"]);
 	});
 });

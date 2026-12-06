@@ -3,7 +3,8 @@
 // hit names its entry (`thread_log` opens there) and its kind, a thread shows up to three hits, and the page goes on
 // with `offset`.
 //   matched   — word by word, as T3's (`messageMatcher`): every word of the query in one message; "in quotes": the
-//               words together, as written. When that finds fewer threads than asked for (rows, in one thread), entries
+//               words together, as written, wherever the quotes stand, each phrase as T3 matches a query wholly in
+//               quotes, and needed in both passes. When that finds fewer threads than asked for (rows, in one thread), entries
 //               with some of the words follow, more words first: a question typed whole still finds something. Each
 //               word graded as T3 grades it; no other ranking.
 //   threads   — more of the words first, then as T3 ranks an agent's matches (`rankMessageMatches` without picks or
@@ -61,11 +62,26 @@ export const QUERY_CHARS = 1_000;
  * it grades, and "a" is everywhere (63 of them took 5 s on 5.4 M characters). */
 export const QUERY_SHORT_WORDS = 16;
 
+/** A query's parts: phrases in quotes, each found as written wherever it stands, and the words around them. T3's
+ * matcher takes a query wholly in quotes as one phrase (`words` is then the query as it is), and keeps a quote in the
+ * middle of a query as part of its word: "connection refused" postgres would be three words with quotes. */
+export function queryParts(query: string): { readonly phrases: readonly string[]; readonly words: string } {
+	// T3's double quotes, curly ones too (`isExactQuery`). One phrase and nothing else is T3's own exact query.
+	if (/^["“”][^"“”]*["“”]$/.test(query.trim())) return { phrases: [], words: query };
+	const phrases: string[] = [];
+	const words = query.replace(/["“”]([^"“”]*)["“”]/g, (_quoted, phrase: string) => {
+		if (phrase.trim() !== "") phrases.push(phrase.trim());
+		return " ";
+	});
+	return { phrases, words };
+}
+
 /** A query of words under three letters only, not in quotes: T3 searches such a query for nothing (its index cannot),
  * which an agent would read as "not found". In quotes T3's matcher finds them as written, whole words together. */
 export function onlyShortWords(query: string): boolean {
-	const tokens = messageSearchTokens(query);
-	return tokens.long.length === 0 && tokens.short.length > 0 && !tokens.exact;
+	const { phrases, words } = queryParts(query);
+	const tokens = messageSearchTokens(words);
+	return phrases.length === 0 && tokens.long.length === 0 && tokens.short.length > 0 && !tokens.exact;
 }
 
 /** How many of `query`'s words are under three letters, as T3's matcher tells them (two CJK characters are a word). */
@@ -106,9 +122,10 @@ export interface AgentSearchFilter {
 /** Search `candidates` for `query`: the threads from `offset` on, at most `limit`, each with its best rows; with
  * `threadId`, that thread's rows from `offset` on, oldest first. `more` when some are left. */
 export function searchForAgent(candidates: readonly Candidate[], query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }, now: number): { readonly matches: AgentSearchMatch[]; readonly more: boolean } {
-	const tokens = messageSearchTokens(query);
+	const { phrases, words: rest } = queryParts(query);
+	const tokens = messageSearchTokens(rest);
 	// Words under three letters alone are searched only in quotes, as written (`onlyShortWords`).
-	if (tokens.long.length === 0 && !(tokens.exact && tokens.words.length > 0)) return { matches: [], more: false };
+	if (tokens.long.length === 0 && phrases.length === 0 && !(tokens.exact && tokens.words.length > 0)) return { matches: [], more: false };
 	// `words`: how many of the query's words the entry holds.
 	type Hit = { readonly row: Candidate; readonly quality: number; readonly words: number; readonly snippet: string };
 	const { threadId, after, before, kinds } = options;
@@ -130,12 +147,27 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 	// order typed among words of one length.
 	const distinct = [...new Set(tokens.long)];
 	const anyWords = distinct.toSorted((left, right) => Array.from(right).length - Array.from(left).length).slice(0, ANY_WORDS);
-	const every = messageMatcher(query);
+	// A phrase counts as one word.
+	const total = distinct.length + phrases.length;
+	// Every phrase, each as T3's matcher finds a query wholly in quotes; the first one's place starts the snippet.
+	const inQuotes = phrases.map((phrase) => messageMatcher(`"${phrase}"`));
+	const quoted = (text: string): { quality: number; offset: number } | null | undefined => {
+		let all: { quality: number; offset: number } | undefined;
+		for (const phrase of inQuotes) {
+			const match = phrase(text);
+			if (match === null) return null;
+			all = { quality: Math.min(all?.quality ?? Infinity, match.quality), offset: all?.offset ?? match.offset };
+		}
+		return all;
+	};
+	const every = tokens.words.length === 0 ? undefined : messageMatcher(rest);
 	const found = pass((text) => {
-		const match = every(text);
-		return match === null ? null : { ...match, words: distinct.length };
+		const inQuote = quoted(text);
+		const match = inQuote === null ? null : every === undefined ? inQuote! : every(text);
+		if (match === null) return null;
+		return { quality: Math.min(match.quality, inQuote?.quality ?? Infinity), offset: inQuote?.offset ?? match.offset, words: total };
 	});
-	// Too little with every word: entries with some of the words follow, more words first. Not for "words in quotes".
+	// Too little with every word: entries with some of the words follow, more words first. Not for a query wholly in quotes.
 	// Counted as shown, rows with one snippet as one; a page that is just full also asks, so `more` is true when a
 	// larger page would show more.
 	const enough = options.offset + options.limit;
@@ -150,6 +182,9 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 		const taken = new Set(found.map((hit) => hit.row));
 		found.push(
 			...pass((text) => {
+				// Every phrase still: only the words around them may be missing.
+				const inQuote = quoted(text);
+				if (inQuote === null) return null;
 				let some: { quality: number; offset: number; words: number } | null = null;
 				for (const word of each) {
 					const match = word(text);
@@ -160,7 +195,7 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 				}
 				// Below every row of the first pass, even one with every word: this pass only ever adds after them, so a
 				// page that ran it and one that did not agree on what both show, and paging neither repeats nor skips.
-				return some === null ? null : { ...some, words: Math.min(some.words, distinct.length - 1) };
+				return some === null ? null : { quality: Math.min(some.quality, inQuote?.quality ?? Infinity), offset: inQuote?.offset ?? some.offset, words: Math.min(some.words + phrases.length, total - 1) };
 			}, wanted.filter((row) => !taken.has(row))),
 		);
 	}

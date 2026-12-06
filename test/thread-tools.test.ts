@@ -312,6 +312,7 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	const short = "Every word of the query is under three letters: add a longer word, or put the words in quotes to find them as written.";
 	for (const query of ["CI", "ci cd", "v2 a"]) await expect(orchestration.search({ query })).rejects.toThrow(short);
 	expect(await orchestration.search({ query: '"ci cd"' })).toEqual({ matches: [], more: false });
+	expect(await orchestration.search({ query: '"ci cd" v2' })).toEqual({ matches: [], more: false });
 	const tooLong = "The query is too long: at most 64 words (no more than 16 of them under three letters) and 1,000 characters.";
 	// Words under three letters cost the most: at most 16 (review 3, F1).
 	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => "a").join(" ")}` })).rejects.toThrow(tooLong);
