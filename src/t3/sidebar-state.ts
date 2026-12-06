@@ -143,7 +143,7 @@ export class SidebarState {
 
 	/** T3's `thread.snooze`: hidden until a time in the future; refused while an approval card waits, and while a message
 	 * a person or another agent sent waits in its queue (a child's report or question there is T3's automatic delivery,
-	 * which does not hold it) unless the queue is held behind a provider's limit (0.1.11:
+	 * which does not hold it, nor since 0.1.14 does a scheduled task's prompt) unless the queue is held behind a provider's limit (0.1.11:
 	 * that work cannot start before the reset anyway, and "Snooze until reset" is for exactly that thread). */
 	async snooze(threadId: string, snoozedUntil: string): Promise<void> {
 		this.#notArchived(threadId);
@@ -157,7 +157,9 @@ export class SidebarState {
 			// T3's `usageLimitHoldsQueue`: the limit holds the queue while it stands, i.e. while the limited run is still the last that
 			// ran (the projection's `limitRecovery`); the record keeps its recovery after a later run, which no longer holds it.
 			const heldBehindLimit = projection.thread.limitRecovery != null;
-			if (!heldBehindLimit && projection.runs.some((run) => run.status === "queued" && !automaticDelivery(projection, run))) throw new CommandError(`Thread ${threadId} has a queued run and cannot be snoozed.`);
+			// T3 0.1.14 counts a scheduled task's prompt among the automatic messages here too.
+			const scheduled = (run: (typeof projection.runs)[number]) => projection.messages.find((message) => message.id === run.userMessageId)?.scheduledTaskId !== undefined;
+			if (!heldBehindLimit && projection.runs.some((run) => run.status === "queued" && !automaticDelivery(projection, run) && !scheduled(run))) throw new CommandError(`Thread ${threadId} has a queued run and cannot be snoozed.`);
 		} finally {
 			release();
 		}

@@ -166,6 +166,30 @@ it("a thread whose only queued message is a child's report can be snoozed", { ti
 	await until("the report was read", () => bridge.threadShell("t").latestVisibleMessage?.text === "read the report");
 });
 
+// T3 0.1.14 (Orchestrator.ts `thread.snooze`: the automatic messages are those with `notification`, `delegatedCompletion`
+// or `scheduledTaskId`): a scheduled task's prompt waiting in the queue does not hold a snooze, and "Snooze
+// indefinitely" (the web app's `9999-12-31T23:59:59.000Z`) is a time in the future like any other.
+it("a thread whose only queued message is a scheduled task's prompt can be snoozed, indefinitely too", { timeout: 30_000 }, async () => {
+	const f = await fixture();
+	await f.create({ threadId: "t", projectId: "p" });
+	const bridge = f.bridge();
+	bridge.start();
+	await bridge.loaded();
+	const slow = gated("slow");
+	f.model.respond(slow.step, fauxAssistantMessage("checked"));
+	onTestFinished(() => slow.release());
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "one", mode: "start" });
+	await until("running", () => bridge.threadShell("t").status === "running");
+	await bridge.sendMessage({ threadId: "t", commandId: "c-task", messageId: "scheduled-task-message:task-1:1:scheduled", text: "check the build", mode: "queue", provenance: { createdBy: "user", creationSource: "server" } });
+	await until("the prompt is queued", async () => (await bridge.projection("t")).projection.runs.some((run) => run.status === "queued"));
+	const wakeAt = "9999-12-31T23:59:59.000Z";
+	await dispatch(bridge, { type: "thread.snooze", threadId: "t", snoozedUntil: wakeAt });
+	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
+	slow.release();
+	await until("the prompt ran", () => bridge.threadShell("t").latestVisibleMessage?.text === "checked");
+	expect(iso(bridge.threadShell("t").snoozedUntil)).toBe(wakeAt);
+});
+
 // T3 ends a snooze when a question of the thread is answered (Orchestrator.ts:11989-12001: a completed `user_input`
 // request emits `thread.unsnoozed`); a snooze is allowed while a question waits (:4986-4997 refuses only an approval).
 it("answering a question of a snoozed thread ends the snooze", { timeout: 30_000 }, async () => {
