@@ -118,8 +118,8 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread moves by name, and t
 
 // T3 0.1.9's text generators (Settings → Providers): adding one, or changing one, is refused by name, as nothing here
 // would run it. Only a hand edit puts one in the file; removing it (`null`, T3's `mergeSettingsEntries`) and writing back
-// what the file holds pass, the rule of the MCP servers and skills above.
-it("refuses adding or changing a text generator; removing one and writing back what is stored pass", async () => {
+// what the file holds pass, and so does switching one off: the rule of the MCP servers and skills above.
+it("refuses adding or changing a text generator; removing one, switching it off and writing back what is stored pass", async () => {
 	const port = 5640;
 	const f = await makeThreads({ projects: [{ id: "p" }] });
 	const stateDir = join(f.root, "t3-state");
@@ -143,6 +143,9 @@ it("refuses adding or changing a text generator; removing one and writing back w
 			expect(await write("written back as stored", { textGenerators: { local: generator } })).toMatchObject({ textGenerators: { local: generator } });
 			await refuse("a generator changed", { textGenerators: { local: { ...generator, baseUrl: "http://127.0.0.1:5642/v1" } } });
 			await refuse("a second generator", { textGenerators: { local: generator, other: generator } });
+			// The web app's switch sends the stored entry with `enabled` flipped (`TextGeneratorsSettings.tsx`): off passes, on again does not.
+			expect(await write("switched off", { textGenerators: { local: { ...generator, enabled: false } } })).toMatchObject({ textGenerators: { local: { ...generator, enabled: false } } });
+			await refuse("switched on again", { textGenerators: { local: generator } });
 			expect(await write("removed", { textGenerators: { local: null } })).toMatchObject({ textGenerators: {} });
 			expect((JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>).textGenerators, "the file holds none").toBeUndefined();
 		} finally {

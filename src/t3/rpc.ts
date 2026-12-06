@@ -313,8 +313,14 @@ export function makeRpcLayer(deps: RpcDeps) {
 					const patch = input?.patch ?? {};
 					const stored = settings.stored();
 					// Saved, a text generator would be offered as the text generation model and never run (unsupported.ts): adding
-					// or changing one is refused. Removing one and writing back what the file holds pass: only a hand edit puts one there.
-					if (Object.entries(patch.textGenerators ?? {}).some(([id, generator]) => generator !== null && !isDeepStrictEqual(generator, stored.textGenerators[id as keyof typeof stored.textGenerators])))
+					// or changing one is refused. Removing one, switching it off and writing back what the file holds pass: only a hand
+					// edit puts one there.
+					if (
+						Object.entries(patch.textGenerators ?? {}).some(([id, generator]) => {
+							const kept = stored.textGenerators[id as keyof typeof stored.textGenerators];
+							return generator !== null && (kept === undefined || !(isDeepStrictEqual(generator, kept) || isDeepStrictEqual(generator, { ...kept, enabled: false })));
+						})
+					)
 						throw new Error(TEXT_GENERATORS_UNSUPPORTED);
 					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
 					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
