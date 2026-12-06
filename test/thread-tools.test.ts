@@ -276,6 +276,31 @@ it("thread_log pages back with at one before the first entry shown, across entri
 	expect(shown).toEqual([[5], [2, 3], [0]]);
 });
 
+it("thread_log pages as its description says: back with at the first shown − 1 and after 0, forward with at the last + 1", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f } = await setup();
+	const t = Date.UTC(2026, 0, 2);
+	const answer = (text: string, at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text }], timestamp: at }] });
+	const thinking = (at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: "only thinking" }], timestamp: at }] });
+	const ids = await writeEntries(f, bridge.threadRecord("a")!.head, Array.from({ length: 30 }, (_, n) => (n % 4 === 1 ? thinking(t + n) : answer(String(n).padEnd(n % 5 === 0 ? 20_000 : 3_000, "."), t + n))));
+	const shownIds = ids.filter((_, n) => n % 4 !== 1);
+	const back: number[] = [];
+	let page = await orchestration.log({ threadId: "a", before: 6, after: 0, maxChars: 50_000 });
+	for (let n = 0; n < 40; n++) {
+		back.unshift(...page.entries.map((entry) => entry.entry));
+		if (!page.earlier) break;
+		page = await orchestration.log({ threadId: "a", at: page.entries[0]!.entry - 1, before: 6, after: 0, maxChars: 50_000 });
+	}
+	expect(back).toEqual(shownIds);
+	const forward: number[] = [];
+	page = await orchestration.log({ threadId: "a", at: 0, before: 0, after: 6, maxChars: 50_000 });
+	for (let n = 0; n < 40; n++) {
+		forward.push(...page.entries.map((entry) => entry.entry));
+		if (!page.later) break;
+		page = await orchestration.log({ threadId: "a", at: page.entries.at(-1)!.entry + 1, before: 0, after: 6, maxChars: 50_000 });
+	}
+	expect(forward).toEqual(shownIds);
+});
+
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
