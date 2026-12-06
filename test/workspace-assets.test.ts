@@ -88,6 +88,30 @@ describe("WorkspaceAssets", () => {
 		expect(await assets.resolve(image, "photo.png")).toBeNull();
 	});
 
+	// T3 0.1.14 (AssetAccess.ts `finalizeWorkspaceFileAsset`): "A link out of the root gets the single-file grant an
+	// absolute path would": the file alone, with an absolute media file's type check.
+	it("gives a link out of the root the single-file grant of an absolute path (T3 0.1.14)", async () => {
+		const { root, assets } = await fixture();
+		const outside = await tempRoot();
+		await writeFile(join(outside, "shot.png"), "outside image");
+		await writeFile(join(outside, "page.html"), "<link rel=stylesheet href=style.css>");
+		await writeFile(join(outside, "style.css"), "h1 {}");
+		await writeFile(join(outside, "notes.txt"), "no preview");
+		await symlink(join(outside, "shot.png"), join(root, "shot.png"));
+		await symlink(join(outside, "page.html"), join(root, "page.html"));
+		await symlink(join(outside, "notes.txt"), join(root, "notes.png"));
+		for (const path of ["shot.png", join(root, "shot.png")]) {
+			const issued = await assets.issue(workspaceFile(path));
+			expect(issued.relativeUrl.endsWith("/shot.png")).toBe(true);
+			const served = await assets.resolve(issued.relativeUrl.split("/")[3]!, "shot.png");
+			expect(Buffer.from(served!.bytes).toString()).toBe("outside image");
+		}
+		const page = (await assets.issue(workspaceFile("page.html"))).relativeUrl.split("/")[3]!;
+		expect(await assets.resolve(page, "page.html")).toMatchObject({ mimeType: "text/html" });
+		expect(await assets.resolve(page, "style.css"), "the file alone").toBeNull();
+		await expect(assets.issue(workspaceFile("notes.png"))).rejects.toMatchObject({ _tag: "AssetPreviewTypeValidationError" });
+	});
+
 	// T3 expands `~/` in a `media-file` path to the home (AssetAccess.ts:636-639), here the environment's.
 	it("reads a `~/` media-file path from the environment's home", async () => {
 		const base = await tempRoot();

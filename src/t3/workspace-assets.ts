@@ -158,7 +158,7 @@ export class WorkspaceAssets {
 		if (resource._tag === "workspace-file" || resource._tag === "draft-workspace-file") {
 			const rootHint = resource._tag === "draft-workspace-file" ? resource.cwd : undefined;
 			const target = await this.#workspaceTarget(resource.path, rootHint);
-			if (target === null) throw new AssetWorkspacePathValidationError({ resource, cause: new Error("Workspace file path must be relative to the project root.") });
+			if (target === null) return this.#issueLinkedOutOfRoot(resource, rootHint, expiresAt);
 			// The name asked for, and the file it points at (a link's target, which the answer's type follows), are both
 			// previewable, as T3 checks them.
 			if (!isEntryPath(resource.path) || !isEntryPath(target.relativePath)) throw new AssetPreviewTypeValidationError({ resource });
@@ -183,9 +183,29 @@ export class WorkspaceAssets {
 		} else {
 			throw new AssetPreviewTypeValidationError({ resource });
 		}
+		return this.#url(claims, fileName);
+	}
+
+	#url(claims: Claims, fileName: string): AssetCreateUrlResult {
 		const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
 		const token = `${payload}.${this.#signer.signPayload(payload)}`;
-		return { relativeUrl: `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(fileName)}`, expiresAt };
+		return { relativeUrl: `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(fileName)}`, expiresAt: claims.expiresAt };
+	}
+
+	/** T3 0.1.14's `finalizeWorkspaceFileAsset`: "A link out of the root gets the single-file grant an absolute path
+	 * would" (`finalizeAbsoluteMediaFileAsset`): a path inside the root, as written, whose real file is outside it. */
+	async #issueLinkedOutOfRoot(resource: Extract<AssetResource, { _tag: "workspace-file" | "draft-workspace-file" }>, rootHint: string | undefined, expiresAt: number): Promise<AssetCreateUrlResult> {
+		const roots = rootHint === undefined ? this.#roots() : (await this.#isKnownRoot(rootHint)) ? [rootHint] : [];
+		for (const root of roots) {
+			const candidate = isAbsolute(resource.path) ? resource.path : join(root, resource.path);
+			if (!inside(resolve(root), resolve(candidate))) continue;
+			const linked = await this.#canonical(candidate);
+			if (linked === null) continue;
+			if (!isEntryPath(resource.path) || mimeTypeOf(linked) === null || !MEDIA_EXTENSIONS.has(extensionOf(linked))) throw new AssetPreviewTypeValidationError({ resource });
+			await this.#targetFile({ root: "", relativePath: "", absolutePath: linked }, resource);
+			return this.#url({ version: 1, kind: "media-file-exact", filePath: linked, expiresAt }, basename(linked));
+		}
+		throw new AssetWorkspacePathValidationError({ resource, cause: new Error("Workspace file path must be relative to the project root.") });
 	}
 
 	async #mediaTarget(resource: Extract<AssetResource, { _tag: "media-file" }>): Promise<{ absolutePath: string }> {
