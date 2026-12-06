@@ -115,3 +115,40 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread moves by name, and t
 		await t3.close();
 	}
 }, 60_000);
+
+// T3 0.1.9's text generators (Settings → Providers): adding one, or changing one, is refused by name, as nothing here
+// would run it. Only a hand edit puts one in the file; removing it (`null`, T3's `mergeSettingsEntries`) and writing back
+// what the file holds pass, the rule of the MCP servers and skills above.
+it("refuses adding or changing a text generator; removing one and writing back what is stored pass", async () => {
+	const port = 5640;
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const stateDir = join(f.root, "t3-state");
+	const t3 = await attachT3(f.harness, { models: f.model.models, stateDir, env: new NodeExecutionEnv({ cwd: f.root }), listen: { host: "127.0.0.1", port } });
+	try {
+		expect(await waitListening(port), "the test facet is listening").toBe(true);
+		const ws = await connectWs(port, await pair(port, mintPairingCode(stateDir).code));
+		try {
+			const file = join(stateDir, SETTINGS_FILE);
+			const generator = { kind: "openaiCompatible", baseUrl: "http://127.0.0.1:5641/v1", apiKey: "", enabled: true };
+			const refuse = async (what: string, patch: unknown) => {
+				const before = await readFile(file, "utf8").catch(() => "(none)");
+				const error = exitError(await ws.call("server.updateSettings", { patch }), what);
+				expect(error, what).toMatchObject({ _tag: "ServerSettingsError" });
+				expect(JSON.stringify(error), what).toContain("Text generators are not supported by pi-durable-t3.");
+				expect(await readFile(file, "utf8").catch(() => "(none)"), `${what}: a refused patch writes nothing`).toBe(before);
+			};
+			const write = async (what: string, patch: unknown) => exitValue(await ws.call("server.updateSettings", { patch }), what) as Record<string, unknown>;
+			await refuse("a generator added", { textGenerators: { local: generator } });
+			await writeFile(file, JSON.stringify({ textGenerators: { local: generator } }));
+			expect(await write("written back as stored", { textGenerators: { local: generator } })).toMatchObject({ textGenerators: { local: generator } });
+			await refuse("a generator changed", { textGenerators: { local: { ...generator, baseUrl: "http://127.0.0.1:5642/v1" } } });
+			await refuse("a second generator", { textGenerators: { local: generator, other: generator } });
+			expect(await write("removed", { textGenerators: { local: null } })).toMatchObject({ textGenerators: {} });
+			expect((JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>).textGenerators, "the file holds none").toBeUndefined();
+		} finally {
+			ws.close();
+		}
+	} finally {
+		await t3.close();
+	}
+}, 60_000);

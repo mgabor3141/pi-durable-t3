@@ -311,15 +311,17 @@ export function makeRpcLayer(deps: RpcDeps) {
 				try: () => {
 					const settings = deps.bridge.config.settings;
 					const patch = input?.patch ?? {};
-					// Saved, a text generator would be offered as the text generation model and never run (unsupported.ts).
-					if (Object.keys(patch.textGenerators ?? {}).length > 0) throw new Error(TEXT_GENERATORS_UNSUPPORTED);
+					const stored = settings.stored();
+					// Saved, a text generator would be offered as the text generation model and never run (unsupported.ts): adding
+					// or changing one is refused. Removing one and writing back what the file holds pass: only a hand edit puts one there.
+					if (Object.entries(patch.textGenerators ?? {}).some(([id, generator]) => generator !== null && !isDeepStrictEqual(generator, stored.textGenerators[id as keyof typeof stored.textGenerators])))
+						throw new Error(TEXT_GENERATORS_UNSUPPORTED);
 					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
 					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
 					// T3 0.1.14's Labs → MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts):
 					// turning the gateway on, adding a server or a skill switch, or changing one (but for turning a server off) is
 					// refused. Removing one, emptying a list, and writing back what the file holds pass: only a hand edit puts them
 					// there, and the web app writes a project's whole entry, spread from the stored one.
-					const stored = settings.stored();
 					if (patch.mcpGatewayEnabled === true && stored.mcpGatewayEnabled !== true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
 					const addsServer = (servers: Readonly<Record<string, object | null>> | undefined, kept: Readonly<Record<string, object>> | undefined) =>
 						Object.entries(servers ?? {}).some(([name, server]) => server !== null && (kept?.[name] === undefined || !(isDeepStrictEqual(server, kept[name]) || isDeepStrictEqual(server, { ...kept[name], enabled: false }))));
