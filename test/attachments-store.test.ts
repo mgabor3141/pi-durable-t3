@@ -159,13 +159,18 @@ describe("uploads", () => {
 		}
 	});
 
-	it("removes an upload nobody sent within a week, at the next mint", () => {
-		const id = upload({ name: "old.png", mimeType: "image/png", bytes: PNG_BYTES });
-		const path = join(stateDir, "uploads", `${id}.png`);
-		const longAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-		utimesSync(path, longAgo, longAgo);
+	// T3's `PENDING_ATTACHMENT_MAX_AGE_MS` (`attachmentStore.ts`): a pending upload older than a day is swept.
+	it("removes an upload left for a day, at the next mint", () => {
+		const aged = (hours: number) => {
+			const path = join(stateDir, "uploads", `${upload({ name: "old.png", mimeType: "image/png", bytes: PNG_BYTES })}.png`);
+			const then = new Date(Date.now() - hours * 60 * 60 * 1000);
+			utimesSync(path, then, then);
+			return path;
+		};
+		const dayOld = aged(25);
+		const recent = aged(23);
 		attachments.mintUpload({ name: "new.png", mimeType: "image/png", sizeBytes: 1 });
-		expect(existsSync(path)).toBe(false);
+		expect([existsSync(dayOld), existsSync(recent)]).toEqual([false, true]);
 	});
 });
 

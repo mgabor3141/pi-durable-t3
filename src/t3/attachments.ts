@@ -16,8 +16,8 @@ export const ASSET_ROUTE_PREFIX = "/api/assets";
 const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
 /** The largest attachment served back (as the workspace previews'). */
 const MAX_ASSET_BYTES = 64 * 1024 * 1024;
-/** An upload never sent is removed after this long (the client deletes the ones it drops; this catches the rest). */
-const STALE_UPLOAD_MS = 7 * 24 * 60 * 60 * 1000;
+/** An upload is removed after this long, as T3's (the client deletes the ones it drops or sends; this catches the rest). */
+const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000;
 
 /** A persisted image or file, shaped as T3's `ChatAttachment` (the record the projection carries on the message;
  * it rides in the pi entry's data, so it survives a restart). Legacy records had no type and were images. */
@@ -420,7 +420,8 @@ export class Attachments {
 		return path !== null && existsSync(path) ? path : null;
 	}
 
-	/** Remove uploads left for a week: never sent, or sent and not deleted by the client. */
+	/** Remove uploads left for a day (T3's `PENDING_ATTACHMENT_MAX_AGE_MS`): never sent, or sent and not deleted by the
+	 * client. T3 sweeps at most every 15 minutes when it mints an upload URL; this host on every mint. */
 	#sweepUploads(): void {
 		const cutoff = Date.now() - STALE_UPLOAD_MS;
 		for (const name of readdirSync(this.#uploads)) {
