@@ -104,4 +104,27 @@ describe("an agent's search", () => {
 		const chatter = Array.from({ length: 2_100 }, () => c({ threadId: "chatter", text: "alpha again" }));
 		expect(search([decision, ...chatter], "alpha beta gamma").matches[0]).toMatchObject({ threadId: "decision", entry: decision.entryId });
 	});
+
+	it("more is true whenever a larger page would show more: a page just full of every-word threads, and one short after rows with one snippet are merged", () => {
+		const every = ["e1", "e2"].map((threadId) => c({ threadId, text: `tea and cake in ${threadId}` }));
+		const some = ["s1", "s2"].map((threadId) => c({ threadId, text: `tea alone in ${threadId}` }));
+		const pages = (candidates: readonly SearchCandidate[], limit: number) => {
+			const seen: string[] = [];
+			for (let offset = 0; offset < 10; offset += limit) {
+				const page = search(candidates, "tea cake", { limit, offset });
+				seen.push(...page.matches.map((match) => match.threadId));
+				if (!page.more) break;
+			}
+			return seen;
+		};
+		expect(search([...every, ...some], "tea cake", { limit: 2 }).more).toBe(true);
+		expect(pages([...every, ...some], 1)).toEqual(pages([...every, ...some], 10));
+		expect(pages([...every, ...some], 1).toSorted()).toEqual(["e1", "e2", "s1", "s2"]);
+		// In one thread, by rows.
+		const thread = [c({ threadId: "t", text: "tea and cake" }), c({ threadId: "t", text: "cake, tea" }), c({ threadId: "t", text: "tea" }), c({ threadId: "t", text: "more tea" })];
+		expect(search(thread, "tea cake", { threadId: "t", limit: 2 }).more).toBe(true);
+		// Three every-word entries, two of them the same snippet: two rows, then the threads with some of the words.
+		const repeated = [c({ threadId: "r1", text: "tea and cake" }), c({ threadId: "r2", text: "tea and cake" }), c({ threadId: "r3", text: "cake with tea" })];
+		expect(pages([...repeated, ...some], 2)).toHaveLength(4);
+	});
 });

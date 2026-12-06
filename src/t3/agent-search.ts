@@ -109,8 +109,14 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 		return match === null ? null : { ...match, words: tokens.long.length };
 	});
 	// Too little with every word: entries with some of the words follow, more words first. Not for "words in quotes".
+	// Counted as shown, rows with one snippet as one; a page that is just full also asks, so `more` is true when a
+	// larger page would show more.
 	const enough = options.offset + options.limit;
-	if (!tokens.exact && tokens.long.length > 1 && (threadId === undefined ? new Set(found.map((hit) => hit.row.threadId)).size : found.length) < enough) {
+	const shown = (hits: readonly Hit[]) => {
+		const snippets = new Set(hits.map((hit) => hit.snippet));
+		return threadId === undefined ? new Set(hits.filter((hit) => snippets.delete(hit.snippet)).map((hit) => hit.row.threadId)).size : snippets.size;
+	};
+	if (!tokens.exact && tokens.long.length > 1 && shown(found) <= enough) {
 		const each = tokens.long.map((word) => messageMatcher(word));
 		// Not the entries the first pass returned. One that pass passed over may hold every word all the same: T3's
 		// matcher also wants each short word to start a word, and keeps a quote as part of its word.
