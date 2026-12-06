@@ -317,3 +317,17 @@ it("a script a Stop cut off says so, with the calls it had made", { timeout: 90_
 	await statuses(["interrupted"]);
 	expect((await results())[0]!.text).toBe("Script interrupted by the user; it may have partially run. Tool calls made before that (they are not undone): echo (ok), slow (cancelled)");
 });
+
+it("a script whose call had its output cut says so after its result, in pi-durable 1.8.0's note (`nested_output_truncated`)", { timeout: 90_000 }, async () => {
+	const lines = Array.from({ length: 3000 }, (_, index) => `line ${index + 1}`).join("\n");
+	const big = defineTool({ name: "big", description: "prints a lot", parameters: object({}), execute: async () => ({ output: [{ type: "text" as const, text: lines }] }) });
+	const codemode = createCodemodeExtension({ sandbox: new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 }) }) as never;
+	const { f, send, results, settled } = await setup({ extensions: [codemode, defineExtension({ name: "tools", tools: [big] })] });
+	f.model.respond(calls(["script", "codemode", { code: "const out = await tools.big({});\nreturn `got ${out.split('\\n').length} lines`;" }]), fauxAssistantMessage("ok"));
+	await send("go");
+	await settled();
+	const [result] = await results();
+	// The script's own value, then the note as a line of its own, where pi-durable would write a `<harness>` block.
+	expect(result!.text).toMatch(/^Script completed\nWall time [\d.]+ seconds?\nOutput:\n⸻got 2001 lines\n\n\[tools\.big: Output truncated to its beginning: 1000 lines, 9999 bytes dropped\]$/u);
+	expect(result!.details).toMatchObject({ plainResultNotes: [{ severity: "warn", code: "nested_output_truncated", message: "tools.big: Output truncated to its beginning: 1000 lines, 9999 bytes dropped" }] });
+});
