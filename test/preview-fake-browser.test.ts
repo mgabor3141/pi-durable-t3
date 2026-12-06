@@ -5,10 +5,11 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { AuthStandardClientScopes, ThreadId } from "@t3tools/contracts";
+import { AuthDiagnosticsReadScope, AuthStandardClientScopes, EnvironmentScopeRequiredError, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -288,12 +289,12 @@ describe("a preview tab on a recording browser", () => {
 });
 
 /** The preview stream's route alone, in process, on port 4840, over the recording browser and a paired client. */
-async function streamServer() {
+async function streamServer(scopes: readonly string[] = AuthStandardClientScopes) {
 	const { source } = fakeBrowser();
 	const preview = new PreviewSessions({ source }, nullLogger);
 	const dir = mkdtempSync(join(tmpdir(), "pi-t3-preview-stream-"));
 	const auth = new AuthStore(dir, { tokenTtlSeconds: 3600 });
-	const exchanged = auth.exchange(auth.createPairingLink({ scopes: [...AuthStandardClientScopes] }).credential, {});
+	const exchanged = auth.exchange(auth.createPairingLink({ scopes: [...scopes] }).credential, {});
 	if ("refused" in exchanged) throw new Error(`exchange refused: ${exchanged.refused}`);
 	const hash = exchanged.session.session.hash;
 	const httpServer = createServer();
@@ -364,6 +365,21 @@ describe("the preview stream on a recording browser", () => {
 			const invalid = await refusedUpgrade("/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=no-such-ticket");
 			expect(invalid.status).toBe(401);
 			expect(invalid.body).toEqual({ _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", reason: "invalid_credential", traceId: expect.any(String) });
+		} finally {
+			await close();
+		}
+	});
+
+	// The same `authenticateMediaRequest` refuses a session without orchestration:read with T3's
+	// `EnvironmentScopeRequiredError` (`failEnvironmentScopeRequired`), which carries a trace id and no message.
+	it("a stream for a session without orchestration:read is refused with T3's 403", async () => {
+		const { auth, hash, close } = await streamServer([AuthDiagnosticsReadScope]);
+		try {
+			const { ticket } = auth.issueTicket(hash, "media");
+			const refused = await refusedUpgrade(`/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=${encodeURIComponent(ticket)}`);
+			expect(refused.status).toBe(403);
+			expect(refused.body).toEqual({ _tag: "EnvironmentScopeRequiredError", code: "insufficient_scope", requiredScope: "orchestration:read", requiredPermission: "orchestration:read", traceId: expect.any(String) });
+			expect(() => Schema.decodeUnknownSync(EnvironmentScopeRequiredError)(refused.body)).not.toThrow();
 		} finally {
 			await close();
 		}

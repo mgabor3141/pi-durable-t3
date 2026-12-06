@@ -3,7 +3,7 @@
 // and input over the socket. There is no download or upload route: this host has no profile store or file chooser.
 import { randomUUID } from "node:crypto";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { AuthOrchestrationReadScope, AuthPreviewOperateScope, EnvironmentAuthInvalidError, PreviewSessionLookupError } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthPreviewOperateScope, authScopeRequiredResponse, EnvironmentAuthInvalidError, EnvironmentScopeRequiredError, PreviewSessionLookupError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -26,8 +26,6 @@ type Output =
 	| { readonly kind: "frame"; readonly data: Uint8Array }
 	| { readonly kind: "json"; readonly value: unknown }
 	| { readonly kind: "close"; readonly code: number; readonly reason: string };
-
-const jsonResponse = (body: unknown, status: number) => HttpServerResponse.jsonUnsafe(body, { status });
 
 /** The ticket-or-cookie session, exactly as the `/ws` upgrade reads it. */
 const mediaSession = (auth: AuthStore, resolveSession: (request: HttpServerRequest.HttpServerRequest) => { hash: string } | undefined) =>
@@ -64,7 +62,10 @@ export const makePreviewStreamHandler = (deps: {
 			).pipe(Effect.orDie);
 		}
 		if (!session.scopes.includes(AuthOrchestrationReadScope)) {
-			return jsonResponse({ _tag: "EnvironmentScopeRequiredError", code: "insufficient_scope", requiredScope: AuthOrchestrationReadScope, requiredPermission: AuthOrchestrationReadScope, message: `This request needs the ${AuthOrchestrationReadScope} scope.` }, 403);
+			return yield* HttpServerResponse.schemaJson(EnvironmentScopeRequiredError)(
+				new EnvironmentScopeRequiredError({ code: "insufficient_scope", ...authScopeRequiredResponse(AuthOrchestrationReadScope), traceId: randomUUID() }),
+				{ status: 403 },
+			).pipe(Effect.orDie);
 		}
 		const params = url.searchParams;
 		const threadId = params.get("threadId") ?? "";
