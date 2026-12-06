@@ -24,7 +24,8 @@ export function withoutWebhookSigningSecret(toolInput: unknown): unknown {
  * `assistant`: the agent's text and tool calls; `tool`: a tool's result; `summary`: a compaction's summary. */
 export type LogKind = "user" | "prompt" | "assistant" | "tool" | "summary";
 
-/** One entry of the log, whole. `calls`: an answer's tool calls, each its tool's name and its arguments as JSON. */
+/** One entry of the log, whole. `calls`: an answer's tool calls, each its tool's name and its arguments as JSON (empty
+ * for a call stored without arguments). */
 export interface LogEntry {
 	readonly kind: LogKind;
 	readonly at: number | null;
@@ -43,7 +44,7 @@ export function logEntry(entry: EntryRecord): LogEntry | undefined {
 	if (entry.kind === "pi.compaction") return message.role === "user" ? { kind: "summary", at, text } : undefined;
 	if (message.role === "toolResult") return { kind: "tool", at, text, tool: message.toolName, ...(message.isError === true ? { error: true as const } : {}) };
 	if (message.role === "user") return text === "" ? undefined : { kind: authorOf(entry.data).createdBy === "user" ? "user" : "prompt", at, text };
-	const calls = message.content.flatMap((block) => (block.type === "toolCall" ? [{ tool: block.name, input: withoutWebhookUrlToken(JSON.stringify(withoutWebhookSigningSecret(block.arguments))) }] : []));
+	const calls = message.content.flatMap((block) => (block.type === "toolCall" ? [{ tool: block.name, input: withoutWebhookUrlToken(JSON.stringify(withoutWebhookSigningSecret(block.arguments)) ?? "") }] : []));
 	if (text === "" && calls.length === 0) return undefined;
 	return { kind: "assistant", at, text, ...(calls.length === 0 ? {} : { calls }) };
 }
