@@ -5,7 +5,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Duration, Schema } from "effect";
-import { ClientServerSettingsPatch } from "@t3tools/contracts";
+import { ClientServerSettingsPatch, DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { ServerSettingsStore, SETTINGS_FILE } from "../src/settings.ts";
 import { tempRoot } from "./temp-root.ts";
 
@@ -23,5 +24,21 @@ describe("T3's settings patch, key by key", () => {
 		expect(Duration.toMillis(next.backgroundActivity.overrides.automaticGitFetchInterval!)).toBe(60_000);
 		expect((await stored(dir)).backgroundActivity).toEqual({ schemaVersion: 1, profile: "custom", baseProfile: "balanced", overrides: { automaticGitFetchInterval: 60_000 } });
 		expect(Duration.toMillis(ServerSettingsStore.open(dir).current().backgroundActivity.overrides.automaticGitFetchInterval!)).toBe(60_000);
+	});
+
+	// T3 sets these from the patch whole (`...(patch.defaultModelSelection !== undefined ? { defaultModelSelection:
+	// patch.defaultModelSelection } : {})` and the like). The web app's model pickers send another model without options
+	// (`pickModelSelection`: "re-picking the current model keeps its options, another model starts without any").
+	it("a model selection is replaced whole: another model does not keep the options of the one before", async () => {
+		const keys = ["defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
+		for (const key of keys) {
+			const store = ServerSettingsStore.open(await tempRoot());
+			const first = wire({ [key]: { instanceId: "pi", model: "anthropic/one", options: [{ id: "thinking", value: "high" }] } });
+			const second = wire({ [key]: { instanceId: "pi", model: "anthropic/two" } });
+			store.update(first);
+			const t3 = applyServerSettingsPatch(applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS as ServerSettings, first), second);
+			expect(store.update(second)[key], key).toEqual({ instanceId: "pi", model: "anthropic/two" });
+			expect(store.current()[key], key).toEqual(t3[key]);
+		}
 	});
 });

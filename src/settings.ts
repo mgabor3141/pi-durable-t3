@@ -80,6 +80,9 @@ function applyModelPreferences(current: Record<string, unknown>, patch: ServerSe
  * CURRENT lists, not the file), stripped from the merge input symmetrically. */
 const MODEL_PREF_KEYS = ["setModelFavorites", "setModelsHidden", "setProviderModelOrder", "favorites", "providerModelPreferences", "migrateModelPreferences"] as const;
 
+/** The keys T3's `applyServerSettingsPatch` sets from the patch as they are, past `deepMerge`. */
+const WHOLE_VALUE_KEYS = ["defaultModelSelection", "fallbackModelSelection", "speechPostProcessingModelSelection", "defaultProjectScripts", "disabledSkills", "sourceControlWriterModelSelection", "reviewGuideModelSelection"] as const;
+
 const knownProjectOverrideKeys = new Set(Object.keys(ProjectSettingsOverrides.fields));
 
 function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: boolean) {
@@ -285,6 +288,8 @@ export class ServerSettingsStore {
 		// removed (T3's words), and would store a removal's `null`.
 		delete patchForMerge.mcpServers;
 		const merged = deepMerge(this.#full, patchForMerge);
+		// Replaced whole, as T3's patch does: deepMerge would keep the options of the model picked before.
+		for (const key of WHOLE_VALUE_KEYS) if (patch[key] !== undefined) merged[key] = patch[key];
 		if (patch.mcpServers !== undefined) merged.mcpServers = mergeSettingsEntries(this.#full.mcpServers as Record<string, unknown>, patch.mcpServers);
 		const { favorites, providerModelPreferences } = applyModelPreferences(this.#full, patch);
 		const projectSettingsOverrides = patch.projectSettingsOverrides === undefined ? {} : { projectSettingsOverrides: Object.fromEntries(Object.entries(mergeProjectSettingsOverridesPatch(this.#full.projectSettingsOverrides as Record<string, ProjectSettingsOverrides>, patch.projectSettingsOverrides)).filter(([, entry]) => Object.keys(entry).length > 0)) };
