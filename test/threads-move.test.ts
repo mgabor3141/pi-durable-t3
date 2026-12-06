@@ -110,3 +110,16 @@ it("a thread whose prompt is kept fixed is told its new folder after a move, and
 	await turn("f", "in the fork");
 	expect(told, "in the fork").toBe(`<cwd>\n${beta}\n</cwd>`);
 });
+
+it("search names a moved thread's project as it is now, as T3's search reads the thread's row", { timeout: 60_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }] });
+	const { threads, harness, model } = f;
+	const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "alpha" });
+	model.respond(fauxAssistantMessage("answer"));
+	await threads.submit({ threadId: "t", conversationId: t.head, requestId: "one", message: "zebra needle" }, undefined);
+	await idle(harness, t.head);
+	expect((await threads.search("zebra", 10)).map((match) => match.projectId)).toEqual(["alpha"]);
+	await threads.moveWorkspace({ threadId: "t", projectId: "beta", cwd: f.projects[1]!.cwd, expectedProjectId: "alpha" });
+	expect((await threads.search("zebra", 10)).map((match) => match.projectId)).toEqual(["beta"]);
+	expect((await threads.search("zebra", 10, false, ["beta"])).map((match) => match.projectId)).toEqual(["beta"]);
+});

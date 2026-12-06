@@ -492,6 +492,8 @@ export class Threads {
 		if (conversation === undefined) return undefined;
 		const read = this.#searched.get(thread.head) ?? { last: undefined, candidates: [] };
 		this.#searched.set(thread.head, read);
+		// The thread's project as it is now: a move keeps the head (T3's search joins the thread's current row).
+		if (read.candidates.some((candidate) => candidate.projectId !== thread.projectId)) read.candidates = read.candidates.map((candidate) => ({ ...candidate, projectId: thread.projectId }));
 		let cursor: Parameters<typeof conversation.entries>[2];
 		const from = read.last === undefined ? {} : { minEntryId: ((read.last as number) + 1) as EntryId };
 		do {
