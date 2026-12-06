@@ -586,13 +586,25 @@ const WINDOW_MS = 60_000;
 
 export class PairingRateLimit {
 	readonly #failures = new Map<string, number[]>();
+	#sweptAt = 0;
 	blocked(address: string): boolean {
 		const now = Date.now();
+		// An address with no failure left in the window is forgotten, so the map holds only the addresses that failed in
+		// the last window or two, however many send wrong codes. The others are swept at most once a window.
+		if (now - this.#sweptAt >= WINDOW_MS) {
+			for (const [key, failures] of this.#failures) if (failures.at(-1)! <= now - WINDOW_MS) this.#failures.delete(key);
+			this.#sweptAt = now;
+		}
 		const recent = (this.#failures.get(address) ?? []).filter((at) => at > now - WINDOW_MS);
-		this.#failures.set(address, recent);
+		if (recent.length === 0) this.#failures.delete(address);
+		else this.#failures.set(address, recent);
 		return recent.length >= ATTEMPT_LIMIT;
 	}
 	fail(address: string): void {
 		this.#failures.set(address, [...(this.#failures.get(address) ?? []), Date.now()]);
+	}
+	/** How many addresses are remembered. */
+	get size(): number {
+		return this.#failures.size;
 	}
 }
