@@ -576,7 +576,7 @@ export class WorkspaceFiles {
 		for (const entry of tree.entries) {
 			// A link is listed, not searched: T3's index and git grep do not read through one.
 			if (entry.kind !== "file" || tree.ignored.has(entry.path) || tree.links.has(entry.path)) continue;
-			if (performance.now() > deadline || matches.length >= input.limit) {
+			if (performance.now() > deadline) {
 				truncated = true;
 				break;
 			}
@@ -584,24 +584,25 @@ export class WorkspaceFiles {
 			if (!text.ok) continue;
 			if (text.value.includes("\0")) continue;
 			const lines = text.value.split("\n");
+			let fileMatches = 0;
 			for (const [index, line] of lines.entries()) {
 				const ranges = matcher.ranges(line).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
 				if (ranges.length === 0) continue;
-				matches.push({ path: entry.path, lineNumber: index + 1, lineContent: line, matchRanges: ranges });
-				if (matches.length >= input.limit) {
+				// T3 0.1.14: at most 100 matching lines a file; a file past them makes the result cut.
+				if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {
 					truncated = true;
 					break;
 				}
-				if (ranges.length >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) break;
+				fileMatches += 1;
+				matches.push({ path: entry.path, lineNumber: index + 1, lineContent: line, matchRanges: ranges });
+				if (matches.length > input.limit) break;
 			}
-			if (matches.length >= input.limit) {
-				truncated = true;
-				break;
-			}
+			if (matches.length > input.limit) break;
 		}
 		return {
 			matches: matches.slice(0, input.limit),
-			truncated,
+			// As T3's: cut when there was more than the limit, not when the limit was reached.
+			truncated: truncated || matches.length > input.limit,
 			...(matcher.fallback === undefined ? {} : { regexFallbackError: matcher.fallback }),
 		};
 	}

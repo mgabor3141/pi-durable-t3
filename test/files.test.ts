@@ -591,6 +591,22 @@ describe("search", () => {
 		expect(limited.truncated).toBe(true);
 	});
 
+	// T3 0.1.14 (WorkspaceSearchIndex.ts `searchContents`): at most 100 matching lines a file, and a file past them makes
+	// the result `truncated`; the other files are still searched. `truncated` is more than the limit, not the limit.
+	it("takes at most 100 matching lines a file and says the result is cut, and exactly the limit is not cut (T3 0.1.14)", async () => {
+		const { root, files } = await fixture();
+		await writeFile(join(root, "a-many.txt"), "needle\n".repeat(150));
+		await writeFile(join(root, "b-one.txt"), "needle\n");
+		const base = { cwd: root, caseSensitive: false, wholeWord: false, useRegex: false, query: "needle" };
+		const result = await files.searchContents({ ...base, limit: 500 });
+		expect(result.matches.filter((match) => match.path === "a-many.txt")).toHaveLength(100);
+		expect(result.matches.filter((match) => match.path === "b-one.txt")).toHaveLength(1);
+		expect(result.truncated).toBe(true);
+		await writeFile(join(root, "a-many.txt"), "needle\n");
+		expect(await files.searchContents({ ...base, limit: 2 })).toMatchObject({ truncated: false });
+		expect((await files.searchContents({ ...base, limit: 1 })).truncated).toBe(true);
+	});
+
 	it("an invalid regex falls back and says why", async () => {
 		const { root, files } = await fixture();
 		await writeFile(join(root, "r.txt"), "a(b\n");
