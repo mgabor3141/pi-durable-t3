@@ -1,5 +1,5 @@
 // T3's thread search (`orchestration.searchThreads`), replicated from `apps/server/src/orchestration-v2/ThreadSearch.ts`
-// (`search`) and `messageSearchIndex.ts` at v0.1.13, with T3's own matcher and ranking (`@t3tools/shared/paletteSearch`,
+// (`search`) and `messageSearchIndex.ts` at v0.1.14, with T3's own matcher and ranking (`@t3tools/shared/paletteSearch`,
 // vendored). T3 answers from a SQLite trigram index of every message; this host answers from the same rules over the
 // threads layer's conversations (design.md, replication rule): a pure function over the candidate messages, so a test
 // drives the semantics directly.
