@@ -19,18 +19,21 @@ import { makePreviewStreamHandler } from "../src/t3/preview-http.ts";
 import { PreviewSessions } from "../src/t3/preview.ts";
 
 /** A browser that answers every call a tab makes and records the ones that matter here. `loaded`: a page's `goto`
- * answers only once it has (a page that is still loading). */
-function fakeBrowser(loaded?: Promise<void>) {
+ * answers only once it has (a page that is still loading). `held`: a `newPage`, or a CDP method, answers only once its
+ * promise has. */
+function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cdp?: Record<string, Promise<void>> } = {}) {
 	const calls: string[] = [];
 	const cdp = {
 		send: async (method: string, params?: Record<string, unknown>) => {
 			calls.push(params?.["ignoreCache"] === true ? `cdp ${method} ignoreCache` : `cdp ${method}`);
+			await held.cdp?.[method];
 			return method === "Page.getNavigationHistory" ? { currentIndex: 0, entries: [] } : {};
 		},
 		on: () => undefined,
 	};
 	const newPage = async () => {
 		calls.push("newPage");
+		await held.newPage;
 		// A page takes a moment to open, as a real one does.
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		const page = {
@@ -55,7 +58,7 @@ function fakeBrowser(loaded?: Promise<void>) {
 		};
 		return page;
 	};
-	const context = { newPage, newCDPSession: async () => cdp, on: () => undefined, isClosed: () => false, clearCookies: async () => undefined };
+	const context = { newPage, newCDPSession: async () => cdp, on: () => undefined, isClosed: () => false, clearCookies: async () => void calls.push("clearCookies") };
 	const source: PreviewBrowserSource = { browser: async () => ({}) as never, context: async () => context as never };
 	return { calls, source };
 }
@@ -196,6 +199,29 @@ describe("a preview tab on a recording browser", () => {
 			expect(calls.filter((call) => call.startsWith("restart"))).toEqual([]);
 		} finally {
 			fail(new Error("done"));
+			await preview.closeAll();
+		}
+	});
+
+	// A tab closed while its page is set up (user agent, viewport) fails the open with the same words as a tab closed
+	// before its page came, not with a TypeError from the CDP session `close()` let go: an agent reads that error.
+	it("a tab closed while its page is being set up fails the open with the closed tab's words", async () => {
+		let release = () => {};
+		const { calls, source } = fakeBrowser(undefined, { cdp: { "Emulation.setDeviceMetricsOverride": new Promise<void>((resolve) => (release = resolve)) } });
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			let tabId = "";
+			preview.subscribe((event) => {
+				if (event.type === "opened") tabId = event.tabId;
+			});
+			const opened = preview.openAgentSession("thread", "http://workspace:3000/").catch((error: Error) => error);
+			while (!calls.includes("cdp Emulation.setDeviceMetricsOverride")) await new Promise((resolve) => setTimeout(resolve, 5));
+			await preview.close({ threadId: ThreadId.make("thread"), tabId });
+			release();
+			expect(((await opened) as Error).message).toBe("The preview tab was closed while it was opening.");
+			expect(calls).toContain("page.close");
+		} finally {
+			release();
 			await preview.closeAll();
 		}
 	});

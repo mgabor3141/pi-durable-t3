@@ -261,6 +261,8 @@ class PreviewTab {
 		await this.#applyIdentity();
 		// Browserless opens pages at its own window size; a CDP override is what makes the screencast match the tab.
 		await this.#setViewport(size.width, size.height);
+		// A tab closed during those steps has let its page and CDP session go already (`close()`).
+		if (this.#closed) throw new Error("The preview tab was closed while it was opening.");
 		this.cdp.on("Page.screencastFrame", (event) => this.#onScreencastFrame(event));
 		this.#wirePage();
 		const loading = this.snapshot.navStatus;
