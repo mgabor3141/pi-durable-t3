@@ -552,7 +552,7 @@ class PreviewTab {
 				return;
 			case "reload":
 				if (message.ignoreCache === true) {
-					await cdp.send("Page.reload", { ignoreCache: true });
+					await withTimeout(cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload");
 					return;
 				}
 				await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
@@ -998,7 +998,7 @@ export class PreviewSessions {
 			// T3's order: clear, then reload.
 			if (input.clear === "cookies" && tab.context !== undefined) await tab.context.clearCookies().catch(() => undefined);
 			else if (input.clear === "cache") await tab.cdp?.send("Network.clearBrowserCache").catch(() => undefined);
-			if (input.hardReload === true) await tab.cdp?.send("Page.reload", { ignoreCache: true }).catch(() => undefined);
+			if (input.hardReload === true && tab.cdp !== undefined) await withTimeout(tab.cdp.send("Page.reload", { ignoreCache: true }), CDP_TIMEOUT_MS, "preview reload").catch(() => undefined);
 		}
 		await tab.applySetting();
 		return tab.snapshot;

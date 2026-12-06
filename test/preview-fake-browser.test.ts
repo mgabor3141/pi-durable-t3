@@ -127,6 +127,28 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
+	// Every step that crosses to the browser is bounded (preview.ts): a browser that stops answering a reload sent over
+	// CDP must not leave `preview.adjust`, or a viewer's input, unanswered for good.
+	it("a reload sent over CDP that the browser never answers gives up after the CDP time limit", async () => {
+		const { source } = fakeBrowser(undefined, { cdp: { "Page.reload": new Promise<void>(() => {}) } });
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const viewer = await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+			await viewer.input({ type: "takeControl" });
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const settled: string[] = [];
+			void preview.adjust({ threadId: "thread", tabId: session.id, hardReload: true } as never).then(() => settled.push("adjust"));
+			// A viewer's input that fails is answered with the control state, not an error (`PreviewTab.input`).
+			void viewer.input({ type: "reload", ignoreCache: true }).then(() => settled.push("input"));
+			await vi.advanceTimersByTimeAsync(5_001);
+			expect(settled.sort()).toEqual(["adjust", "input"]);
+		} finally {
+			vi.useRealTimers();
+			await preview.closeAll();
+		}
+	});
+
 	// A viewer that attaches while the agent's tab opens (the client attaches as soon as it sees the revealed tab) waits
 	// for the page being opened. A second page would be left open in the browser, the first with the tab's hooks.
 	it("a viewer that attaches while the agent's tab opens shares its page", async () => {
