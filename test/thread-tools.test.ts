@@ -301,6 +301,24 @@ it("thread_log pages as its description says: back with at the first shown − 1
 	expect(forward).toEqual(shownIds);
 });
 
+it("thread_log pages forward as its description says, with the other arguments left at their defaults: every entry once", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f } = await setup();
+	const t = Date.UTC(2026, 0, 2);
+	const answer = (text: string, at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text }], timestamp: at }] });
+	const thinking = (at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: "only thinking" }], timestamp: at }] });
+	// Entries the log does not show at both ends and between, some long enough to fill a page.
+	const ids = await writeEntries(f, bridge.threadRecord("a")!.head, Array.from({ length: 40 }, (_, n) => (n % 6 === 0 || n === 39 ? thinking(t + n) : answer(String(n).padEnd(n % 7 === 3 ? 45_000 : 1_500, "."), t + n))));
+	const shownIds = ids.filter((_, n) => !(n % 6 === 0 || n === 39));
+	const seen: number[] = [];
+	let page = await orchestration.log({ threadId: "a", at: 0, before: 0 });
+	for (let n = 0; n < 80; n++) {
+		seen.push(...page.entries.map((entry) => entry.entry));
+		if (!page.later) break;
+		page = await orchestration.log({ threadId: "a", at: page.entries.at(-1)!.entry + 1, before: 0 });
+	}
+	expect(seen).toEqual(shownIds);
+});
+
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
