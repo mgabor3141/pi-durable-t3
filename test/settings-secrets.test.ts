@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
 import { SETTINGS_FILE } from "../src/settings.ts";
+import { AuthStore } from "../src/t3/auth.ts";
 import { connectWs, exitValue, pair, waitListening, type Frame } from "./ws-rpc.ts";
 import { makeThreads } from "./threads-harness.ts";
 
@@ -105,5 +106,71 @@ it("secret fields, an MCP server's sensitive variable and an observability URL a
 		file1 = await saved(file);
 		expect(file1.textGenerators.local).toEqual({ ...generator, enabled: false });
 		expect(file1.mcpServers.docs).toEqual({ ...server, enabled: false });
+	});
+}, 60_000);
+
+// Every kind of secret T3 redacts, for a read-only client too, and the write-backs the web app makes: a project's MCP
+// server, a provider instance's config secret (OpenCode's `serverPassword`), the usage-limit, speech and Expo fields. A
+// secret written back as shown to another address is cleared (T3's `withoutRedirectedSecrets`). From the review's probe.
+it("every secret kind is redacted for a read-only client too; written back it is kept, and sent to another address cleared", async () => {
+	const seed = {
+		providerInstances: {
+			oc: { driver: "opencode", config: { serverUrl: "http://a.example:4096", serverPassword: "oc-pass" }, environment: [{ name: "K", value: "env-secret", sensitive: true }] },
+		},
+		mcpServers: { envsrv: { enabled: false, transport: { type: "stdio", command: "x", args: [], env: [{ name: "T", value: "env-mcp-secret", sensitive: true }] } } },
+		projectSettingsOverrides: {
+			p: { mcpServers: { docs: { enabled: true, transport: { type: "http", url: "https://mcp.example/mcp", headers: [{ name: "Authorization", value: "proj-header-secret", sensitive: true }], oauth: { clientId: "cid", clientSecret: { value: "proj-oauth-secret", sensitive: true } } } } } },
+		},
+		sourceControlHosts: { github: { tokens: { "github.com": "ghp_tok" }, signIns: { "github.com": "signin-blob" } }, bitbucket: { apiToken: "bb-api", email: "a@b.c" } },
+		usageLimitSources: { u1: { kind: "http", url: "https://usage.example/", managementKey: "uls-key", enabled: true } },
+		cloudSpeechCredentials: { openai: "speech-key", xai: "", openrouter: "" },
+		easDeviceHosts: [{ kind: "eas", id: "h1", label: "Expo", accessToken: "eas-tok" }],
+	};
+	const secrets = ["oc-pass", "env-secret", "env-mcp-secret", "proj-header-secret", "proj-oauth-secret", "ghp_tok", "signin-blob", "bb-api", "uls-key", "speech-key", "eas-tok"];
+	await withHost(5786, seed, async ({ ws, file }) => {
+		const stateDir = join(file, "..");
+		const readOnly = await connectWs(5786, await pair(5786, new AuthStore(stateDir, { tokenTtlSeconds: 3600 }).createPairingLink({ scopes: ["orchestration:read"] }).credential));
+		try {
+			const streamId = await readOnly.open("subscribeServerConfig", {});
+			const readOnlyShown = await configSettings(readOnly);
+			const shown = await configSettings(ws);
+			expect(readOnlyShown, "a read-only client is shown what a full one is").toEqual(shown);
+			expect(shown.providerInstances.oc.config.serverPassword).toBe(REDACTED);
+			expect(shown.providerInstances.oc.environment).toEqual([{ name: "K", value: "", sensitive: true, valueRedacted: true }]);
+			expect(shown.projectSettingsOverrides.p.mcpServers.docs.transport.headers).toEqual([{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }]);
+			expect(shown.projectSettingsOverrides.p.mcpServers.docs.transport.oauth.clientSecret).toEqual({ value: "", sensitive: true, valueRedacted: true });
+			expect(shown.sourceControlHosts.github).toMatchObject({ tokens: { "github.com": REDACTED }, signIns: { "github.com": REDACTED } });
+			expect(shown.sourceControlHosts.bitbucket).toMatchObject({ apiToken: REDACTED, email: "a@b.c" });
+			expect(shown.usageLimitSources.u1.managementKey).toBe(REDACTED);
+			expect(shown.cloudSpeechCredentials).toMatchObject({ openai: REDACTED, xai: "" });
+			expect(shown.easDeviceHosts[0].accessToken).toBe(REDACTED);
+
+			// Written back as shown, everywhere the web app writes: the file keeps every value.
+			await update(ws, { patch: { projectSettingsOverrides: shown.projectSettingsOverrides, mcpServers: shown.mcpServers, sourceControlHosts: shown.sourceControlHosts, usageLimitSources: shown.usageLimitSources, cloudSpeechCredentials: shown.cloudSpeechCredentials, easDeviceHosts: shown.easDeviceHosts } }, "written back as shown");
+			await update(ws, { patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "oc", instance: shown.providerInstances.oc } }, "the instance written back as shown");
+			let stored = await saved(file);
+			expect(stored.providerInstances.oc).toMatchObject(seed.providerInstances.oc);
+			expect(stored.mcpServers.envsrv).toEqual(seed.mcpServers.envsrv);
+			expect(stored.projectSettingsOverrides.p.mcpServers.docs).toEqual(seed.projectSettingsOverrides.p.mcpServers.docs);
+			expect(stored.sourceControlHosts.github).toMatchObject(seed.sourceControlHosts.github);
+			expect(stored.sourceControlHosts.bitbucket).toMatchObject(seed.sourceControlHosts.bitbucket);
+			expect(stored.usageLimitSources.u1.managementKey).toBe("uls-key");
+			expect(stored.cloudSpeechCredentials.openai).toBe("speech-key");
+			expect(stored.easDeviceHosts[0].accessToken).toBe("eas-tok");
+
+			// A secret written back as shown with another address is not sent there: cleared.
+			await update(ws, { patch: {}, providerInstanceMutation: { operation: "upsert", instanceId: "oc", instance: { ...shown.providerInstances.oc, config: { ...shown.providerInstances.oc.config, serverUrl: "http://other.example:4096" } } } }, "the instance's address changed");
+			await update(ws, { patch: { usageLimitSources: { u1: { ...shown.usageLimitSources.u1, url: "https://other.example/" } } } }, "the usage source's address changed");
+			stored = await saved(file);
+			expect(stored.providerInstances.oc.config).toEqual({ serverUrl: "http://other.example:4096", serverPassword: "" });
+			expect(stored.usageLimitSources.u1).toMatchObject({ url: "https://other.example/", managementKey: "" });
+
+			for (let i = 0; i < 60 && streamed(readOnly.chunks(streamId)).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(streamed(readOnly.chunks(streamId)).length, "the read-only client's stream followed the writes").toBeGreaterThan(0);
+			const frames = JSON.stringify(ws.frames()) + JSON.stringify(readOnly.frames());
+			expect(secrets.filter((secret) => frames.includes(secret)), "no frame to either client carries a secret").toEqual([]);
+		} finally {
+			readOnly.close();
+		}
 	});
 }, 60_000);
