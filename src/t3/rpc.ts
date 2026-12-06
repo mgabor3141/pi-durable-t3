@@ -41,7 +41,7 @@ import { ProjectConflict, ProjectNotFound } from "../registry.ts";
 import { ProviderInstanceExists, SettingsReadError } from "../settings.ts";
 import { accessChangeEvent, accessSnapshot } from "./access.ts";
 import { type AuthStore } from "./auth.ts";
-import { type Bridge, CommandError } from "./bridge.ts";
+import { type Bridge, CommandError, ThreadIdTakenError } from "./bridge.ts";
 import { browseFilesystem, filesystemMetadata, BrowseCurrentProjectRequired, BrowseReadDirectoryFailed, BrowseWindowsPathUnsupported } from "./browse.ts";
 import { serverCwd } from "./config.ts";
 import { EntriesError, FileError, type WorkspaceFiles } from "./files.ts";
@@ -172,8 +172,8 @@ const readConfigEffect = (deps: RpcDeps) =>
 		catch: (cause) => new ServerSettingsError({ settingsPath: deps.bridge.config.settings.path, operation: "read-file", cause }),
 	});
 
-const toPromiseEffect = <A, E>(run: () => Promise<A>, onError: (message: string) => E): Effect.Effect<A, E> =>
-	Effect.tryPromise({ try: run, catch: (error) => onError((error as Error).message || String(error)) });
+const toPromiseEffect = <A, E>(run: () => Promise<A>, onError: (message: string, error: unknown) => E): Effect.Effect<A, E> =>
+	Effect.tryPromise({ try: run, catch: (error) => onError((error as Error).message || String(error), error) });
 
 /** A scheduled-task call: its refusals are already the contract's `ScheduledTaskError`; anything else becomes one. */
 const scheduled = <A>(run: () => Promise<A>) =>
@@ -672,7 +672,8 @@ export function makeRpcLayer(deps: RpcDeps) {
 				},
 				// The declared failure is `OrchestrationV2ThreadLaunchError`, and its payload names the project the client
 				// asked about — the whole point of the field (design.md, Invariants).
-				(message) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message }),
+				// T3 0.1.14: a launch whose thread id was taken says so, and the client retries it with a new id.
+				(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}) }),
 			),
 		// T3's scheduled tasks (`scheduled-tasks.ts`); a refusal is the contract's typed error, which the edit dialog
 		// shows as a toast.

@@ -45,10 +45,10 @@ import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, 
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
 import { USER_ENTRY_KINDS } from "./runs.ts";
 import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
-import { messageOf } from "../host-errors.ts";
+import { HostError, messageOf } from "../host-errors.ts";
 import { undoTarget } from "./undo.ts";
 
-import { CommandError } from "./errors.ts";
+import { CommandError, ThreadIdTakenError } from "./errors.ts";
 import { MessageContexts } from "./message-contexts.ts";
 import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
@@ -58,7 +58,7 @@ import { HostPressureFeed } from "./host-pressure.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
 import { type CatalogEntry, type StreamUpdate, ThreadView, type ThreadViewHost } from "./thread-view.ts";
 
-export { CommandError, type StreamUpdate };
+export { CommandError, ThreadIdTakenError, type StreamUpdate };
 
 
 /** Rebind the context's attachment ids to the adopted copies, so its inline image/file references keep resolving
@@ -1258,6 +1258,11 @@ export class Bridge {
 		// A Scratch launch names the folder it claims: T3 names it from the first message, else the title.
 		const launchText = input.initialMessage?.text ?? input.title;
 		const provenance = input.provenance ?? USER_WEB;
+		// T3 0.1.14 (`threadIdTaken`): a launch onto the id of a thread that another command made, a deleted one included
+		// (T3's tombstones keep their ids), creates nothing, and the client retries with a new id. A replay of the launch
+		// that made it finds the receipt that launch kept and goes on.
+		const replay = (await this.#store.receipt(input.commandId)) !== undefined;
+		if (!replay && input.threadId !== undefined && this.hasThread(input.threadId)) throw new ThreadIdTakenError();
 		// T3 checks a launch's selection before it creates the thread (`assertProviderInstanceEnabled`), so a launch refused
 		// for it leaves no empty thread behind. A replayed launch, whose thread exists, is not checked again: T3 skips the
 		// check for a command it already accepted.
@@ -1270,7 +1275,14 @@ export class Bridge {
 			...(input.title === undefined || input.title.trim() === "" ? {} : { title: input.title.trim() }),
 			// T3's launch: Scratch has no Git, so a new-worktree request there is the root, with a folder of its own.
 			...(launchText !== undefined && [undefined, "root", "worktree"].includes(input.workspaceStrategy?.type) ? { launchText } : {}),
+		}).catch((error: unknown) => {
+			// The store refuses a deleted thread's id by name.
+			throw !replay && input.threadId !== undefined && error instanceof HostError && error.code === "unknown_thread" ? new ThreadIdTakenError() : error;
 		});
+		// T3 keeps a launch's receipt with the thread it creates, so a launch that made its thread and then failed is
+		// replayed when retried. The receipt is all that tells that retry from a collision, so a launch that names no thread
+		// id keeps none; it answers no sequence.
+		if (!replay && input.threadId !== undefined) await this.#store.recordReceipt(input.commandId, 0);
 		await this.applySelection(threadId, input.modelSelection);
 		const message = input.initialMessage;
 		if (message !== undefined && message.text.trim().length > 0) {
