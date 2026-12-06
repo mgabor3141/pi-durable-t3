@@ -52,6 +52,14 @@ describe("matching, word by word as T3 matches", () => {
 		expect(searchCandidate(entry({ text: "see [a&#91;1&#93; \\~ b\\&c \\\\d](/x)" }), "a", "p")!.text).toBe("see a[1] ~ b&c \\d");
 	});
 
+	it("T3 0.1.14: a link's label may hold brackets, its address parentheses, spaces inside <...> and a title", () => {
+		const read = (text: string) => searchCandidate(entry({ text }), "a", "p")!.text;
+		expect(read("see [a [b] c](https://x.dev/zebra(1)) now")).toBe("see a [b] c now");
+		expect(read("open [the plan](<docs/my zebra.md> \"Zebra title\")")).toBe("open the plan");
+		expect(read("![chart](./zebra\\).png 'z') and [\\_x\\_](a)")).toBe("chart and _x_");
+		expect(ids([searchCandidate(entry({ text: "see [a [b] c](https://x.dev/zebra(1)) now" }), "a", "p")!], "zebra")).toEqual([]);
+	});
+
 	it("withholds a webhook URL's token, so neither a match nor a snippet shows it (T3 0.1.12)", () => {
 		const hook = searchCandidate(entry({ text: "post to https://h.example/api/hooks/task-1/s3cretTok3n now" }), "a", "p")!;
 		expect(hook.text).toBe("post to https://h.example/api/hooks/task-1/[withheld] now");

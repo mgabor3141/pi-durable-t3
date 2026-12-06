@@ -90,21 +90,23 @@ export const textOf = (content: string | ContentBlock[] | undefined): string =>
 
 // T3's `readableSearchText` (messageSearchIndex.ts): a file mention stores `__init__.py` as `[\_\_init\_\_.py](...)`,
 // and search finds the name as typed. Since 0.1.13 the composer also escapes `~`, `&` and `\`, and brackets as `&#91;`
-// and `&#93;`; a label that decoding changes stands for its link as the bare label.
-const LINK_LABEL = /(!?\[)([^\]\n]*)(\]\([^)\s]*\))/g;
-// T3's `MARKDOWN_LINK` (ThreadSearch.ts): a thread shows a link as its text, so a match in the address is not one.
-const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\s]*\)/g;
+// and `&#93;`; a label that decoding changes stands for its link as the bare label. Then (ThreadSearch.ts) a thread shows
+// a link as its text, so a match in the address is not one. T3 0.1.14's `MARKDOWN_LINK`, for both: as CommonMark allows,
+// a label may hold balanced brackets, an address balanced or escaped parentheses, or spaces inside <...>, and either
+// address may carry a "title".
+const MARKDOWN_LINK =
+	/(!?\[)((?:[^[\]\n]|\[[^[\]\n]*\])*)(\]\((?:<(?:\\.|[^<>\\\n])*>|(?:\\\S|[^()\s\\]|\([^()\s]*\))*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\((?:\\.|[^()\\\n])*\)))?[ \t]*\))/g;
 
 /** A message's text as search reads it: an assistant quote as its words, a link as its unescaped label, and (T3
  * 0.1.12) a webhook URL with its token withheld, so neither a match nor a snippet shows one. */
 const searchText = (text: string): string =>
 	withoutWebhookUrlToken(
 		assistantCitationsToPlainText(text)
-			.replace(LINK_LABEL, (link: string, _open: string, label: string) => {
+			.replace(MARKDOWN_LINK, (link: string, _open: string, label: string) => {
 				const decoded = label.replace(/\\([\\*_~&])|&#9(1|3);/g, (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"));
 				return decoded === label ? link : decoded;
 			})
-			.replace(MARKDOWN_LINK, "$1"),
+			.replace(MARKDOWN_LINK, "$2"),
 	);
 
 /** A searchable candidate from an entry, or `undefined` when it is not a user/assistant message or is the
