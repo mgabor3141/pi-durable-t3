@@ -459,6 +459,37 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		expect(tasks.list().timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
 	});
 
+	it("a host back after a missed fixed-time slot runs a later slot it is still in time for, unless the clock stepped back before it (T3 0.1.14)", async () => {
+		const stepBack = { ms: 0 };
+		const holder: { advance?: (ms: number) => void } = {};
+		const { tasks, calls, clock, advance } = await fixture({
+			dispatch: {
+				launch: async (launch) => {
+					calls.push({ kind: "launch", ...launch });
+					holder.advance!(-stepBack.ms);
+				},
+			},
+		});
+		holder.advance = advance;
+		clock.now = new Date(2026, 6, 1, 8, 0);
+		const daily = (await tasks.upsert(input({ commandId: "daily" as never, schedule: { type: "fixed_time", timeOfDay: "09:00" } }))).task;
+		// Off from before the 1 July slot until 5 minutes into the 2 July one: that one still runs, now.
+		clock.now = new Date(2026, 6, 2, 9, 5);
+		await tasks.tick();
+		expect(calls.map((call) => call.commandId)).toEqual([`scheduled-task:${daily.id}:${new Date(2026, 6, 2, 9, 5).getTime()}:scheduled`]);
+		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "succeeded", lastRunError: null, runCount: 1, nextRunAt: new Date(2026, 6, 3, 9, 0).toISOString() });
+
+		// Two due at once: the first run's dispatch steps the clock back to before the slot the poll picked for the second.
+		calls.length = 0;
+		clock.now = new Date(2026, 6, 3, 8, 0);
+		await tasks.upsert(input({ commandId: "minutely" as never }));
+		clock.now = new Date(2026, 6, 4, 9, 5);
+		stepBack.ms = 10 * 60_000;
+		await tasks.tick();
+		expect(calls.map((call) => call.commandId.split(":")[2]), "only the first ran").toEqual(["minutely"]);
+		expect(tasks.list().tasks.find((task) => task.id === daily.id)).toMatchObject({ runCount: 1, nextRunAt: new Date(2026, 6, 3, 9, 0).toISOString() });
+	});
+
 	it("a recurring task bound to a thread does not queue another copy while one still waits; a held one fails the task (T3 #38906)", async () => {
 		let occurrence: "queued" | "held" | null = null;
 		const { tasks, calls, advance } = await fixture({ dispatch: { queuedOccurrence: async () => occurrence } });
@@ -535,6 +566,21 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 
 		const reopened = (await fixture({ dir })).tasks;
 		expect(reopened.list().tasks[0]).toMatchObject({ id: task.id, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, runCount: 1, nextRunAt: "2026-07-01T12:01:00.000Z" });
+	});
+
+	it("restart: a run interrupted before a fixed-time slot the host is back in time for is given that slot (T3 0.1.14)", async () => {
+		const back = new Date("2026-07-01T12:00:00.000Z");
+		const slot = new Date(back.getTime() - 3 * 60_000);
+		const timeOfDay = `${String(slot.getHours()).padStart(2, "0")}:${String(slot.getMinutes()).padStart(2, "0")}`;
+		const { dir, tasks, harness, clock } = await fixture({ dispatch: { launch: () => new Promise<void>(() => {}) } });
+		clock.now = new Date(back.getTime() - 24 * 60 * 60_000);
+		const task = (await tasks.upsert(input({ schedule: { type: "fixed_time", timeOfDay } }))).task;
+		void tasks.runNow({ id: task.id });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await harness.close(BACKGROUND_CONTEXT);
+
+		const reopened = (await fixture({ dir })).tasks;
+		expect(reopened.list().tasks[0]).toMatchObject({ lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, runCount: 1, nextRunAt: slot.toISOString() });
 	});
 
 	it("a worktree workspace on a Git repository is refused: every run is at the project root", async () => {

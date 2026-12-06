@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import type { Bridge } from "./bridge.ts";
 import type { Provenance } from "../threads.ts";
 import type { Logger } from "./logging.ts";
-import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./schedule.ts";
+import { currentFixedTimeSlot, isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./schedule.ts";
 import { TaskWebhooks, type WebhookTriggerRequest, type WebhookTriggerResult } from "./task-webhooks.ts";
 
 type Task = typeof ScheduledTask.Type;
@@ -179,7 +179,10 @@ export class ScheduledTasks {
 			const now = this.#now();
 			for (const task of [...this.#tasks.values()]) {
 				if (task.lastRunStatus !== "running") continue;
-				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: nextRunAfterRun(task, now), updatedAt: now.toISOString(), runCount: task.runCount + 1 });
+				// T3 0.1.14: "A slot still on time that came after the interrupted run started was never sent."
+				const slot = task.enabled ? currentFixedTimeSlot(task.schedule, now) : null;
+				const next = slot !== null && task.lastRunAt !== null && Date.parse(task.lastRunAt) < slot.getTime() ? slot.toISOString() : nextRunAfterRun(task, now);
+				await this.#write({ ...task, lastRunStatus: "failed", lastRunError: INTERRUPTED_BY_RESTART, nextRunAt: next, updatedAt: now.toISOString(), runCount: task.runCount + 1 });
 			}
 			// A task whose model was taken out of the catalog while the host was off is given the project's default model
 			// for good (`#fallbackModel`), as its runs would be, when its provider still lists other models. A provider that
@@ -236,8 +239,10 @@ export class ScheduledTasks {
 			.sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!) || a.id.localeCompare(b.id));
 		for (const task of due) {
 			try {
-				if (isMissedFixedTimeRun(task.schedule, new Date(task.nextRunAt!), now)) await this.#reschedule(task, now, "missed", MISSED_RUN);
-				else await this.#runTask(task, "scheduled");
+				// T3 0.1.14: "A missed slot does not skip a later one the server is back in time for."
+				const slot = isMissedFixedTimeRun(task.schedule, new Date(task.nextRunAt!), now) ? currentFixedTimeSlot(task.schedule, now) : new Date(task.nextRunAt!);
+				if (slot === null) await this.#reschedule(task, now, "missed", MISSED_RUN);
+				else await this.#runTask(task, "scheduled", undefined, slot);
 			} catch (error) {
 				this.#log?.warn("scheduled task run failed", { taskId: task.id, error: errorMessage(error) });
 			}
@@ -307,7 +312,7 @@ export class ScheduledTasks {
 	}
 
 	/** Run `task`: the task as the run left it, and the thread the run went to (null when none started). */
-	async #runTask(task: Task, trigger: "scheduled" | "manual" | "webhook", webhook?: { readonly deliveryId: string; readonly prompt: string }): Promise<{ task: Task; threadId: string | null }> {
+	async #runTask(task: Task, trigger: "scheduled" | "manual" | "webhook", webhook?: { readonly deliveryId: string; readonly prompt: string }, slot?: Date): Promise<{ task: Task; threadId: string | null }> {
 		if (this.#activeRuns.has(task.id)) {
 			if (trigger !== "scheduled") throw taskError("Schedule task is already running.", task.id);
 			return { task, threadId: null };
@@ -323,7 +328,10 @@ export class ScheduledTasks {
 				if (trigger !== "scheduled") throw taskError("Schedule task not found.", task.id);
 				return { task, threadId: null };
 			}
-			if (trigger === "scheduled" && (!active.enabled || active.nextRunAt === null || Date.parse(active.nextRunAt) > startedAt.getTime())) return { task: active, threadId: null };
+			// The clock can step back after the poll picked a later slot for a missed one (T3 0.1.14).
+			if (trigger === "scheduled" && (!active.enabled || active.nextRunAt === null || Date.parse(active.nextRunAt) > startedAt.getTime() || (slot !== undefined && slot.getTime() > startedAt.getTime()))) {
+				return { task: active, threadId: null };
+			}
 			// T3 0.1.11 (#38906): a thread that stays busy would otherwise collect one copy of a recurring task's prompt per
 			// interval. While one still waits in its queue this run is skipped; in a held queue (after a Stop) the task also
 			// says so. A failed read falls through to the normal send.

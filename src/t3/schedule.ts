@@ -67,3 +67,12 @@ export function isMissedFixedTimeRun(schedule: ScheduledTaskSchedule, dueAt: Dat
 	if (schedule.type !== "fixed_time") return false;
 	return now.getTime() - dueAt.getTime() > MISSED_FIXED_TIME_GRACE_MS;
 }
+
+/** T3 0.1.14's `currentFixedTimeSlot`: the fixed-time slot that `now` is no more than the grace period past, if any. A
+ * server back after missing one slot can still be on time for a later one. */
+export function currentFixedTimeSlot(schedule: ScheduledTaskSchedule, now: Date): Date | null {
+	if (schedule.type !== "fixed_time") return null;
+	// The search starts after `from`, so start just before the earliest slot still on time.
+	const slot = nextScheduledRunAt(schedule, new Date(now.getTime() - MISSED_FIXED_TIME_GRACE_MS - 1));
+	return slot !== null && slot.getTime() <= now.getTime() ? slot : null;
+}
