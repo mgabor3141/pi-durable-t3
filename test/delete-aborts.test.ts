@@ -43,8 +43,10 @@ describe("delete aborts the running turn (S3)", () => {
 		const { threads, harness, model } = await makeThreads({ projects: [{ id: "p" }], responses: [fauxAssistantMessage("never")] });
 		const t = await createNamed(threads, harness, model)({ threadId: "t", projectId: "p" });
 		await threads.remove("t");
-		await expect(threads.submit({ threadId: "t", conversationId: t.head, requestId: "late", message: "go" }, undefined)).rejects.toMatchObject({ code: "unknown_thread" });
-		expect((await harness.snapshot(LiveDoc, t.head as ConversationId, ctx))?.run).toBeUndefined();
+		const late = await threads.submit({ threadId: "t", conversationId: t.head, requestId: "late", message: "go" }, undefined).then(() => "admitted", (error: { code?: string }) => error.code);
+		// A run on a faux model ends at once: what shows it was let in is its request, which pi-durable keeps.
+		expect(await harness.commit((tx) => tx.submissionByRequest(t.head as ConversationId, "late"), ctx), "nothing admitted").toBeUndefined();
+		expect(late).toBe("unknown_thread");
 	}, 30_000);
 
 	// The same race on every other way a message gets in. Each is checked against its thread before it admits (in the
@@ -81,7 +83,12 @@ describe("delete aborts the running turn (S3)", () => {
 		outcomes.command = await outcome(() => threads.queueBehindRun({ threadId: "command", conversationId: heads.command!, requestId: "k", message: "/compact", messageId: "k" }));
 		await threads.remove("note");
 		outcomes.note = await outcome(() => threads.submit({ ...message("note", "n"), note: true }, undefined));
+		// A run on a faux model ends at once: what shows a message was let in is its request, which pi-durable keeps. A
+		// queued command finds no run on a deleted thread to queue behind, so it was never admitted, refused or not.
+		const requests = { restart: "r", queued: "q", "send-now": "s", continue: "c", command: "k", note: "n" };
+		const admitted: Record<string, boolean> = {};
+		for (const [id, requestId] of Object.entries(requests)) admitted[id] = (await harness.commit((tx) => tx.submissionByRequest(heads[id] as ConversationId, requestId), ctx)) !== undefined;
+		expect(admitted).toEqual({ restart: false, queued: false, "send-now": false, continue: false, command: false, note: false });
 		expect(outcomes).toEqual({ restart: "unknown_thread", queued: "unknown_thread", "send-now": "unknown_thread", continue: "unknown_thread", command: "unknown_thread", note: "unknown_thread" });
-		for (const [id, head] of Object.entries(heads)) expect((await harness.snapshot(LiveDoc, head as ConversationId, ctx))?.run, `no run on ${id}`).toBeUndefined();
 	}, 30_000);
 });
