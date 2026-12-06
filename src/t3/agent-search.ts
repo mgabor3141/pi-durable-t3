@@ -57,6 +57,12 @@ const ANY_WORDS = 16;
  * word, a repeated one too (leaving repeats out changes T3's grades), on the host's only thread. */
 export const QUERY_WORDS = 64;
 export const QUERY_CHARS = 1_000;
+/** The most words under three letters a query may hold: T3's matcher finds every place such a word starts a word before
+ * it grades, and "a" is everywhere (63 of them took 5 s on 5.4 M characters). */
+export const QUERY_SHORT_WORDS = 16;
+
+/** How many of `query`'s words are under three letters, as T3's matcher tells them (two CJK characters are a word). */
+export const shortWords = (query: string): number => messageSearchTokens(query).short.length;
 
 /** One of an answer's tool calls, which only an agent's search looks in: its tool's name and its arguments. */
 export interface CallCandidate extends Omit<SearchCandidate, "source" | "messageId" | "byAgent"> {
