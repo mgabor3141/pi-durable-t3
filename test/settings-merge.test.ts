@@ -121,4 +121,23 @@ describe("T3's settings patch, key by key", () => {
 		expect(store.update(third).providerInstances, "one left out is removed").toEqual(t3.providerInstances);
 		expect(t3.providerInstances).toEqual({ pi });
 	});
+
+	// T3 patches `sourceControlHosts` host kind by host kind: a field replaces the saved one, a token map is merged by
+	// trimmed, lowercased host, and an empty one clears them. Settings → Source control sends `hosts` (the account
+	// choices) and `tokens` this way.
+	it("source control hosts: a field replaces the saved one, tokens merge by host, an empty map clears them", async () => {
+		const store = ServerSettingsStore.open(await tempRoot());
+		let t3 = DEFAULT_SERVER_SETTINGS as ServerSettings;
+		const steps = [
+			{ github: { hosts: { "github.com": { account: "one" } }, tokens: { " GitHub.com ": "token-1" } } },
+			{ github: { hosts: { "github.com": {} }, tokens: { "ghe.example.com": "token-2" } } },
+			{ github: { tokens: {} } },
+		];
+		for (const step of steps) {
+			const patch = wire({ sourceControlHosts: step });
+			t3 = applyServerSettingsPatch(t3, patch);
+			expect(store.update(patch).sourceControlHosts, JSON.stringify(step)).toEqual(t3.sourceControlHosts);
+		}
+		expect(store.current().sourceControlHosts).toEqual({ github: { hosts: { "github.com": {} }, tokens: {} } });
+	});
 });

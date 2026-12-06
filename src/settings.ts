@@ -107,6 +107,9 @@ function mergeModelSelectionOptionsById(input: {
 	return [...merged.entries()].map(([id, value]) => ({ id, value }));
 }
 
+/** T3's `byHost` (not exported): "Secret persistence keys tokens by trimmed, lowercased host, so merge on the same key." */
+const byHost = (tokens: unknown) => Object.fromEntries(Object.entries(isPlainObject(tokens) ? tokens : {}).map(([host, token]) => [host.trim().toLowerCase(), token]));
+
 /** The maps besides `mcpServers` that T3's `applyServerSettingsPatch` merges with `mergeSettingsEntries`. */
 const ENTRY_KEYS = ["usageLimitSources", "textGenerators", "secretProviders", "usagePriceOverrides", "usageModelAliases"] as const;
 
@@ -319,6 +322,7 @@ export class ServerSettingsStore {
 		delete patchForMerge.mcpServers;
 		// T3's background activity, below; deepMerge would mix two Durations into a plain object the save refuses.
 		for (const key of ["automaticGitFetchInterval", "providerHealthRefreshInterval", "backgroundActivityProfile", "backgroundActivity"]) delete patchForMerge[key];
+		delete patchForMerge.sourceControlHosts;
 		// Merged per entry too, as T3's: deepMerge would store a removal's `null`, which the save then refuses.
 		for (const key of ENTRY_KEYS) delete patchForMerge[key];
 		const merged = deepMerge(this.#full, patchForMerge);
@@ -326,6 +330,20 @@ export class ServerSettingsStore {
 		for (const key of WHOLE_VALUE_KEYS) if (patch[key] !== undefined) merged[key] = patch[key];
 		if (patch.mcpServers !== undefined) merged.mcpServers = mergeSettingsEntries(this.#full.mcpServers as Record<string, unknown>, patch.mcpServers);
 		for (const key of ENTRY_KEYS) if (patch[key] !== undefined) merged[key] = mergeSettingsEntries(this.#full[key] as Record<string, unknown>, patch[key] as Record<string, unknown>);
+		// T3's: "Per host, a patched field replaces the saved one: deepMerge would keep a cleared account pin." "Older clients
+		// send the whole token map; a host missing from it keeps its saved token. An empty map still clears them all."
+		if (patch.sourceControlHosts !== undefined) {
+			const current = this.#full.sourceControlHosts as Record<string, Record<string, unknown> | undefined>;
+			merged.sourceControlHosts = {
+				...current,
+				...Object.fromEntries(
+					Object.entries(patch.sourceControlHosts).map(([kind, fields]) => {
+						const saved = current[kind];
+						return [kind, { ...saved, ...fields, ...(isPlainObject(fields.tokens) && Object.keys(fields.tokens).length > 0 ? { tokens: { ...byHost(saved?.tokens), ...byHost(fields.tokens) } } : {}) }];
+					}),
+				),
+			};
+		}
 		// T3's: the patch's profile, with its overrides whole, over the current settings normalized; an older client's
 		// interval or profile field makes a custom profile; the resolved intervals and profile are kept beside it.
 		const { automaticGitFetchInterval, providerHealthRefreshInterval, backgroundActivityProfile, backgroundActivity } = patch;
