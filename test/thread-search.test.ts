@@ -175,6 +175,25 @@ describe("snippet (T3's buildSearchSnippet)", () => {
 		expect(buildSearchSnippet(text, 0)).toBe("needle 😀…");
 	});
 
+	it("T3 0.1.14: cuts between grapheme clusters, not inside a flag, a joined emoji or CRLF, nor before a mark or skin tone", () => {
+		const snippet = (text: string, word: string) => buildSearchSnippet(text, text.indexOf(word));
+		expect(snippet(`match${" ".repeat(474)}🇺🇸 🇫🇷 rest`, "match")).toBe("match 🇺🇸…");
+		expect(snippet(`match${" ".repeat(470)}👨‍👩‍👧 rest`, "match")).toBe("match 👨‍👩‍👧…");
+		expect(snippet(`needle${" ".repeat(473)}\r\n`, "needle")).toBe("needle");
+		// Nor before a mark or skin tone that would lose the character it belongs to.
+		const thai = "ภาษาไทยเขียนต่อกันไม่เว้นวรรคระหว่างคำนะค้นหาคำนี้";
+		expect(snippet(thai, "ค้นหา")).toBe("…นไม่เว้นวรรคระหว่างคำนะค้นหาคำนี้");
+		expect(snippet(`${"👍🏽".repeat(10)}OKneedle`, "needle")).toBe(`…${"👍🏽".repeat(5)}OKneedle`);
+		expect(snippet(`x${"👩‍💻".repeat(6)}--needle`, "needle")).toBe(`…${"👩‍💻".repeat(4)}--needle`);
+		expect(snippet(`start${"🇨🇦".repeat(8)}--needle`, "needle")).toBe(`…${"🇨🇦".repeat(5)}--needle`);
+		expect(snippet(`${"\u0600".repeat(300)}needle`, "needle")).toMatch(/needle/);
+		// Nor after half a flag or a joined emoji, which would draw as a different character.
+		const flagCut = snippet(`needle${"a".repeat(230)}🇧🇩 tail`, "needle");
+		expect(flagCut).toBe(`needle${"a".repeat(230)}…`);
+		const familyCut = snippet(`needle${"a".repeat(228)}👨\u200d👩\u200d👧 tail`, "needle");
+		expect(familyCut).toBe(`needle${"a".repeat(228)}…`);
+	});
+
 	it("starts a few words before the match, cut at 240 characters with ellipses", () => {
 		const text = `${"word ".repeat(60)}NEEDLE ${"tail ".repeat(60)}`;
 		const snippet = search([c({ threadId: "a", text })], "needle")[0]!.snippet;
