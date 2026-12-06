@@ -42,8 +42,40 @@ describe("T3's page rules", () => {
 		// T3 0.1.13: vb and vmax follow the frame height too, a negative size counts, a class name does not.
 		expect(() => rejectViewportHeight("<style>.a { block-size: 40vb }</style>")).toThrow(/viewport height unit \(40vb\)/);
 		expect(() => rejectViewportHeight("<style>.a { width: 100vmax }</style>")).toThrow(/\(100vmax\)/);
-		expect(() => rejectViewportHeight("<style>.a { margin-top: -50vh }</style>")).toThrow(/\(50vh\)/);
+		expect(() => rejectViewportHeight("<style>.a { margin-top: -50vh }</style>")).toThrow(/\(-50vh\)/);
 		expect(() => rejectViewportHeight("<style>.h-100vmax { width: 100vmin }</style>")).not.toThrow();
+	});
+
+	it("refuses viewport-height units as T3 0.1.14 does: signed and scientific sizes, scripts, custom elements; not CSS strings or comments", () => {
+		// T3 0.1.14's own cases (HtmlRender.test.ts, "rejects viewport height units").
+		for (const page of [
+			"<style-guide style='height:100vh'><p>hi</p></style-guide>",
+			"<script>box.innerHTML = \"<div style='height:100vh'></div>\";</script>",
+			'<script type="text/plain" style="display:block;height:100vh">example</script>',
+			`<div title=it's style="height:100vh">hi</div>`,
+			'<div data-x=foo="bar style="height:100vh">hi</div>',
+			"<main style='min-height:+100vh'></main>",
+			"<main style='min-height:1e2vh'></main>",
+			"<style>main{min-height:1e+2vh}</style>",
+			'<style>p::after{content:"\\\\"}main{height:100vh}</style>',
+			"<style>/* don't */main{height:100vh}/* it's */</style>",
+			"<style>main{background:url(https://example.com/*);height:100vh}</style>",
+			"<style>.x\\'y{height:100vh;--label:'ok'}</style>",
+			`<main style="--a:&quot;'&quot;;height:100vh;--b:&quot;'&quot;">x</main>`,
+			`<script>document.write("<style>" + 'main{height:100vh}' + "</style>");</script>`,
+		]) {
+			expect(() => rejectViewportHeight(page), page).toThrow(HtmlPageError);
+		}
+		expect(() => rejectViewportHeight("<main style='min-height:+100vh'></main>")).toThrow(/\(\+100vh\)/);
+		for (const page of [
+			'<style>.h-100vmax,.min-h-100vb,.h\\+100vh{height:200px}</style><main class="h-100vmax">hi</main>',
+			"<!doctype html><html><body><style-guide><p>Avoid 100vh here.</p></style-guide></body></html>",
+			"<style-guide title=\"Example style='height:100vh'\">ok</style-guide>",
+			"<script>const markup = '<!-- <div style=\"height:100vh\"></div> -->';</script>",
+			`<style>p::after{content:"\\"100vh\\""}</style><p>Unit: </p>`,
+		]) {
+			expect(() => rejectViewportHeight(page), page).not.toThrow();
+		}
 	});
 
 	it("inlines local images by absolute path, checking their bytes, and names the ones it could not read", async () => {

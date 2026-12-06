@@ -41,17 +41,49 @@ export class HtmlPageError extends Error {}
 
 // ---- the page ------------------------------------------------------------------------------------------------
 
-// Check only stylesheets and style attributes, even inside scripts; skip comments whole (T3's `CSS_SOURCE`).
-const CSS_SOURCE = /<!--[\s\S]*?(?:-->|$)|<style\b[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
+// T3 0.1.14's `HTML_CSS_SOURCE`: check stylesheets, style attributes, and scripts (which may write either); skip comments
+// whole. Consume unclosed comments, tags, or quotes through EOF to keep every pattern linear.
+const HTML_CSS_SOURCE =
+	/<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<script(?=[\s/>])((?:=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|[^>])*)(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|<[a-z]((?:=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|[^>])*)/gi;
+// Inside a tag, skip other attributes' quoted values, such as a title that mentions style=. A quote opens a value only
+// right after `=`; an unquoted value such as `it's` or `a="b` runs to a space.
+const TAG_STYLE = /\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))|=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)/gi;
+// A script is not markup, so take any style block or attribute it spells out.
+const SCRIPT_STYLE = /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
 // Since 0.1.13 vb and vmax too, which follow the frame height; vmin stays, as the frame width caps it. The lookbehind
-// skips base64 runs, such as an inlined image that happens to contain "1vh", and identifiers such as the class
-// `.h-100vmax`, while a negative `-50vh` still counts.
-const VIEWPORT_HEIGHT_UNIT = /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;
+// skips base64 runs, such as an inlined image that happens to contain "1vh", and identifiers such as `.h-100vmax` or
+// `.h\+100vh`, while signed and scientific-notation lengths still count (0.1.14).
+const VIEWPORT_HEIGHT_UNIT = /(?<![\w.+/\\-])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[sld]?v(?:h|b|max)(?![\w-])/i;
+// In CSS, skip comments and strings so generated text like `content:"100vh"` passes. Escapes and unquoted url() bodies
+// go first: there a quote or `/*` is plain text. An unclosed string ends at a newline, as CSS ends it there.
+const CSS_VIEWPORT_HEIGHT_UNIT = new RegExp(
+	String.raw`\\[\s\S]|url\((?!\s*["'])[^)]*\)?|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*"?|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*'?|(${VIEWPORT_HEIGHT_UNIT.source})`,
+	"gi",
+);
+
+const findInCss = (css: string) => {
+	for (const [, found] of css.matchAll(CSS_VIEWPORT_HEIGHT_UNIT)) {
+		if (found !== undefined) return found;
+	}
+	return undefined;
+};
+
+// Generated text (`content`) only lives in stylesheets. Attribute values hold HTML character references and scripts
+// hold their own quotes, so neither is parsed as CSS strings.
+const findViewportHeight = (source: string, pattern: RegExp) => {
+	for (const [, ...captures] of source.matchAll(pattern)) {
+		for (const css of captures) {
+			const found = css === undefined ? undefined : VIEWPORT_HEIGHT_UNIT.exec(css)?.[0];
+			if (found !== undefined) return found;
+		}
+	}
+	return undefined;
+};
 
 /** T3's refusal of viewport-height units: the frame grows to fit the page, so a page that follows the frame never stops. */
 export function rejectViewportHeight(html: string): void {
-	for (const [, sheet, doubleQuoted, singleQuoted, unquoted] of html.matchAll(CSS_SOURCE)) {
-		const found = VIEWPORT_HEIGHT_UNIT.exec(sheet ?? doubleQuoted ?? singleQuoted ?? unquoted ?? "")?.[0];
+	for (const [, scriptTag, script, sheet, tag] of html.matchAll(HTML_CSS_SOURCE)) {
+		const found = script !== undefined ? (findViewportHeight(scriptTag ?? "", TAG_STYLE) ?? findViewportHeight(script, SCRIPT_STYLE)) : tag !== undefined ? findViewportHeight(tag, TAG_STYLE) : findInCss(sheet ?? "");
 		if (found !== undefined) {
 			throw new HtmlPageError(
 				`The page uses a viewport height unit (${found}). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights.`,
