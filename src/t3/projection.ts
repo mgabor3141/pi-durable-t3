@@ -1659,7 +1659,8 @@ function projectShell(b: Build, rows: ReturnType<typeof projectRows>): Orchestra
 	const durable = messages.filter((message) => !shownIds.has(message.id as string) && !idle.has(message.id as string));
 	const lastVisibleMessage = durable.at(-1);
 	const lastUser = durable.findLast((message) => message.role === "user");
-	const lastUserAuthored = durable.findLast((message) => message.role === "user" && ((message as Any).createdBy ?? "user") === "user");
+	// Since 0.1.14 not a scheduled task's prompt either, though a person's task sends it as theirs.
+	const lastUserAuthored = durable.findLast((message) => message.role === "user" && ((message as Any).createdBy ?? "user") === "user" && message.scheduledTaskId === undefined);
 	// Not loaded: the latest run the summary kept, so a closed thread sorts and shows its state as an open one does.
 	const keptRun = view === undefined ? (meta.summary?.latestRun ?? null) : null;
 	const shell: OrchestrationV2ThreadShell = {

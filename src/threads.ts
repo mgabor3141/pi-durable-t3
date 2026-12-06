@@ -34,6 +34,7 @@ import type { ContentBlock } from "./t3/model-types.ts";
 import { APP_COMPACT_ENTRY, APP_CONTINUE_ENTRY, APP_NOTE_ENTRY, APP_RELOAD_ENTRY } from "./t3/runs.ts";
 import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import { shownPromptSections } from "./t3/queued-commands.ts";
+import { scheduledTaskOf } from "./t3/scheduled-message.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
@@ -357,10 +358,13 @@ export class Threads {
 				latestVisibleMessage: summary.latestVisibleMessage === undefined ? (existing?.latestVisibleMessage ?? null) : summary.latestVisibleMessage,
 				latestUserMessageAt: summary.latestUserMessageAt === undefined ? (existing?.latestUserMessageAt ?? null) : summary.latestUserMessageAt,
 				latestRun: summary.latestRun === undefined ? (existing?.latestRun ?? null) : summary.latestRun,
+				// A thread's first summary for a message no person wrote says so: absent, the latest user message stands in.
 				...(summary.latestUserAuthoredMessageAt === undefined
-					? existing?.latestUserAuthoredMessageAt === undefined
-						? {}
-						: { latestUserAuthoredMessageAt: existing.latestUserAuthoredMessageAt }
+					? existing === undefined
+						? { latestUserAuthoredMessageAt: null }
+						: existing.latestUserAuthoredMessageAt === undefined
+							? {}
+							: { latestUserAuthoredMessageAt: existing.latestUserAuthoredMessageAt }
 					: { latestUserAuthoredMessageAt: summary.latestUserAuthoredMessageAt }),
 				itemCount: summary.itemCount ?? existing?.itemCount ?? 0,
 				visibleItemCount: summary.visibleItemCount ?? existing?.visibleItemCount ?? 0,
@@ -762,7 +766,7 @@ export class Threads {
 				updatedAt: at,
 				latestVisibleMessage: { id: input.messageId ?? `user-${at}`, role: "user", text: input.message.slice(0, 500), updatedAt: at },
 				latestUserMessageAt: at,
-				...((input.provenance?.createdBy ?? "user") === "user" ? { latestUserAuthoredMessageAt: at } : {}),
+				...((input.provenance?.createdBy ?? "user") === "user" && scheduledTaskOf({ data: { messageId: input.messageId } }) === undefined ? { latestUserAuthoredMessageAt: at } : {}),
 			});
 		} catch (error) {
 			this.#onWarn(`prompt committed but its sidebar summary failed: ${String(error)}`, error);

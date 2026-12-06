@@ -38,4 +38,16 @@ describe("projection: thread status like T3's", () => {
 		expect(DateTime.toEpochMillis(shell.latestUserMessageAt!)).toBe(3000);
 		expect(DateTime.toEpochMillis(shell.latestUserAuthoredMessageAt!)).toBe(1000);
 	});
+
+	it("T3 0.1.14: latestUserAuthoredMessageAt is not a scheduled task's prompt, though a person's task sends it", () => {
+		const entries = [
+			{ id: 1, kind: "app.user", data: { messageId: "u" }, model: [{ role: "user", content: "hi", timestamp: 1000 }] },
+			{ id: 2, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "yo" }], stopReason: "stop", timestamp: 2000 }] },
+			{ id: 3, kind: "app.user", data: { messageId: "scheduled-task-message:task-1:1:scheduled", createdBy: "user", creationSource: "web" }, model: [{ role: "user", content: "check", timestamp: 3000 }] },
+			{ id: 4, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop", timestamp: 4000 }] },
+		] as unknown as EntryRecord[];
+		const { shell } = projectThread(meta, view(entries), { rolledBack: [] });
+		expect(DateTime.toEpochMillis(shell.latestUserMessageAt!)).toBe(3000);
+		expect(DateTime.toEpochMillis(shell.latestUserAuthoredMessageAt!)).toBe(1000);
+	});
 });
