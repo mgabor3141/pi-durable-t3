@@ -85,7 +85,7 @@ it("without reuseExistingThread only a person's own empty thread is taken over: 
 	expect(await launch(bridge, { commandId: "cmd-reuse-agent", threadId: "t-agent", text: "mine", reuseExistingThread: true })).toBe("t-agent");
 });
 
-it("of two launches at once onto one thread, one places its message and the other is refused", { timeout: 30_000 }, async () => {
+it("of two launches at once onto one thread, one places its message and the other is refused; the same launch twice is one", { timeout: 30_000 }, async () => {
 	const { f, bridge } = await boot();
 	f.model.respond(fauxAssistantMessage("one"));
 	f.model.respond(fauxAssistantMessage("two"));
@@ -94,6 +94,15 @@ it("of two launches at once onto one thread, one places its message and the othe
 	expect(fresh.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
 	expect(fresh.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))[0]).toBeInstanceOf(ThreadIdTakenError);
 	expect(await messageIds(bridge, "t-new")).toHaveLength(1);
+	// The same launch sent again while it runs (T3's web app resends after a lost connection) joins it and answers the
+	// thread: it is not a second launch.
+	f.model.respond(fauxAssistantMessage("once"));
+	const resent = await Promise.allSettled([launch(bridge, { commandId: "cmd-r", threadId: "t-resent", text: "once" }), launch(bridge, { commandId: "cmd-r", threadId: "t-resent", text: "once" })]);
+	expect(resent).toEqual([
+		{ status: "fulfilled", value: "t-resent" },
+		{ status: "fulfilled", value: "t-resent" },
+	]);
+	expect(await messageIds(bridge, "t-resent")).toEqual(["m-cmd-r"]);
 	// Onto an empty thread, as a take-over and with reuseExistingThread.
 	for (const reuse of [false, true]) {
 		const threadId = `t-empty-${reuse}`;

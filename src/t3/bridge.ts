@@ -199,8 +199,9 @@ export class Bridge {
 	#directory: Thread[] = [];
 	/** Settles once the directory is first loaded. */
 	readonly #loaded = Promise.withResolvers<void>();
-	/** The thread ids a launch holds until its first message is placed (`launchThread`). */
-	readonly #launching = new Set<string>();
+	/** The thread ids a launch holds until its first message is placed (`launchThread`): the launch's command, and its
+	 * answer, which the same command sent again while it runs joins. */
+	readonly #launching = new Map<string, { readonly commandId: string; readonly done: Promise<string> }>();
 	#changeStop: (() => void) | undefined;
 	#directoryBooted = false;
 	#registryStop: (() => void) | undefined;
@@ -1282,10 +1283,17 @@ export class Bridge {
 		// T3 runs one command at a time, and its claim of an empty thread (`expectedEmpty`) refuses a second launch into it.
 		// Here a launch that names its thread id holds that id until its first message is placed, and a second one is
 		// refused at once; whether the thread is empty is read while holding it, before anything is written.
+		// The same launch sent again while it runs (a client's resend after a lost connection) has no receipt yet: it joins the
+		// first and gets its answer, as a duplicate command in flight joins the first (`receipted`).
 		const claimed = !replay && input.threadId !== undefined ? input.threadId : undefined;
+		const launched = Promise.withResolvers<string>();
 		if (claimed !== undefined) {
-			if (this.#launching.has(claimed)) throw reuse ? new ThreadLaunchRefusedError(`Thread ${claimed} is no longer empty.`) : new ThreadIdTakenError();
-			this.#launching.add(claimed);
+			const holder = this.#launching.get(claimed);
+			if (holder?.commandId === input.commandId) return holder.done;
+			if (holder !== undefined) throw reuse ? new ThreadLaunchRefusedError(`Thread ${claimed} is no longer empty.`) : new ThreadIdTakenError();
+			// A launch that fails rejects its joiners too; nothing else awaits it.
+			launched.promise.catch(() => {});
+			this.#launching.set(claimed, { commandId: input.commandId, done: launched.promise });
 		}
 		try {
 			if (claimed !== undefined) {
@@ -1329,7 +1337,11 @@ export class Bridge {
 					...(message.context === undefined ? {} : { context: message.context }),
 				});
 			}
+			launched.resolve(threadId);
 			return threadId;
+		} catch (error) {
+			launched.reject(error);
+			throw error;
 		} finally {
 			if (claimed !== undefined) this.#launching.delete(claimed);
 		}
