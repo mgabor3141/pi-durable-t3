@@ -244,7 +244,12 @@ class PreviewTab {
 		const size = viewportSize(this.snapshot.viewport) ?? DEFAULT_VIEWPORT;
 		this.context = await withTimeout(this.#owner.context(), PAGE_OPEN_TIMEOUT_MS, "preview context");
 		if (this.#closed) throw new Error("The preview tab was closed while it was opening.");
-		const page = await withTimeout(this.context.newPage(), PAGE_OPEN_TIMEOUT_MS, "preview page");
+		const opening = this.context.newPage();
+		const page = await withTimeout(opening, PAGE_OPEN_TIMEOUT_MS, "preview page").catch((error: unknown) => {
+			// A page that comes after its time is up belongs to no tab: nothing else would ever close it.
+			void opening.then((late) => late.close()).catch(() => undefined);
+			throw error;
+		});
 		// A host-owned browser registers the page before anything loads in it (and may prepare it); a page it refuses is
 		// closed, and the tab gets none.
 		await this.#owner.adoptPage(page);

@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as HttpRouter from "effect/http/HttpRouter";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { AuthStore } from "../src/t3/auth.ts";
 import { nullLogger } from "../src/t3/logging.ts";
@@ -221,6 +221,28 @@ describe("a preview tab on a recording browser", () => {
 			expect(((await opened) as Error).message).toBe("The preview tab was closed while it was opening.");
 			expect(calls).toContain("page.close");
 		} finally {
+			release();
+			await preview.closeAll();
+		}
+	});
+
+	// The bridge gives a new page 20 s (T3 waits without a limit). A page that comes after that belongs to no tab and
+	// would stay open in the browser for good: it is closed when it comes.
+	it("a page that opens after its time is up is closed", async () => {
+		let release = () => {};
+		const { calls, source } = fakeBrowser(undefined, { newPage: new Promise<void>((resolve) => (release = resolve)) });
+		const preview = new PreviewSessions({ source }, nullLogger);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const snapshot = preview.open({ threadId: ThreadId.make("thread"), url: "http://workspace:3000/" } as never);
+			const attached = preview.attach({ threadId: "thread", tabId: snapshot.tabId, canOperate: false, maxWidth: 800, maxHeight: 600 }, sink).catch((error: Error) => error);
+			await vi.advanceTimersByTimeAsync(20_001);
+			expect(((await attached) as Error).message).toBe("preview page timed out after 20000 ms");
+			release();
+			await vi.advanceTimersByTimeAsync(20);
+			expect(calls).toContain("page.close");
+		} finally {
+			vi.useRealTimers();
 			release();
 			await preview.closeAll();
 		}
