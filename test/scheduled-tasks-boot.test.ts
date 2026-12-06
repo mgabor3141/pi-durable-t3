@@ -4,7 +4,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { scheduledRunOutcome, scheduledTaskDispatch } from "../src/t3/scheduled-tasks.ts";
@@ -282,5 +282,23 @@ it("a run's dispatch was accepted once a thread holds its message: its bound thr
 	} finally {
 		await bridge.close();
 		await rm(scratch, { recursive: true, force: true });
+	}
+});
+
+it("a thread list that never loads holds up neither a follow, which a stop ends, nor the boot's dispatch read, which gives up", async () => {
+	const bridge = { loaded: () => new Promise<void>(() => {}) } as unknown as Bridge;
+	const dispatch = scheduledTaskDispatch(bridge);
+	const stop = new AbortController();
+	const following = dispatch.runOutcome("t", "m", 24 * 60 * 60_000, stop.signal);
+	stop.abort();
+	expect(await following).toBeNull();
+	vi.useFakeTimers();
+	try {
+		const read = dispatch.dispatched({ projectId: "p", threadId: "t", since: 0, messageIds: ["m"] });
+		const settled = expect(read).rejects.toThrow("the thread list has not loaded");
+		await vi.advanceTimersByTimeAsync(60_000);
+		await settled;
+	} finally {
+		vi.useRealTimers();
 	}
 });

@@ -786,8 +786,9 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			return occurrences.some((run) => run.queueHeld === true) ? "held" : occurrences.length > 0 ? "queued" : null;
 		},
 		runOutcome: async (threadId, messageId, timeoutMs, signal) => {
-			// A run stored with its task is followed again at boot, before the thread list may have loaded.
-			await bridge.loaded();
+			// A run stored with its task is followed again at boot, before the thread list may have loaded. A list that never
+			// loads (the bridge logs why) must not hold up the host's stop, which waits for its follows.
+			if (!(await loadedUnless(bridge, signal))) return null;
 			if (!bridge.hasThread(threadId)) return null;
 			// T3 follows a run its first read finds; a slash command this host answers on the spot starts none.
 			if (!(await bridge.projection(threadId)).projection.runs.some((run) => run.userMessageId === messageId)) return null;
@@ -802,7 +803,9 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			}
 		},
 		dispatched: async (run) => {
-			await bridge.loaded();
+			// Read while the scheduled tasks load, which the host's start waits for: a list that never loads gives up, and the
+			// run counts as accepted, as a read that fails does.
+			await loadedWithin(bridge, THREADS_LOAD_WAIT_MS);
 			const threadIds = run.threadId !== null ? [run.threadId] : bridge.threadRecords().filter((thread) => thread.projectId === run.projectId && thread.createdAt >= run.since).map((thread) => thread.threadId);
 			for (const threadId of threadIds) {
 				if (!bridge.hasThread(threadId)) continue;
@@ -820,6 +823,37 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 		// As `schedule_task` picks a model for a caller outside a thread.
 		projectDefaultModel: (projectId) => resolveProjectSettings(bridge.config.settings.current(), ProjectId.make(projectId), null).settings.defaultModelSelection,
 	};
+}
+
+/** How long a dispatch read at boot waits for the thread list. */
+const THREADS_LOAD_WAIT_MS = 60_000;
+
+/** Whether the thread list loaded before `signal` aborted. */
+async function loadedUnless(bridge: Bridge, signal: AbortSignal): Promise<boolean> {
+	if (signal.aborted) return false;
+	// The signal is the host's, which outlives every follow: its listener goes once the list is in.
+	let aborted: () => void = () => {};
+	try {
+		await Promise.race([bridge.loaded(), new Promise<void>((resolve) => signal.addEventListener("abort", (aborted = () => resolve()), { once: true }))]);
+	} finally {
+		signal.removeEventListener("abort", aborted);
+	}
+	return !signal.aborted;
+}
+
+/** The thread list, or a failure after `ms`. */
+async function loadedWithin(bridge: Bridge, ms: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			bridge.loaded(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("the thread list has not loaded")), ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
