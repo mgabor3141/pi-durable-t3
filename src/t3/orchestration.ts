@@ -48,9 +48,10 @@ export class ThreadToolError extends Error {}
 /** The most characters of entries one `thread_log` call returns, as T3's `t3_thread_read` caps a page at 30,000 bytes. */
 const LOG_BUDGET = 30_000;
 
-/** An ISO date or time a tool was given, in ms. */
+/** An ISO date or time a tool was given, in ms. It must start with the date: `Date.parse` also reads "December 1" or
+ * "7", as some year's. */
 function dateOf(value: string | undefined): number | undefined {
-	const at = value === undefined ? undefined : Date.parse(value);
+	const at = value === undefined ? undefined : /^\d{4}-\d{2}-\d{2}/.test(value) ? Date.parse(value) : NaN;
 	if (Number.isNaN(at)) throw new ThreadToolError(`Not a date: ${value}.`);
 	return at;
 }

@@ -244,6 +244,9 @@ it("thread_log fills its 30,000 characters from the entry asked for outwards; wi
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
+	// What Date.parse reads as some year's date is not one either.
+	for (const value of ["December 1", "7", "12/01/2026"]) await expect(orchestration.search({ query: "tea", before: value })).rejects.toThrow(`Not a date: ${value}.`);
+	expect(() => orchestration.list(undefined, { after: "December 1" })).toThrow("Not a date: December 1.");
 	await expect(orchestration.search({ query: "tea", threadId: "nope" })).rejects.toThrow("No thread nope.");
 	expect(await orchestration.search({ query: "tea", after: "2026-12-01", before: "2026-12-02T12:00:00Z" })).toEqual({ matches: [], more: false });
 });
