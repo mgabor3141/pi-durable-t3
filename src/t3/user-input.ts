@@ -127,7 +127,7 @@ export class UserInputRequests {
 				defineTool({
 					name: ASK_USER_TOOL,
 					description:
-						"Ask the user one to four questions in a card in this thread, and wait for the answer. For a decision only the user can make (which of several approaches, a preference, something missing from the request) that the work is blocked on; not for what you can find out yourself, and not to ask permission for what was already asked for. Give each question two to four options when the choices are known (the user can also answer in their own words); leave options out for an open question. Returns the answers by question id, or that the user dismissed the card.",
+						"Ask the user one to four questions in a card in this thread, and wait for the answer. For a decision only the user can make (which of several approaches, a preference, something missing from the request) that the work is blocked on; not for what you can find out yourself, and not to ask permission for what was already asked for. Give each question two to four options when the choices are known; leave options out for an open question. Returns the answers by question id, or that the user dismissed the card.",
 					parameters: object({
 						questions: arr(
 							object({
