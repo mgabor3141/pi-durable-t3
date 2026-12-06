@@ -561,7 +561,8 @@ export class ScheduledTasks {
 			runtimeMode: input.runtimeMode,
 			interactionMode: input.interactionMode,
 			createdBy: existing?.createdBy ?? input.createdBy ?? "user",
-			creationSource: input.creationSource ?? "web",
+			// Since 0.1.14 an edit keeps the source a task was made from (T3's save no longer writes `creation_source` over).
+			creationSource: existing?.creationSource ?? input.creationSource ?? "web",
 			createdAt: existing?.createdAt ?? now.toISOString(),
 			updatedAt: now.toISOString(),
 			nextRunAt: scheduleUnchanged ? existing.nextRunAt : nextRunAt({ enabled: input.enabled, schedule }, now),

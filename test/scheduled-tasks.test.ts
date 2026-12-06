@@ -216,6 +216,14 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await expect(tasks.upsert(input({ id: "scheduled-task:gone" as never, requireExisting: true }))).rejects.toThrow("Schedule task not found.");
 	});
 
+	it("an edit keeps where the task was made: an agent's task edited in the web app is still the agent's (T3 0.1.14)", async () => {
+		const { tasks } = await fixture();
+		const made = (await tasks.upsert(input({ commandId: "by-agent" as never, creationSource: "mcp" }))).task;
+		expect(made.creationSource).toBe("mcp");
+		expect((await tasks.upsert(input({ id: made.id, requireExisting: true, title: "Edited", creationSource: "web" }))).task.creationSource).toBe("mcp");
+		expect((await tasks.upsert(input({ commandId: "by-agent" as never, creationSource: "web" }))).task.creationSource, "a replayed create too").toBe("mcp");
+	});
+
 	// T3 ScheduledTaskService.ts:567-569: ORDER BY created_at DESC, task_id ASC, "Not updated_at: toggles, runs and edits
 	// rewrite it, and clients render this order as-is, so rows would move under the pointer."
 	it("the list keeps creation order when a toggle, an edit or a run rewrites updatedAt", async () => {
