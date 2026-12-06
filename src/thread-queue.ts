@@ -6,7 +6,9 @@ import { type ConversationId, type Harness, InboxDoc, type InboxItem, LiveDoc, t
 import type { JsonValue } from "@earendil-works/chord/json";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { hostError } from "./host-errors.ts";
+import { CommandError } from "./t3/errors.ts";
 import { AWAITS_CONTEXT } from "./t3/message-contexts.ts";
+import { REPORT_MESSAGE } from "./t3/notices.ts";
 import type { Thread } from "./thread-records.ts";
 import type { ContentBlock } from "./t3/model-types.ts";
 import { readQueuedInputs, withQueuedText } from "./t3/queued.ts";
@@ -197,9 +199,10 @@ export class ThreadQueue {
 				return { ...queued, messageId: input.messageId };
 			}
 			if (input !== undefined && isSlashCommand(input)) {
-				// First of the queued messages; writes and steers keep their places, which no follow-up passes. With no other
-				// follow-up it stays where it is.
+				// First of the queued messages; writes and steers keep their places, which no follow-up passes. One already
+				// first is refused, as T3 0.1.14 refuses it (`alreadyFirst`, where a child's report ahead does not count).
 				const at = inbox.items.indexOf(item);
+				if (!readQueuedInputs(inbox.items.slice(0, at)).some((ahead) => ahead.mode === "followUp" && !REPORT_MESSAGE.test(ahead.messageId))) throw new CommandError("Commands can't be sent into a running turn; it will run next.");
 				inbox.items.splice(at, 1);
 				const first = inbox.items.findIndex((candidate) => candidate.mode === "followUp");
 				inbox.items.splice(first < 0 ? at : first, 0, item);

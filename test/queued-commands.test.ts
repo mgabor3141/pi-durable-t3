@@ -131,6 +131,9 @@ it("a queued /compact that is removed does nothing; one sent now moves to the fr
 	await bridge.promoteQueued("t", second!);
 	expect(await queued()).toEqual(["m6", "m4"]);
 	expect(await kinds()).not.toContain("app.compact");
+	// Already first, it is refused in T3 0.1.14's words (Orchestrator.ts `alreadyFirst`), and stays where it is.
+	await expect(bridge.promoteQueued("t", second!)).rejects.toThrow("Commands can't be sent into a running turn; it will run next.");
+	expect(await queued()).toEqual(["m6", "m4"]);
 	working.release();
 	await until("the compaction", async () => (await kinds()).includes("pi.compaction"));
 	await idle(f.harness, thread.head);

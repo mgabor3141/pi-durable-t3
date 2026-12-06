@@ -21,7 +21,7 @@ const headerOf = (block: string): { readonly title: string; readonly child: stri
 export const reportChild = (block: string): string | undefined => headerOf(block)?.child;
 
 /** The ids of the messages the host posts: reports (`orchestration.ts`) and questions (`child-questions.ts`). */
-const REPORT_MESSAGE = /^n-/;
+export const REPORT_MESSAGE = /^n-/;
 const QUESTION_MESSAGE = /^q-/;
 /** A question message's opening: `Thread "<title>" (<child>) is blocked on a question …`. */
 const QUESTION_TEXT = /^Thread (?:"(.*)" \(([^()\s]+)\)|(\S+)) is blocked on a question/;
