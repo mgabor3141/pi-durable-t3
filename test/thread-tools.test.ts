@@ -258,6 +258,24 @@ it("thread_list pages threads active at the same millisecond together, so paging
 	expect(pages).toEqual([["a"], ["b", "c", "d"], ["e"]]);
 });
 
+it("thread_log pages back with at one before the first entry shown, across entries it does not show, each entry once (review 2, B)", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f } = await setup();
+	const t = Date.UTC(2026, 0, 2);
+	const answer = (text: string, at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text }], timestamp: at }] });
+	const thinking = (at: number) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "thinking", thinking: "only thinking" }], timestamp: at }] });
+	// The reviewer's case: two small entries, one the log does not show, then one that fills the budget alone; and more
+	// of the same before them.
+	const ids = await writeEntries(f, bridge.threadRecord("a")!.head, [answer("L".repeat(40_000), t), thinking(t + 1), answer("first small", t + 2), answer("second small", t + 3), thinking(t + 4), answer(`long ${"L".repeat(40_000)}`, t + 5)]);
+	const shown: number[][] = [];
+	let page = await orchestration.log({ threadId: "a", before: 5, after: 0, maxChars: 50_000 });
+	for (let n = 0; n < 6; n++) {
+		shown.push(page.entries.map((entry) => ids.indexOf(entry.entry)));
+		if (!page.earlier) break;
+		page = await orchestration.log({ threadId: "a", at: page.entries[0]!.entry - 1, before: 5, after: 0, maxChars: 50_000 });
+	}
+	expect(shown).toEqual([[5], [2, 3], [0]]);
+});
+
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");

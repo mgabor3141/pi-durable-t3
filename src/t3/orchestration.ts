@@ -566,7 +566,10 @@ export class Orchestration {
 		const count = (value: number | undefined, fallback: number) => Math.min(50, Math.max(0, Math.floor(value ?? fallback)));
 		const [before, after] = [count(input.before, 2), count(input.after, 8)];
 		const maxChars = Math.min(50_000, Math.max(1, Math.floor(input.maxChars ?? 2_000)));
-		const at = input.at ?? (await this.#bridge.threadLog(threadId, { order: "descending" }, 1))[0]?.entry;
+		// Looking back (`after` 0), an `at` the log shows no entry at means the nearest shown before it, so paging back
+		// with `at` one before the first entry shown moves on, across entries the log does not show too.
+		const back = input.at === undefined || after === 0;
+		const at = back ? ((await this.#bridge.threadLog(threadId, { ...(input.at === undefined ? {} : { maxEntryId: input.at }), order: "descending" }, 1))[0]?.entry ?? input.at) : input.at;
 		if (at === undefined) return { threadId, title, entries: [], earlier: false, later: false };
 		// One more each way says whether there is more.
 		const earlier = await this.#bridge.threadLog(threadId, { maxEntryId: at - 1, order: "descending" }, before + 1);
