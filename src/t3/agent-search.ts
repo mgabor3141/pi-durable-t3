@@ -93,8 +93,8 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 	const inRange = (at: number | null) => (after === undefined && before === undefined) || (at !== null && at >= (after ?? -Infinity) && at < (before ?? Infinity));
 	const wanted = candidates.filter((row) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt));
 	const newest = (left: { row: Candidate }, right: { row: Candidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
-	const pass = (match: (text: string) => { readonly quality: number; readonly offset: number; readonly words: number } | null): Hit[] =>
-		wanted
+	const pass = (match: (text: string) => { readonly quality: number; readonly offset: number; readonly words: number } | null, rows: readonly Candidate[] = wanted): Hit[] =>
+		rows
 			.flatMap((row) => {
 				const found = match(row.text);
 				return found === null ? [] : [{ row, ...found }];
@@ -111,6 +111,9 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 	const enough = options.offset + options.limit;
 	if (!tokens.exact && tokens.long.length > 1 && (threadId === undefined ? new Set(found.map((hit) => hit.row.threadId)).size : found.length) < enough) {
 		const each = tokens.long.map((word) => messageMatcher(word));
+		// Not the entries the first pass returned. One that pass passed over may hold every word all the same: T3's
+		// matcher also wants each short word to start a word, and keeps a quote as part of its word.
+		const taken = new Set(found.map((hit) => hit.row));
 		found.push(
 			...pass((text) => {
 				let some: { quality: number; offset: number; words: number } | null = null;
@@ -121,9 +124,8 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 					else if (match.quality > some.quality) some = { ...match, words: some.words };
 					some.words += 1;
 				}
-				// One with every word was found above, or was not one T3's matcher takes.
-				return some === null || some.words === tokens.long.length ? null : some;
-			}),
+				return some;
+			}, wanted.filter((row) => !taken.has(row))),
 		);
 	}
 	// A thread's hits are its entries with its most words, as T3 counts a thread's hits at its best grade.

@@ -90,4 +90,12 @@ describe("an agent's search", () => {
 		expect(search(candidates, '"earl grey"').matches.map((match) => match.threadId)).toEqual(["a"]);
 		expect(search(candidates, '"grey earl"').matches).toEqual([]);
 	});
+
+	it("an entry with every long word that T3's matcher passes over, for a short word or a quoted one, is found by the any-word pass", () => {
+		const entry = c({ threadId: "a", text: "Hindsight version: which did you choose in the end?" });
+		expect(search([entry], "which hindsight version did we choose").matches.map((match) => match.entry)).toEqual([entry.entryId]);
+		const three = c({ threadId: "three", text: "the kept compaction entries" });
+		const one = c({ threadId: "one", text: "compaction only" });
+		expect(search([one, three], '"kept" compaction entries').matches.map((match) => match.threadId)).toEqual(["three", "one"]);
+	});
 });
