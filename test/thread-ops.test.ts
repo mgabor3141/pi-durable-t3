@@ -243,6 +243,22 @@ it("a thread's agent that settles its thread mid-turn leaves it active when a st
 	expect(bridge.threadRecord("b")!.settledOverride).not.toBe("settled");
 });
 
+// T3 0.1.14 (ThreadManagementService.ts `settleAfterRun`): "An explicit unsettle after the request cancels it, even on an
+// active thread."
+it("a thread's agent that settles its thread mid-turn leaves it active when a person unsettles it meanwhile (T3 0.1.14)", { timeout: 60_000 }, async () => {
+	const { f, ops, bridge } = await setup();
+	const working = gated("done");
+	f.model.respond(working.step);
+	await ops.send(client, { threadId: tid("b"), message: "work" });
+	await until("the run", () => bridge.threadShell("b").status === "running");
+	expect(await ops.organize({ threadId: "b" }, { action: "settle" })).toEqual({ settlesWhenTurnEnds: true });
+	await dispatchCommand(bridge, { type: "thread.unsettle", commandId: "keep-active", threadId: "b" } as never, { createdBy: "user", creationSource: "web" }, log);
+	working.release();
+	expect(await ops.wait(client, { threadId: tid("b"), timeoutMs: 10_000 })).toMatchObject({ status: "completed" });
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	expect(bridge.threadRecord("b")!.settledOverride).toBe("active");
+});
+
 it("a queued message follows the thread's model: an edit with the thread's selection works, another model or level is refused and changes nothing (T3 0.1.12)", { timeout: 60_000 }, async () => {
 	const { f, ops, bridge } = await setup();
 	const first = gated("first");

@@ -1062,6 +1062,7 @@ export class ThreadOps {
 	 */
 	#settleAfterRun(threadId: string, runId: string): void {
 		const requestedAt = Date.now();
+		const unsettles = this.#bridge.sidebar.unsettles(threadId);
 		const deadline = requestedAt + SETTLE_AFTER_RUN_WAIT_MS;
 		const provenance = { createdBy: "agent", creationSource: "mcp" } as const;
 		void (async () => {
@@ -1082,6 +1083,8 @@ export class ThreadOps {
 			for (let attempt = 0; Date.now() < deadline; attempt++) {
 				const verdict = await this.#bridge.waitFor(threadId, (projection) => settleVerdict(projection, run.ordinal), deadline - Date.now());
 				if (verdict === undefined || verdict === "leave") return;
+				// T3 0.1.14: "An explicit unsettle after the request cancels it, even on an active thread."
+				if (this.#bridge.sidebar.unsettles(threadId) !== unsettles) return;
 				try {
 					await dispatchCommand(this.#bridge, { type: "thread.settle", commandId: `server:settle-after-run:${runId}:${attempt}`, threadId, expectedLatestRunId: verdict.latestRunId } as unknown as DispatchCommand, provenance, this.#log);
 					return;

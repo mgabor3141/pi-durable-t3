@@ -25,6 +25,8 @@ export class SidebarState {
 	readonly #bridge: Core;
 	readonly #titles: ThreadTitles;
 	#sweeping = false;
+	/** How many explicit unsettles each thread had in this process: one after an agent's settle-after-run cancels it. */
+	readonly #unsettles = new Map<string, number>();
 	#timer: NodeJS.Timeout | undefined;
 	#settingsStop: (() => void) | undefined;
 
@@ -75,7 +77,13 @@ export class SidebarState {
 		const restore = restoreUnsettledAt == null ? restoreUnsettledAt : Date.parse(restoreUnsettledAt);
 		if (Number.isNaN(restore)) throw new CommandError(`Thread ${threadId} unsettle anchor ${restoreUnsettledAt} is not a valid time.`);
 		await this.#bridge.store.unsettle(threadId, restore);
+		this.#unsettles.set(threadId, this.unsettles(threadId) + 1);
 		this.#bridge.republish(threadId);
+	}
+
+	/** How many explicit unsettles (`thread.unsettle`) `threadId` has had since this process started. */
+	unsettles(threadId: string): number {
+		return this.#unsettles.get(threadId) ?? 0;
 	}
 
 	#change(threadId: string, change: (record: ThreadRecord) => boolean | void): Promise<ThreadRecord> {
