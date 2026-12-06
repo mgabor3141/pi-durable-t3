@@ -131,6 +131,21 @@ const firstLineTitle = (title: string | undefined): string | undefined =>
 		.find((line) => line.trim().length > 0)
 		?.trim();
 
+const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** T3 0.1.14's `promptTitle`: a task's title from its prompt's first line, at most 80 characters. */
+function promptTitle(prompt: string): string {
+	const line = prompt.split(/[\r\n\u2028\u2029]/, 1)[0]?.trim() ?? "";
+	if (line.length <= 80) return line;
+	// Cut between grapheme clusters so a flag or joined emoji is never left half drawn.
+	let title = "";
+	for (const { segment } of titleGraphemes.segment(line)) {
+		if (title.length + segment.length > 80) break;
+		title += segment;
+	}
+	return title;
+}
+
 /** T3 0.1.14's `textPageStart`: a page asked to start inside a surrogate pair starts at its first half. */
 function textPageStart(text: string | null, offset: number): number {
 	if (text === null || offset <= 0 || offset >= text.length) return offset;
@@ -896,8 +911,7 @@ export class ThreadOps {
 		const bind = input.bindToCurrentThread ?? (parent !== undefined && parent.projectId === projectId);
 		if (bind && (parent === undefined || parent.projectId !== projectId)) fail("invalid_request", parent === undefined ? notInThread : otherProject);
 		const modelSelection = parent?.modelSelection ?? this.#projectDefaultModel(projectId).settings.defaultModelSelection ?? fail("invalid_request", `Project ${projectId} has no default model, so this caller cannot pick one for it.`);
-		// T3: never end on a lone high surrogate, which renders as a broken character.
-		const derivedTitle = (input.prompt!.split("\n")[0]?.trim() ?? "").slice(0, 80).replace(/[\uD800-\uDBFF]$/, "");
+		const derivedTitle = promptTitle(input.prompt!);
 		const key = input.clientRequestId;
 		const task = await this.#upsert(
 			{

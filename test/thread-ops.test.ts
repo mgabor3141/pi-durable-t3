@@ -511,6 +511,9 @@ it("a title an agent gives keeps its first line that is not blank: schedule_task
 	expect(given.title).toBe("Nightly check");
 	expect((await ops.scheduleTask(client, { scheduledTaskId: given.scheduledTaskId, title: "Renamed\r\nsecond" } as never)).title).toBe("Renamed");
 	expect((await ops.scheduleTask(client, { projectId: "p", title: " \n ", prompt: "Derived", schedule } as never)).title).toBe("Derived");
+	// A title from the prompt: its first line, cut between grapheme clusters (T3 0.1.14's `promptTitle`).
+	expect((await ops.scheduleTask(client, { projectId: "p", prompt: "Check the logs\u2028then report", schedule } as never)).title).toBe("Check the logs");
+	expect((await ops.scheduleTask(client, { projectId: "p", prompt: `${"a".repeat(78)}🇺🇸 rest`, schedule } as never)).title).toBe("a".repeat(78));
 	await ops.update(client, { threadId: tid("b"), action: "rename", title: "First line\u2028second" } as never);
 	expect(bridge.threadShell("b").title).toBe("First line");
 });
