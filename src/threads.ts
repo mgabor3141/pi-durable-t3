@@ -133,6 +133,16 @@ async function configureNewConversation(tx: Tx, agent: Awaited<ReturnType<Conver
 	return created;
 }
 
+/**
+ * A thread works where its head's `cwd` says, and a fork starts with the agent its parent had at the fork entry: a fork
+ * of an entry from before a move (T3's `thread.workspace.move`) would go back to the folder the thread left. It takes
+ * the folder of `from`, the thread's head, as T3's undo and fork keep the thread's workspace.
+ */
+async function keepFolder(tx: Tx, conversationId: ConversationId, from: ConversationId): Promise<void> {
+	const cwd = (await tx.doc(AgentDoc, from)).cwd;
+	if (cwd !== undefined && (await tx.doc(AgentDoc, conversationId)).cwd !== cwd) await configure(tx, conversationId, { cwd });
+}
+
 /** Whether a conversation owes a turn right now: a run in progress or an input queued behind a failed one. */
 async function owedIn(tx: Tx, conversationId: ConversationId): Promise<boolean> {
 	const live = await tx.doc(LiveDoc, conversationId);
@@ -607,6 +617,24 @@ export class Threads {
 			const record = await writes.live(threadId);
 			if (change(record) !== false) await writes.putRecord(record);
 			return record;
+		});
+	}
+
+	/**
+	 * T3's `thread.workspace.move`, one commit: the thread's project and its head's `cwd`, the folder its next turn runs
+	 * in, change together. Refused as T3's decider refuses it: a thread that is no longer in the project the caller saw,
+	 * one that owes a turn, and a project that is gone (checked in the commit, as a create's is).
+	 */
+	async moveWorkspace(input: { readonly threadId: string; readonly projectId: string; readonly cwd: string; readonly expectedProjectId: string }): Promise<void> {
+		await this.#commit(async (tx, writes) => {
+			const record = await writes.live(input.threadId);
+			if (record.projectId !== input.expectedProjectId) throw hostError("workspace_changed", "The thread's workspace changed. Try again.");
+			if (await owedIn(tx, record.head as ConversationId)) throw hostError("turn_running", "Finish or stop the thread's current work before moving it.");
+			if (!(await projectsInCommit(tx)).some((project) => project.id === input.projectId)) throw hostError("unknown_project", "The destination project is unavailable.");
+			await configure(tx, record.head as ConversationId, { cwd: input.cwd });
+			if (record.projectId === input.projectId) return;
+			record.projectId = input.projectId;
+			await writes.putRecord(record);
 		});
 	}
 
@@ -1160,6 +1188,7 @@ export class Threads {
 				await writes.putRecord(thread);
 				return fork.id;
 			}
+			await keepFolder(tx, fork.id, thread.head as ConversationId);
 			if (thread.head === input.expectedHead) {
 				// Move this thread's head to the fork — unless a turn is owed on it, then roll the fork back.
 				if (await owedIn(tx, expectedHead)) throw hostError("turn_running", "a turn is running");
@@ -1201,6 +1230,7 @@ export class Threads {
 			if (thread.head !== input.expectedHead || undo === undefined || undo.at === undefined) throw hostError("nothing_to_redo", "there is no undo to take back");
 			if (newest !== undo.at) throw hostError("nothing_to_redo", "the thread has gone on since the undo");
 			if (await owedIn(tx, input.expectedHead as ConversationId)) throw hostError("turn_running", "a turn is running");
+			await keepFolder(tx, undo.from as ConversationId, thread.head as ConversationId);
 			undo.redone = true;
 			thread.head = undo.from;
 			await writes.putRecord(thread);
@@ -1270,6 +1300,7 @@ export class Threads {
 			if (thread.head !== input.expectedHead) throw hostError("not_rewindable", "the thread has moved on");
 			if (await owedIn(tx, input.expectedHead as ConversationId)) throw hostError("turn_running", "a turn is running");
 			const fork = await tx.forkConversation(input.conversation as ConversationId, input.entryId as EntryId, { ownership: { kind: "ownerless" } });
+			await keepFolder(tx, fork.id, thread.head as ConversationId);
 			thread.head = fork.id;
 			thread.undos = [...thread.undos, { requestId: input.requestId, head: fork.id, from: input.expectedHead, at: input.entryId }].slice(-MAX_UNDOS);
 			await writes.putRecord(thread);
@@ -1319,6 +1350,7 @@ export class Threads {
 				input.entryId === undefined
 					? await configureNewConversation(tx, sourceAgent!)
 					: await tx.forkConversation((input.conversation ?? source.head) as ConversationId, input.entryId as EntryId, { ownership: { kind: "ownerless" } });
+			await keepFolder(tx, fork.id, source.head as ConversationId);
 			const projectId = await this.#projectForConversation(tx, fork.id);
 			if (projectId === undefined) throw hostError("unknown_project", `the fork of ${input.sourceThreadId} matches no registered project`);
 			// T3's `ThreadForkService`: the source's title with " fork" unless one is named, the source's root, and the run
