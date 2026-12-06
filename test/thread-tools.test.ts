@@ -226,6 +226,21 @@ it("thread_log reads a thread's log around an entry: a tool call and its result,
 	await expect(orchestration.log({ threadId: "nope" })).rejects.toThrow("No thread nope.");
 });
 
+it("thread_log fills its 30,000 characters from the entry asked for outwards; with no at, the newest", { timeout: 60_000 }, async () => {
+	const { bridge, orchestration, f } = await setup();
+	const t = Date.UTC(2026, 0, 2);
+	const ids = await writeEntries(f, bridge.threadRecord("a")!.head, Array.from({ length: 40 }, (_, n) => ({ kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: String(n).padEnd(2_000, ".") }], timestamp: t + n }] })));
+	// Fifteen entries of 2,000 characters fit: the one asked for, seven after and seven before it.
+	const around = await orchestration.log({ threadId: "a", at: ids[30]!, before: 20, after: 20 });
+	expect(around.entries.map((entry) => entry.entry)).toEqual(ids.slice(23, 38));
+	expect(around).toMatchObject({ earlier: true, later: true });
+	const newest = await orchestration.log({ threadId: "a", before: 20 });
+	expect(newest.entries.map((entry) => entry.entry)).toEqual(ids.slice(25));
+	expect(newest).toMatchObject({ earlier: true, later: false });
+	const back = await orchestration.log({ threadId: "a", at: ids[30]!, before: 20, after: 0 });
+	expect(back.entries.map((entry) => entry.entry)).toEqual(ids.slice(16, 31));
+});
+
 it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
 	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");

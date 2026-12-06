@@ -555,7 +555,8 @@ export class Orchestration {
 	/**
 	 * A window of a thread's log (`thread-log.ts`): `before` entries before `at` (default: the newest entry), and the
 	 * entry at it with `after` more. Each text and call is cut at `maxChars`, and one call holds at most
-	 * `LOG_BUDGET` characters (at least one entry), as T3's thread read caps a page; what did not fit is `later`.
+	 * `LOG_BUDGET` characters (at least one entry), as T3's thread read caps a page, filled from `at` outwards; what
+	 * did not fit is `earlier` or `later`.
 	 */
 	async log(input: { readonly threadId: string; readonly at?: number; readonly before?: number; readonly after?: number; readonly maxChars?: number }) {
 		const threadId = input.threadId;
@@ -569,18 +570,36 @@ export class Orchestration {
 		// One more each way says whether there is more.
 		const earlier = await this.#bridge.threadLog(threadId, { maxEntryId: at - 1, order: "descending" }, before + 1);
 		const later = await this.#bridge.threadLog(threadId, { minEntryId: at, order: "ascending" }, after + 2);
-		const window = [...earlier.slice(0, before).reverse(), ...later.slice(0, after + 1)];
-		const entries = [];
 		let total = 0;
-		for (const { entry, at: time, kind, tool, error, text, calls } of window) {
+		// An entry as shown, if it fits in what is left of the budget (the first always does).
+		const fits = ({ entry, at: time, kind, tool, error, text, calls }: (typeof later)[number]) => {
 			const shownCalls = calls?.map((call) => ({ tool: call.tool, input: call.input.slice(0, maxChars) }));
 			const chars = Math.min(text.length, maxChars) + (shownCalls ?? []).reduce((sum, call) => sum + call.input.length, 0);
-			if (entries.length > 0 && total + chars > LOG_BUDGET) break;
+			if (total > 0 && total + chars > LOG_BUDGET) return undefined;
 			total += chars;
 			const cut = text.length + (calls ?? []).reduce((sum, call) => sum + call.input.length, 0) - chars;
-			entries.push({ entry, at: time === null ? null : new Date(time).toISOString(), kind, ...(tool === undefined ? {} : { tool }), ...(error === undefined ? {} : { error }), text: text.slice(0, maxChars), ...(shownCalls === undefined ? {} : { calls: shownCalls }), ...(cut > 0 ? { cut } : {}) });
+			return { entry, at: time === null ? null : new Date(time).toISOString(), kind, ...(tool === undefined ? {} : { tool }), ...(error === undefined ? {} : { error }), text: text.slice(0, maxChars), ...(shownCalls === undefined ? {} : { calls: shownCalls }), ...(cut > 0 ? { cut } : {}) };
+		};
+		// From the entry asked for outwards: it, then the nearest after and before in turn. A side ends at its first entry
+		// that does not fit, so what is shown has no gap.
+		const [wantedBefore, wantedAfter] = [earlier.slice(0, before), later.slice(0, after + 1)];
+		const [shownBefore, shownAfter]: NonNullable<ReturnType<typeof fits>>[][] = [[], []];
+		if (wantedAfter[0] !== undefined) shownAfter.push(fits(wantedAfter[0])!);
+		for (let more = true; more; ) {
+			more = false;
+			for (const [wanted, shown] of [[wantedAfter, shownAfter], [wantedBefore, shownBefore]] as const) {
+				const next = wanted[shown.length];
+				if (next === undefined) continue;
+				const row = fits(next);
+				// This side ends here.
+				if (row === undefined) wanted.length = shown.length;
+				else {
+					shown.push(row);
+					more = true;
+				}
+			}
 		}
-		return { threadId, title, entries, earlier: earlier.length > before, later: later.length > after + 1 || entries.length < window.length };
+		return { threadId, title, entries: [...shownBefore.reverse(), ...shownAfter], earlier: earlier.length > shownBefore.length, later: later.length > shownAfter.length };
 	}
 
 	/** An agent's search (`agent-search.ts`): `limit` threads (default 10, at most 50) from `offset` on; in one thread,
