@@ -60,7 +60,7 @@ const isAssetAccessError = Schema.is(AssetAccessError);
 import type { PreviewSessions } from "./preview.ts";
 import type { WsHandlers, WsItem, WsPayload, WsSuccess } from "./ws-types.ts";
 import { attachmentRecords, clientProvenance, dispatchCommand } from "./dispatch.ts";
-import { TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
+import { AGENT_TOOLS_UNSUPPORTED, MCP_GATEWAY_UNSUPPORTED, TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
 import type { SecretRequests } from "./secret-requests.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import { messageOf } from "../host-errors.ts";
@@ -314,6 +314,12 @@ export function makeRpcLayer(deps: RpcDeps) {
 					if (Object.keys(patch.textGenerators ?? {}).length > 0) throw new Error(TEXT_GENERATORS_UNSUPPORTED);
 					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
 					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
+					// T3 0.1.14's Labs → MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts).
+					// A patch that names none (`{}`, `[]`) changes nothing and passes; one that removes an entry is refused too, as
+					// none can be stored.
+					if (patch.mcpGatewayEnabled === true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
+					const namesAgentTools = (entry: { mcpServers?: object; disabledSkills?: object } | null | undefined) => Object.keys(entry?.mcpServers ?? {}).length > 0 || Object.keys(entry?.disabledSkills ?? {}).length > 0;
+					if (namesAgentTools(patch) || Object.values(patch.projectSettingsOverrides ?? {}).some(namesAgentTools)) throw new Error(AGENT_TOOLS_UNSUPPORTED);
 					return input?.providerInstanceMutation === undefined ? settings.update(patch) : settings.updateProviderInstance(input.providerInstanceMutation, patch);
 				},
 				// Build the contract's own class: `settingsPath` and `operation` are required, so a hand-rolled literal fails

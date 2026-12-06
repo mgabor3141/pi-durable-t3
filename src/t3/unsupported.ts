@@ -9,6 +9,16 @@ export const TEXT_GENERATORS_UNSUPPORTED =
  * not run. Turned on, the web app would offer a workflows page whose every call is refused. */
 export const WORKFLOWS_UNSUPPORTED = "Workflows are not supported by pi-durable-t3: it runs no workflow files.";
 
+/** T3 0.1.14's Labs → MCP gateway: agents reach the HTTP MCP servers of T3's settings through T3, which signs them in.
+ * This host gives its agent no MCP server from T3, so turned on, the web app would offer Settings → Tools and server
+ * sign-ins whose every call is refused. */
+export const MCP_GATEWAY_UNSUPPORTED = "The MCP gateway is not supported by pi-durable-t3: its agent's tools are set up on the host, not in T3.";
+
+/** T3 0.1.14's MCP servers and switched-off skills, in the settings and per project: T3 adds the servers to every
+ * provider session and hides the skills from it. This host's agent takes neither from T3, so saved here they would be
+ * shown and never used. */
+export const AGENT_TOOLS_UNSUPPORTED = "MCP servers and skills are not supported in pi-durable-t3's settings: its agent's tools are set up on the host, not in T3.";
+
 const UNSUPPORTED: Record<string, string> = {
 	"thread.user-input.dismiss": "There is no question of that id to dismiss.",
 	"provider.switch": "pi is the only provider.",
