@@ -2,7 +2,9 @@
 // thread's hits), up to three rows a thread, one row for a snippet said again, paging. T3's own search for the web app
 // is `thread-search.test.ts`, unchanged.
 import { describe, expect, it } from "vitest";
-import { searchForAgent } from "../src/t3/agent-search.ts";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { callCandidates, searchForAgent } from "../src/t3/agent-search.ts";
 import type { SearchCandidate } from "../src/t3/thread-search.ts";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
@@ -136,5 +138,18 @@ describe("an agent's search", () => {
 		const long = Array.from({ length: 15 }, (_, n) => `longword${String.fromCharCode(97 + n)}`).join(" ");
 		// 17 words: the shortest, "tea", is left out.
 		expect(search([tea, coffee], `${long} tea coffee`).matches.map((match) => match.threadId)).toEqual(["coffee"]);
+	});
+
+	it("a tool call's text is its first 2,000 characters, and holds no more than those in memory", () => {
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		gc();
+		const before = process.memoryUsage().heapUsed;
+		const kept = Array.from({ length: 100 }, (_, n) => callCandidates({ id: n, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c", name: "write", arguments: { content: String(n).padEnd(200_000, "x") } }] }] }, "t", "p"));
+		gc();
+		const grown = process.memoryUsage().heapUsed - before;
+		expect(kept.flat().map((candidate) => candidate.text.length)).toEqual(Array.from({ length: 100 }, () => 2_000));
+		// 100 arguments of 200,000 characters: about 20 MB if each kept text held its whole arguments.
+		expect(grown).toBeLessThan(5_000_000);
 	});
 });

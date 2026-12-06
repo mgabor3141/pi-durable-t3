@@ -68,7 +68,10 @@ const CALL_CHARS = 2_000;
 export function callCandidates(entry: EntryRecord, threadId: string, projectId: string): CallCandidate[] {
 	const shown = logEntry(entry);
 	if (shown?.kind !== "assistant") return [];
-	return (shown.calls ?? []).map((call) => ({ threadId, projectId, source: "call", tool: call.tool, text: `${call.tool} ${call.input}`.slice(0, CALL_CHARS), messageCreatedAt: shown.at, entryId: entry.id }));
+	// A copy of the cut: V8's slice of a long string points into the whole, which a kept slice would keep for as long as
+	// the host runs (a file's content, a script). UTF-16 both ways keeps every code unit, half a pair too.
+	const cut = (text: string) => Buffer.from(text.slice(0, CALL_CHARS), "utf16le").toString("utf16le");
+	return (shown.calls ?? []).map((call) => ({ threadId, projectId, source: "call", tool: call.tool, text: cut(`${call.tool} ${call.input}`), messageCreatedAt: shown.at, entryId: entry.id }));
 }
 
 type Candidate = SearchCandidate | SummaryCandidate | CallCandidate;
