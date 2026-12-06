@@ -1,5 +1,5 @@
 // What T3 0.1.14 added that this host does not do, refused by name on the wire (capabilities.md): the new WS methods
-// (MCP gateway, agent tools, moving a thread to a linked environment or another workspace), the
+// (MCP gateway, agent tools, moving a thread to a linked environment), the
 // tool-overrides command, and the settings that would turn on or save what nothing here uses.
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ function dieMessage(frame: Frame): string {
 	return String(cause?.defect?.message);
 }
 
-it("refuses T3 0.1.14's MCP gateway, agent tools and thread moves by name, and the settings that would use them", async () => {
+it("refuses T3 0.1.14's MCP gateway, agent tools and thread handoffs by name, and the settings that would use them", async () => {
 	const f = await makeThreads({ projects: [{ id: "p" }] });
 	const stateDir = join(f.root, "t3-state");
 	const stubs: RpcCallStub[] = [];
@@ -35,8 +35,8 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread moves by name, and t
 		expect(await waitListening(PORT), "the test facet is listening").toBe(true);
 		const ws = await connectWs(PORT, await pair(PORT, mintPairingCode(stateDir).code));
 		try {
-			// No client asks these: the gateway and Tools only while `mcpGatewayEnabled` is on (refused below), moves only
-			// with linked environments or `threadWorkspaceMoves`; none is advertised.
+			// No client asks these: the gateway and Tools only while `mcpGatewayEnabled` is on (refused below), handoffs only
+			// with linked environments; none is advertised. Moving a thread to another project is served (thread-move.test.ts).
 			const calls: [string, unknown][] = [
 				["mcpGateway.servers", {}],
 				["mcpGateway.serverIcons", {}],
@@ -49,7 +49,6 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread moves by name, and t
 				["threadHandoff.start", { threadId: "t", environmentId: "elsewhere" }],
 				["threadHandoff.cancel", { threadId: "t" }],
 				["threadHandoff.adopt", { threadId: "t" }],
-				["threads.moveWorkspace", { threadId: "t", target: { type: "scratch" } }],
 			];
 			for (const [method, payload] of calls) {
 				expect(dieMessage(await ws.call(method, payload)), method).toBe(`${method} is not supported by pi-durable-t3.`);

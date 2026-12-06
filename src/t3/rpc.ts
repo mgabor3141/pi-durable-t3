@@ -55,6 +55,7 @@ import { piUsagePricing, summarizeUsage } from "./usage.ts";
 import type { Attachments } from "./attachments.ts";
 import type { WorkspaceAssets } from "./workspace-assets.ts";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
+import { ThreadWorkspaceService } from "./thread-workspace.ts";
 import { AssetAccessError, AssetWorkspaceResolutionError, ThreadId, PreviewInvalidUrlError, PreviewSessionLookupError, type AuthEnvironmentScope, type ProjectSettingsOverrides } from "@t3tools/contracts";
 
 const isAssetAccessError = Schema.is(AssetAccessError);
@@ -201,6 +202,7 @@ function takesAttachments(deps: RpcDeps): Attachments {
 export function makeRpcLayer(deps: RpcDeps) {
 	const { bridge, log } = deps;
 	const stubbed = new Set<string>();
+	const threadWorkspace = new ThreadWorkspaceService(bridge, deps.scheduledTasks);
 	const previewCall = <A>(run: () => Promise<A>) =>
 		Effect.tryPromise({ try: run, catch: (error) => error as Error }).pipe(
 			Effect.catch((error) =>
@@ -383,6 +385,13 @@ export function makeRpcLayer(deps: RpcDeps) {
 		"projects.ensureScratch": () =>
 			toPromiseEffect(
 				() => bridge.ensureScratch(),
+				(message) => new OrchestrationDispatchCommandError({ message }),
+			),
+		// "Move to project" and "Continue without project" (`thread-workspace.ts`); every refusal is the dispatch error T3
+		// answers it with, which the dialog shows.
+		"threads.moveWorkspace": (input) =>
+			toPromiseEffect(
+				() => threadWorkspace.moveWorkspace(input),
 				(message) => new OrchestrationDispatchCommandError({ message }),
 			),
 		// T3's file chips: a reply's mentioned paths, as metadata read through the environment (`browse.ts`).

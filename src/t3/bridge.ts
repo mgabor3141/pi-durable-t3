@@ -405,6 +405,13 @@ export class Bridge {
 		return { projectId: ProjectId.make(projectId) };
 	}
 
+	/** T3's `thread.workspace.move` (`thread-workspace.ts` checks first): the thread's project and folder, in one commit.
+	 * The shell follows the record and an open thread its head's `cwd`, as every change of theirs does. */
+	async moveThreadWorkspace(input: { readonly threadId: string; readonly projectId: string; readonly cwd: string; readonly expectedProjectId: string }): Promise<void> {
+		await this.#store.moveWorkspace(input);
+		this.#log.info("moved thread", { threadId: input.threadId, projectId: input.projectId, cwd: input.cwd });
+	}
+
 	/** T3's `ManagedProjectFolders.isScratchProject`: the project is rooted at the scratch dir. */
 	isScratchProject(projectId: string): boolean {
 		const root = this.config.scratchDir;
