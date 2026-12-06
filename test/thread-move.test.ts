@@ -6,11 +6,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { defineExtension, section } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
+import type { Bridge } from "../src/t3/bridge.ts";
+import { ThreadWorkspaceService } from "../src/t3/thread-workspace.ts";
 import { connectWs, exitError, exitValue, pair, waitListening, type Frame } from "./ws-rpc.ts";
-import { conversation, createNamed, gated, makeThreads, markerSteps } from "./threads-harness.ts";
+import { conversation, gated, makeThreads } from "./threads-harness.ts";
 import { sleep } from "./wait.ts";
 
 const PORT = 5750;
@@ -20,7 +23,9 @@ type ShellItem = { kind: string; thread?: { id?: string; projectId?: string; wor
 type Projection = { thread: { projectId: string; worktreePath: string | null }; runs: { status: string }[] };
 
 it("moves a thread to another project and to No project over the wire, with its next turn, its tasks and T3's refusals", { timeout: 90_000 }, async () => {
-	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }], coding: true });
+	// The agent's `cwd` section, as an integrator's prompt has one (claw's, the example's): what the next turn is told.
+	const cwdSection = defineExtension({ name: "cwd-section", sections: [section("cwd", (input) => input.env?.cwd)] });
+	const f = await makeThreads({ projects: [{ id: "alpha" }, { id: "beta" }], coding: true, extensions: [cwdSection] });
 	const alpha = f.projects[0]!.cwd;
 	const beta = f.projects[1]!.cwd;
 	const stateDir = join(f.root, "t3-state");
@@ -77,6 +82,7 @@ it("moves a thread to another project and to No project over the wire, with its 
 		}
 		throw new Error(`the shell never showed the move of ${threadId}`);
 	};
+	// The head never changes here (no undo), so the fixture's own threads layer, which read it at its first call, names it.
 	const headCwd = async (threadId: string) => (await (await conversation(f.harness, (await f.threads.thread(threadId))!.head)).agent(ctx)).cwd;
 
 	await launch("t1");
@@ -96,13 +102,25 @@ it("moves a thread to another project and to No project over the wire, with its 
 	await shellShows("t1", (thread) => thread.projectId === "beta" && thread.worktreePath === null);
 	expect((await projection("t1")).thread).toMatchObject({ projectId: "beta", worktreePath: null });
 	expect(await headCwd("t1")).toBe(beta);
-	for (let i = 0; i < 200 && tasks().find((entry) => entry.id === bound.task.id)?.projectId !== "beta"; i++) await sleep(25);
-	expect(tasks().find((entry) => entry.id === bound.task.id)?.projectId, "the bound task follows its thread").toBe("beta");
+	const boundTo = async (projectId: string) => {
+		for (let i = 0; i < 200 && tasks().find((entry) => entry.id === bound.task.id)?.projectId !== projectId; i++) await sleep(25);
+		return tasks().find((entry) => entry.id === bound.task.id)?.projectId;
+	};
+	expect(await boundTo("beta"), "the bound task follows its thread").toBe("beta");
 	expect(tasks().find((entry) => entry.id === loose.task.id)?.projectId, "a task not bound to it stays").toBe("alpha");
-	f.model.respond(...markerSteps(2));
+	// The cwd section changed, so pi-durable places it after the message, as a system entry: the request ends with it.
+	let told = "";
+	f.model.respond(
+		(context) => {
+			told = JSON.stringify(context.messages.at(-1));
+			return fauxAssistantMessage([fauxToolCall("bash", { command: "echo where > marker.txt" })], { stopReason: "toolUse" });
+		},
+		fauxAssistantMessage("done"),
+	);
 	await send("t1", "where");
 	await settled("t1");
 	expect(existsSync(join(beta, "marker.txt")), "the next turn's command ran in the new project's folder").toBe(true);
+	expect(JSON.parse(told), "the next request is told the new folder").toMatchObject({ role: "system", sections: { cwd: `<cwd>\n${beta}\n</cwd>` } });
 	expect(existsSync(join(alpha, "marker.txt"))).toBe(false);
 
 	// 2. To No project: a folder of its own is claimed under the Scratch root, named from the thread's title (T3's
@@ -116,6 +134,7 @@ it("moves a thread to another project and to No project over the wire, with its 
 	for (let i = 0; i < 200 && (await projection("t1")).thread.worktreePath !== scratched.cwd; i++) await sleep(25);
 	expect((await projection("t1")).thread).toMatchObject({ projectId: scratched.projectId, worktreePath: scratched.cwd });
 	expect(await headCwd("t1")).toBe(scratched.cwd);
+	expect(await boundTo(scratched.projectId)).toBe(scratched.projectId);
 	// Again: a thread already in No project keeps the folder it has (T3 reuses an existing one).
 	expect(exitValue(await move("t1", { type: "scratch" }), "move to No project again")).toEqual(scratched);
 
@@ -123,7 +142,7 @@ it("moves a thread to another project and to No project over the wire, with its 
 	expect(exitValue(await move("t1", { type: "project", projectId: "alpha" }), "move back")).toEqual({ projectId: "alpha", cwd: alpha });
 	await shellShows("t1", (thread) => thread.projectId === "alpha" && thread.worktreePath === null);
 	expect(await headCwd("t1")).toBe(alpha);
-	expect(tasks().find((entry) => entry.id === bound.task.id)?.projectId).toBe("alpha");
+	expect(await boundTo("alpha")).toBe("alpha");
 
 	// 4. T3's refusals, in its words.
 	expect(await refusal(move("nope", { type: "project", projectId: "beta" }), "unknown thread")).toBe("Thread is unavailable.");
@@ -142,14 +161,18 @@ it("moves a thread to another project and to No project over the wire, with its 
 	await settled("t2");
 	expect((await projection("t2")).thread.projectId, "refused moves changed nothing").toBe("alpha");
 
-	// An archived thread and a subagent's thread cannot move (T3: unavailable; "cannot change workspace").
+	// An archived thread cannot move (T3: unavailable).
 	exitValue(await ws.call("orchestration.dispatchCommand", { commandId: `cmd-${++commands}`, type: "thread.archive", threadId: "t2" }), "archive");
 	expect(await refusal(move("t2", { type: "project", projectId: "beta" }), "archived")).toBe("Thread is unavailable.");
-	await createNamed(f.threads, f.harness, f.model)({ threadId: "kid", projectId: "alpha" });
-	await f.threads.updateRecord("kid", (record) => {
-		record.lineage = { parentThreadId: "t1", relationshipToParent: "subagent", rootThreadId: "t1" };
-	});
-	let message: unknown;
-	for (let i = 0; i < 200 && (message = exitError(await move("kid", { type: "project", projectId: "beta" }), "subagent").message) === "Thread is unavailable."; i++) await sleep(25);
-	expect(message).toBe("This thread cannot change workspace.");
+});
+
+it("a subagent's thread cannot change workspace, as in T3", async () => {
+	// A child the agent started is a thread of its own here, made only by a run's tool call; the service's check is on
+	// the lineage its projection reports.
+	const bridge = {
+		hasThread: () => true,
+		projection: async () => ({ projection: { thread: { archivedAt: null, lineage: { relationshipToParent: "subagent" } }, runs: [], runtimeRequests: [] } }),
+	} as unknown as Bridge;
+	const service = new ThreadWorkspaceService(bridge, { moveThreadTasks: async () => {} });
+	await expect(service.moveWorkspace({ threadId: "kid", target: { type: "project", projectId: "beta" } })).rejects.toThrow("This thread cannot change workspace.");
 });
