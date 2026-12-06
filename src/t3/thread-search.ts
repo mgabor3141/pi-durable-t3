@@ -58,10 +58,15 @@ export interface SearchCandidate {
 	readonly byAgent?: true;
 }
 
-/** What T3's ranking knows of a thread besides its matches: when a person last wrote in it, and how it was opened. */
+/** What T3's ranking knows of a thread besides its matches: when a person last wrote in it, and how it was opened. Since
+ * 0.1.14 also whether it is an agent's or a scheduled task's thread nobody opened or wrote in (`untouchedAutomated`),
+ * and whether it is settled or pinned (T3's `ThreadSearchSubject`). */
 export interface SearchSubject {
 	readonly activityAt: number | null;
 	readonly opens: ThreadOpens | null;
+	readonly untouchedAutomated?: boolean;
+	readonly settled?: boolean;
+	readonly pinned?: boolean;
 }
 
 /** One search result, in T3's `OrchestrationThreadSearchMatch` shape (times in ms, not ISO). */
@@ -183,11 +188,9 @@ export function searchThreads(candidates: readonly SearchCandidate[], subjects: 
 		if (current === undefined || compareHits(hit, current) < 0) best.set(threadId, hit);
 	}
 	const ranked = rankMessageMatches(
-		[...best.values()].map((hit) => ({ ...hit, hits: hitCount(hit.row.threadId), messageCreatedAt: iso(hit.row.messageCreatedAt) })),
-		(hit) => {
-			const subject = subjects.get(hit.row.threadId);
-			return { title: "", activityAt: subject?.activityAt ?? null, opens: subject?.opens ?? null };
-		},
+		// Since 0.1.14 the ranking weighs a person's message above an answer by its `source`.
+		[...best.values()].map((hit) => ({ ...hit, source: hit.row.source, hits: hitCount(hit.row.threadId), messageCreatedAt: iso(hit.row.messageCreatedAt) })),
+		(hit) => ({ title: "", activityAt: null, opens: null, ...subjects.get(hit.row.threadId) }),
 		foldSearchQuery(query),
 		now,
 		{ picks },

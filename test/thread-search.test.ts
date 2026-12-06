@@ -134,6 +134,23 @@ describe("ranking across threads, as T3's clients rank message matches", () => {
 		expect(search(candidates.filter((x) => x.threadId !== "busy"), "deploy", recent).map((match) => match.threadId)).toEqual(["quiet", "picked"]);
 	});
 
+	it("T3 0.1.14: a person's message ranks above an answer at the same grade, however recent the answer", () => {
+		const candidates = [c({ threadId: "asked", text: "deploy notes", messageCreatedAt: NOW - 2 * DAY }), c({ threadId: "answered", text: "deploy notes", source: "assistant", messageCreatedAt: NOW - DAY })];
+		expect(ids(candidates, "deploy")).toEqual(["asked", "answered"]);
+	});
+
+	it("T3 0.1.14: an agent's or a scheduled task's thread nobody opened or wrote in ranks below; pinned ahead, settled behind", () => {
+		const candidates = ["untouched", "settled", "plain", "pinned"].map((threadId) => c({ threadId, text: "plover check", messageCreatedAt: NOW - DAY }));
+		const subject = (over: Partial<SearchSubject>): SearchSubject => ({ activityAt: NOW - DAY, opens: null, ...over });
+		const subjects = new Map<string, SearchSubject>([
+			["untouched", subject({ activityAt: NOW, untouchedAutomated: true })],
+			["settled", subject({ settled: true })],
+			["plain", subject({})],
+			["pinned", subject({ pinned: true })],
+		]);
+		expect(search(candidates, "plover", subjects).map((match) => match.threadId)).toEqual(["pinned", "plain", "settled", "untouched"]);
+	});
+
 	it("caps results at the limit", () => {
 		const candidates = Array.from({ length: 60 }, (_, i) => c({ threadId: `t${String(i).padStart(2, "0")}`, text: "needle" }));
 		expect(search(candidates, "needle", none, 50)).toHaveLength(50);

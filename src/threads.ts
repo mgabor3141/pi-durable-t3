@@ -429,9 +429,14 @@ export class Threads {
 				candidates.push(...read.candidates);
 				continue;
 			}
-			// T3 ranks by when a person last wrote in the thread, and by how often and for what it was opened.
+			// T3 ranks by when a person last wrote in the thread (since 0.1.14 else when it began), and by how often and for
+			// what it was opened. An agent's or a scheduled task's thread nobody opened or wrote in ranks below, a pinned
+			// one ahead and a settled one behind (T3 0.1.14's `isUntouchedAutomated`, `settled`, `pinned`).
 			const summary = thread.summary;
-			subjects.set(thread.threadId, { activityAt: (summary?.latestUserAuthoredMessageAt === undefined ? summary?.latestUserMessageAt : summary.latestUserAuthoredMessageAt) ?? null, opens: thread.opens ?? null });
+			const written = (summary?.latestUserAuthoredMessageAt === undefined ? summary?.latestUserMessageAt : summary.latestUserAuthoredMessageAt) ?? null;
+			const opens = thread.opens ?? null;
+			const untouchedAutomated = written === null && opens === null && (thread.createdBy !== "user" || (summary?.latestUserMessageAt ?? null) !== null);
+			subjects.set(thread.threadId, { activityAt: written ?? thread.createdAt, opens, untouchedAutomated, settled: thread.settledOverride === "settled", pinned: thread.pinnedAt !== undefined });
 			candidates.push(...read.candidates.filter((candidate) => candidate.byAgent !== true));
 		}
 		for (const head of this.#searched.keys()) if (!heads.has(head)) this.#searched.delete(head);

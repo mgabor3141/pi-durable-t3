@@ -158,6 +158,39 @@ describe("Threads.search", () => {
 		expect(await threads.search("plover", 3, false, [])).toEqual([]);
 	});
 
+	it("T3 0.1.14: demotes untouched user-created scheduled threads below normal threads", async () => {
+		const { threads, harness, model } = await makeThreads();
+		const create = createNamed(threads, harness, model);
+		const send = async (threadId: string, messageId: string, message: string, answer: string) => {
+			const thread = await create({ threadId, projectId: "p" });
+			model.respond(fauxAssistantMessage(answer));
+			await threads.submit({ threadId, conversationId: thread.head, requestId: messageId, messageId, message, provenance: { createdBy: "user", creationSource: "web" } }, undefined);
+			await idle(harness, thread.head);
+		};
+		await send("regular", "regular-route", "Route the birds", "We updated plover routing.");
+		// User-created scheduled task stamps createdBy: "user" + scheduledTaskId on prompt.
+		await send("scheduled", "scheduled-task-message:task-nightly:1:scheduled", "Run nightly check", "Nightly plover check passed.");
+		expect((await threads.search("plover", 50)).map((hit) => hit.threadId)).toEqual(["regular", "scheduled"]);
+	});
+
+	it("T3 0.1.14: a pinned thread ranks ahead and a settled one behind", async () => {
+		const { threads, harness, model } = await makeThreads();
+		const create = createNamed(threads, harness, model);
+		for (const threadId of ["pinned", "plain", "settled"]) {
+			const thread = await create({ threadId, projectId: "p" });
+			model.respond(fauxAssistantMessage("ok"));
+			await threads.submit({ threadId, conversationId: thread.head, requestId: `r-${threadId}`, message: "plover check" }, undefined);
+			await idle(harness, thread.head);
+		}
+		await threads.updateRecord("pinned", (record) => {
+			record.pinnedAt = Date.now();
+		});
+		await threads.updateRecord("settled", (record) => {
+			record.settledOverride = "settled";
+		});
+		expect((await threads.search("plover", 50)).map((hit) => hit.threadId)).toEqual(["pinned", "plain", "settled"]);
+	});
+
 	it("a deleted thread is never returned", async () => {
 		const { threads, harness, model } = await makeThreads();
 		const create = createNamed(threads, harness, model);
