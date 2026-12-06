@@ -514,7 +514,8 @@ export class WorkspaceFiles {
 		if (!realRoot.ok || !realTarget.ok || !isListable(realRoot.value, realTarget.value)) {
 			throw new EntriesError("directory_list_failed", `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.`, { normalizedCwd: cwd, detail: `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.` }, !realTarget.ok ? realTarget.error : undefined);
 		}
-		const listed = await this.#env.listDir(target.absolutePath, this.#context);
+		// The real folder that was checked, as T3 reads `directory`: a link repointed since cannot lead elsewhere.
+		const listed = await this.#env.listDir(realTarget.value, this.#context);
 		if (!listed.ok) {
 			throw new EntriesError("directory_list_failed", `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.`, { normalizedCwd: cwd, detail: `Failed to read workspace directory '${target.absolutePath}' while browsing '${directoryPath}' from '${cwd}'.` }, listed.error);
 		}

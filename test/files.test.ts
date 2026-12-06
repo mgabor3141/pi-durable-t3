@@ -418,6 +418,34 @@ describe("listEntries", () => {
 		}
 	});
 
+	// T3 lists the folder it checked (`readdir(directory)`, `directory` the real path), so a link repointed between the
+	// check and the read cannot make it list a folder it refused, such as a `.git`.
+	it("lists the real folder it checked, not where the link points by the time it reads", async () => {
+		const { root, outside } = await fixture();
+		await mkdir(join(outside, "repo", ".git"), { recursive: true });
+		await writeFile(join(outside, "repo", ".git", "HEAD"), "ref: refs/heads/main\n");
+		await symlink(outside, join(root, "swap"));
+		const { rm } = await import("node:fs/promises");
+		const env = new NodeExecutionEnv({ cwd: "/" });
+		const canonicalPath = env.canonicalPath.bind(env);
+		let swapped = false;
+		// Repoint the link into a `.git` right after it was checked.
+		env.canonicalPath = (async (path: string, context: never) => {
+			const result = await canonicalPath(path, context);
+			if (!swapped && path === join(root, "swap")) {
+				swapped = true;
+				await rm(join(root, "swap"));
+				await symlink(join(outside, "repo", ".git"), join(root, "swap"));
+			}
+			return result;
+		}) as typeof env.canonicalPath;
+		const files = new WorkspaceFiles({ env, roots: () => [root] });
+		opened.push(files);
+		const listed = (await files.list({ cwd: root, directoryPath: "swap" })).entries.map((entry) => entry.path).toSorted();
+		expect(swapped).toBe(true);
+		expect(listed).toEqual(["swap/repo", "swap/secret.txt"]);
+	});
+
 	it("without a directoryPath, lists the whole indexed tree with its ancestor folders", async () => {
 		const { root, files } = await fixture();
 		const result = await files.list({ cwd: root });
