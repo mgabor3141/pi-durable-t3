@@ -108,6 +108,9 @@ const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 45_000;
 const THREAD_READ_RESULT_MAX_BYTES = 30_000;
+// T3 0.1.14: a read that cuts an item says how to read the rest.
+const THREAD_READ_TRUNCATED_NOTE =
+	"Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
@@ -551,7 +554,7 @@ export class ThreadOps {
 				);
 		// T3's `timelineItemsWithinBudget`: items from the end the caller pages toward while the result fits
 		// `THREAD_READ_RESULT_MAX_BYTES`; never empty for a non-empty page.
-		const budget = Math.max(THREAD_READ_RESULT_MAX_BYTES - jsonBytes({ thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null, items: [] }), THREAD_READ_RESULT_MAX_BYTES / 2);
+		const budget = Math.max(THREAD_READ_RESULT_MAX_BYTES - jsonBytes({ thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null, note: THREAD_READ_TRUNCATED_NOTE, items: [] }), THREAD_READ_RESULT_MAX_BYTES / 2);
 		const kept: OrchestratorMcpThreadTimelineItem[] = [];
 		let bytes = 0;
 		for (const row of newestFirst ? timeline.rows.toReversed() : timeline.rows) {
@@ -573,6 +576,7 @@ export class ThreadOps {
 			nextPosition: items.at(-1)?.position ?? null,
 			hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.rows.length),
 			earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
+			...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
 		} as OrchestratorMcpThreadReadResult;
 	}
 

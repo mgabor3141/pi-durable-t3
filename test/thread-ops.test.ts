@@ -403,9 +403,14 @@ it("pages a thread as T3 0.1.12 reads it: newest first for a client too, back wi
 	f.model.respond(fauxAssistantMessage("x".repeat(2_000)));
 	await ops.send(client, { threadId: tid("b"), message: "long" });
 	await ops.wait(client, { threadId: tid("b") });
-	const long = (await ops.read(client, { threadId: tid("b"), beforePosition: 100, limit: 1 })).items[0]!;
+	const longRead = await ops.read(client, { threadId: tid("b"), beforePosition: 100, limit: 1 });
+	encodes(OrchestratorMcpThreadReadResult, longRead);
+	const long = longRead.items[0]!;
 	expect(long).toMatchObject({ textTruncated: true, nextTextOffset: 500 });
 	expect(long.text).toHaveLength(500);
+	// T3 0.1.14: a read that cuts an item says how to read the rest; one that cuts none says nothing.
+	expect(longRead.note).toBe("Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.");
+	expect(newest.note).toBeUndefined();
 	f.model.respond(fauxAssistantMessage("y".repeat(40_000)));
 	await ops.send(client, { threadId: tid("b"), message: "longer" });
 	await ops.wait(client, { threadId: tid("b") });
