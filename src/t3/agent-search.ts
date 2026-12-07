@@ -78,6 +78,12 @@ export function queryParts(query: string): { readonly phrases: readonly string[]
 	return { phrases, words };
 }
 
+/** A query with no words to search: empty, spaces, or only empty quotes (`""`, `" "`). */
+export function noWords(query: string): boolean {
+	const { phrases, words } = queryParts(query);
+	return phrases.length === 0 && messageSearchTokens(words).words.length === 0;
+}
+
 /** A query of words under three letters only, not in quotes: T3 searches such a query for nothing (its index cannot),
  * which an agent would read as "not found". In quotes T3's matcher finds them as written, whole words together. */
 export function onlyShortWords(query: string): boolean {

@@ -333,8 +333,8 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	expect(await orchestration.search({ query: '"ci cd" v2' })).toEqual({ matches: [], more: false });
 	// Single quotes are not quotes to search (review 4, R5).
 	for (const query of ["'ci cd'", "`ci`"]) await expect(orchestration.search({ query })).rejects.toThrow(short);
-	// Only empty quotes: what an empty query gets, which is nothing, said by nothing (review 4, R5).
-	for (const query of ["", "  ", '""', '" "', '"" ""']) expect(await orchestration.search({ query }), query).toEqual({ matches: [], more: false });
+	// No words: an empty query, or only empty quotes, is refused, not answered with nothing (review 4, R5).
+	for (const query of ["", "  ", '""', '" "', '"" ""', "“”"]) await expect(orchestration.search({ query }), query).rejects.toThrow("The query has no words to search.");
 	const tooLong = "The query is too long: at most 64 words (no more than 16 of them under three letters) and 1,000 characters.";
 	// Words under three letters cost the most: at most 16 (review 3, F1).
 	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => "a").join(" ")}` })).rejects.toThrow(tooLong);

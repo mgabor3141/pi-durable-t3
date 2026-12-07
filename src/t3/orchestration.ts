@@ -39,7 +39,7 @@ import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
 import { awaitsChildren, exchanges, isActiveIn, isActiveRun, isActiveShell, isBusy, type Report, report, settledReport, takesSteer, type Verdict, worstVerdict } from "./reports.ts";
 import { subagentThreadTitle } from "./child-title.ts";
-import { onlyShortWords, QUERY_CHARS, QUERY_SHORT_WORDS, QUERY_WORDS, type SearchKind, shortWords } from "./agent-search.ts";
+import { noWords, onlyShortWords, QUERY_CHARS, QUERY_SHORT_WORDS, QUERY_WORDS, type SearchKind, shortWords } from "./agent-search.ts";
 import { messageOf } from "../host-errors.ts";
 
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
@@ -613,6 +613,7 @@ export class Orchestration {
 		if (input.query.length > QUERY_CHARS || input.query.split(/\s+/).filter((word) => word !== "").length > QUERY_WORDS || shortWords(input.query) > QUERY_SHORT_WORDS) {
 			throw new ThreadToolError(`The query is too long: at most ${QUERY_WORDS} words (no more than ${QUERY_SHORT_WORDS} of them under three letters) and ${QUERY_CHARS.toLocaleString("en")} characters.`);
 		}
+		if (noWords(input.query)) throw new ThreadToolError("The query has no words to search.");
 		if (onlyShortWords(input.query)) throw new ThreadToolError("Every word of the query is under three letters: add a longer word, or put the words in double quotes to find them as written.");
 		const [after, before] = [dateOf(input.after), dateOf(input.before)];
 		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
