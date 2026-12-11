@@ -9,6 +9,10 @@
 // HTML/PDF assets carry their containing folder in the claims, so relative `<link>`, `<script>`, font and image URLs
 // resolve under the same signed token. Images are exact-file claims. Only the extensions T3 previews are served; a
 // text file goes through `projects.readFile` instead.
+//
+// A download is not a preview: the file panel saves a file it cannot show (a .docx, an archive) through the same URL,
+// minted from a `media-file` whose `disposition: "attachment"` (T3 0.1.14). That claim carries `download`, the route
+// answers `content-disposition: attachment`, and an extension the browser has no type for is served as bytes.
 import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, AssetWorkspaceAssetNotFoundError, AssetWorkspaceContextNotFoundError, AssetWorkspaceContextResolutionError, AssetWorkspacePathValidationError, type AssetCreateUrlResult, type AssetResource } from "@t3tools/contracts";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -58,7 +62,7 @@ type Claims =
 	// `entryFileName` (T3 0.1.13): the page that was opened; absent on a URL minted before it.
 	| { readonly version: 1; readonly kind: "workspace-file"; readonly workspaceRoot: string; readonly baseRelativePath: string; readonly entryFileName?: string; readonly expiresAt: number }
 	| { readonly version: 1; readonly kind: "workspace-file-exact"; readonly workspaceRoot: string; readonly relativePath: string; readonly expiresAt: number }
-	| { readonly version: 1; readonly kind: "media-file-exact"; readonly filePath: string; readonly expiresAt: number }
+	| { readonly version: 1; readonly kind: "media-file-exact"; readonly filePath: string; readonly expiresAt: number; /** Minted to save the file, not to show it (T3's `disposition: "attachment"`). */ readonly download?: true }
 	| { readonly version: 1; readonly kind: "tool-output-image"; readonly threadId: string; readonly itemId: string; readonly index: number; readonly expiresAt: number };
 
 /** The image a tool row shows at `index`, base64 as the model was given it; null when there is none. */
@@ -171,9 +175,12 @@ export class WorkspaceAssets {
 		} else if (resource._tag === "media-file") {
 			const targetPath = await this.#mediaTarget(resource);
 			await this.#targetFile({ root: "", relativePath: "", absolutePath: targetPath.absolutePath }, resource);
-			if (mimeTypeOf(targetPath.absolutePath) === null || !MEDIA_EXTENSIONS.has(extensionOf(targetPath.absolutePath))) throw new AssetPreviewTypeValidationError({ resource });
+			// A download is not a preview: the file panel offers to save a file it cannot show (a .docx, an archive, a
+			// binary), and that URL is minted as an attachment. Only a preview must be a type a browser renders.
+			const download = resource.disposition === "attachment";
+			if (!download && (mimeTypeOf(targetPath.absolutePath) === null || !MEDIA_EXTENSIONS.has(extensionOf(targetPath.absolutePath)))) throw new AssetPreviewTypeValidationError({ resource });
 			fileName = basename(targetPath.absolutePath);
-			claims = { version: 1, kind: "media-file-exact", filePath: targetPath.absolutePath, expiresAt };
+			claims = { version: 1, kind: "media-file-exact", filePath: targetPath.absolutePath, expiresAt, ...(download ? { download: true as const } : {}) };
 		} else if (resource._tag === "tool-output-image") {
 			const image = await this.#toolImage(resource.threadId, resource.itemId, resource.index);
 			if (image === null) throw new AssetWorkspaceAssetNotFoundError({ resource });
@@ -229,7 +236,7 @@ export class WorkspaceAssets {
 	}
 
 	/** Resolve a signed asset URL to bytes. Null on any failure: the HTTP route answers 404. */
-	async resolve(token: string, relativePath: string): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string; readonly fileName: string; readonly renderIntent?: "file-preview" } | null> {
+	async resolve(token: string, relativePath: string): Promise<{ readonly bytes: Uint8Array; readonly mimeType: string; readonly fileName: string; readonly renderIntent?: "file-preview"; readonly download?: true } | null> {
 		const dot = token.indexOf(".");
 		if (dot <= 0) return null;
 		const payload = token.slice(0, dot);
@@ -249,10 +256,12 @@ export class WorkspaceAssets {
 		if (!info.ok || info.value.kind !== "file" || info.value.size > MAX_ASSET_BYTES) return null;
 		const read = await this.#env.readBinaryFile(path, this.#context);
 		if (!read.ok || read.value.byteLength > MAX_ASSET_BYTES) return null;
-		const mimeType = mimeTypeOf(path);
+		const download = claims.kind === "media-file-exact" && claims.download === true;
+		// An attachment of a type the browser has no name for is saved as bytes, which is what a download is.
+		const mimeType = mimeTypeOf(path) ?? (download ? "application/octet-stream" : null);
 		if (mimeType === null) return null;
 		// T3 0.1.14 marks what a page preview serves (`renderIntent: "file-preview"`): the asset route has it revalidated.
-		return { bytes: read.value, mimeType, fileName: basename(path), ...(claims.kind === "workspace-file" ? { renderIntent: "file-preview" as const } : {}) };
+		return { bytes: read.value, mimeType, fileName: basename(path), ...(claims.kind === "workspace-file" ? { renderIntent: "file-preview" as const } : {}), ...(download ? { download: true as const } : {}) };
 	}
 
 	async #resolveClaimPath(claims: Exclude<Claims, { kind: "tool-output-image" }>, requested: string): Promise<string | null> {

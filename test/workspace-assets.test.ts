@@ -37,6 +37,21 @@ describe("WorkspaceAssets", () => {
 		expect(await assets.resolve(token, "../secret.txt")).toBeNull();
 	});
 
+	it("mints a download for a file it cannot preview (T3's `disposition: \"attachment\"`)", async () => {
+		const { root, assets } = await fixture();
+		await writeFile(join(root, "report.docx"), "PK not really a docx");
+		const path = join(root, "report.docx");
+		const issued = await assets.issue({ _tag: "media-file", threadId: "thread-1", path, disposition: "attachment" } as never);
+		const token = issued.relativeUrl.split("/")[3]!;
+		expect(await assets.resolve(token, "report.docx")).toMatchObject({ mimeType: "application/octet-stream", fileName: "report.docx", download: true });
+		// A type the browser names still downloads as an attachment.
+		await writeFile(join(root, "clip.mp4"), "not really a video");
+		const mp4 = await assets.issue({ _tag: "media-file", threadId: "thread-1", path: join(root, "clip.mp4"), disposition: "attachment" } as never);
+		expect(await assets.resolve(mp4.relativeUrl.split("/")[3]!, "clip.mp4")).toMatchObject({ mimeType: "video/mp4", download: true });
+		// Without the disposition it is a preview, and a .docx has none: T3's own refusal.
+		await expect(assets.issue({ _tag: "media-file", threadId: "thread-1", path } as never)).rejects.toMatchObject({ _tag: "AssetPreviewTypeValidationError" });
+	});
+
 	it("serves an image by its exact name", async () => {
 		const { root, assets } = await fixture();
 		const issued = await assets.issue(workspaceFile(join(root, "photo.png")));

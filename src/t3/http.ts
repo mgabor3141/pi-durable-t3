@@ -88,6 +88,17 @@ export function assetResponse(mimeType: string, renderIntent?: "file-preview"): 
 	return { contentType: mimeType, headers };
 }
 
+/**
+ * A download's headers: `content-disposition: attachment` makes the browser save the bytes under the file's own name
+ * rather than trying to show them, which is what the file panel asks for when it cannot preview a file
+ * (`media-file` with `disposition: "attachment"`). The plain `filename` is the ASCII fallback; `filename*` carries
+ * the real name, escaped as RFC 5987 wants.
+ */
+export function contentDisposition(fileName: string): Record<string, string> {
+	const ascii = fileName.replace(/[^\x20-\x7e]/gu, "_").replace(/["\\]/gu, "_");
+	return { "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}` };
+}
+
 export const SERVER_VERSION = "0.1.14";
 
 // biome-ignore lint/suspicious/noExplicitAny: wire values
@@ -391,6 +402,8 @@ export function makeServerLayer(deps: {
 				if (asset === null) return HttpServerResponse.text("Not Found", { status: 404 });
 				const renderIntent = "renderIntent" in asset ? asset.renderIntent : undefined;
 				const served = assetResponse(asset.mimeType, renderIntent);
+				const download = "download" in asset && asset.download === true;
+				const headers = download ? { ...served.headers, ...contentDisposition(asset.fileName) } : served.headers;
 				const html = served.contentType === "text/html; charset=utf-8";
 				// T3's page preview ends with the script that reports and restores its scroll position across the reload that
 				// follows each workspace change; a page too large for T3 to buffer (`readMcpAppHtml`'s limit) is served as is.
@@ -399,7 +412,7 @@ export function makeServerLayer(deps: {
 				// the app.
 				const escape = !scroll && html && new URL(request.url, "http://bridge").searchParams.has(HTML_RENDER_FULLSCREEN_PARAM);
 				const script = scroll ? FILE_PREVIEW_SCROLL_SCRIPT : escape ? HTML_RENDER_ESCAPE_SCRIPT : undefined;
-				return HttpServerResponse.uint8Array(script === undefined ? asset.bytes : Buffer.concat([asset.bytes, Buffer.from(script)]), { contentType: served.contentType, headers: served.headers });
+				return HttpServerResponse.uint8Array(script === undefined ? asset.bytes : Buffer.concat([asset.bytes, Buffer.from(script)]), { contentType: served.contentType, headers });
 			}),
 		),
 		// The upload route (T3's `AttachmentUpload`): the signed URL is the credential, and the POST body is the file's

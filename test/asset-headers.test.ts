@@ -11,7 +11,7 @@ import { expect, it } from "vitest";
 import { attachT3 } from "../src/bridge.ts";
 import { Attachments } from "../src/t3/attachments.ts";
 import { AuthStore } from "../src/t3/auth.ts";
-import { assetResponse } from "../src/t3/http.ts";
+import { assetResponse, contentDisposition } from "../src/t3/http.ts";
 import { WorkspaceAssets } from "../src/t3/workspace-assets.ts";
 import { makeThreads } from "./threads-harness.ts";
 import { waitListening } from "./ws-rpc.ts";
@@ -84,3 +84,8 @@ it("serves a page preview's files to be revalidated and its page with T3's scrol
 		await t3.close();
 	}
 }, 60_000);
+
+it("saves a download under the file's own name, with an ASCII fallback", () => {
+	expect(contentDisposition('a"\\b.docx')).toEqual({ "content-disposition": 'attachment; filename="a__b.docx"; filename*=UTF-8\'\'a%22%5Cb.docx' });
+	expect(contentDisposition("jelentés.docx")["content-disposition"]).toBe('attachment; filename="jelent_s.docx"; filename*=UTF-8\'\'jelent%C3%A9s.docx');
+});
