@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, extname, join, normalize, resolve, sep } from "node:path";
+import { mediaTypeFromPath } from "./mime.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 
@@ -444,25 +445,4 @@ function deterministicId(threadId: string, messageId: string, index: number, byt
 	return id;
 }
 
-/** Media type from a file's extension (the id's suffix, not a client-supplied mime). */
-function mediaTypeFromPath(path: string): string {
-	const ext = extname(path).toLowerCase();
-	// Images, and the documents and media T3 serves inline (HTML and SVG sandboxed by the asset route); the rest downloads.
-	const byExt: Record<string, string> = {
-		".png": "image/png",
-		".jpg": "image/jpeg",
-		".jpeg": "image/jpeg",
-		".gif": "image/gif",
-		".webp": "image/webp",
-		".svg": "image/svg+xml",
-		".html": "text/html",
-		".htm": "text/html",
-		".pdf": "application/pdf",
-		".mp3": "audio/mpeg",
-		".wav": "audio/wav",
-		".ogg": "audio/ogg",
-		".mp4": "video/mp4",
-		".webm": "video/webm",
-	};
-	return byExt[ext] ?? "application/octet-stream";
-}
+

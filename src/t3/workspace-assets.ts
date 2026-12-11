@@ -17,6 +17,7 @@ import { AssetPreviewTypeValidationError, AssetWorkspaceAssetInspectionError, As
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { extensionOf, mimeTypeOf } from "./mime.ts";
 import { ASSET_ROUTE_PREFIX, type Signer } from "./attachments.ts";
 import { expandEnvHome } from "./browse.ts";
 
@@ -36,22 +37,6 @@ const SUBASSET_EXTENSIONS = new Set([
 ]);
 const MEDIA_EXTENSIONS = new Set([...WORKSPACE_IMAGE_EXTENSIONS, ...WORKSPACE_BROWSER_EXTENSIONS, ".mp3", ".wav", ".ogg", ".oga", ".flac", ".aac", ".m4a", ".opus", ".aiff", ".mp4", ".webm", ".mov", ".m4v", ".ogv"]);
 
-const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
-	".avif": "image/avif", ".gif": "image/gif", ".ico": "image/x-icon", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",
-	".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp", ".htm": "text/html", ".html": "text/html",
-	".pdf": "application/pdf", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
-	".otf": "font/otf", ".ttf": "font/ttf", ".woff": "font/woff", ".woff2": "font/woff2",
-	".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".flac": "audio/flac",
-	".aac": "audio/aac", ".m4a": "audio/mp4", ".opus": "audio/ogg", ".aiff": "audio/aiff",
-	".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/x-m4v", ".ogv": "video/ogg",
-};
-
-const extensionOf = (path: string): string => {
-	const name = basename(path).toLowerCase();
-	const dot = name.lastIndexOf(".");
-	return dot <= 0 ? "" : name.slice(dot);
-};
-const mimeTypeOf = (path: string): string | null => MIME_BY_EXTENSION[extensionOf(path)] ?? null;
 /** A file a preview URL may be minted for: an image, an HTML page or a PDF. */
 const isEntryPath = (path: string): boolean => WORKSPACE_IMAGE_EXTENSIONS.has(extensionOf(path)) || WORKSPACE_BROWSER_EXTENSIONS.has(extensionOf(path));
 /** T3's `isPreviewDependencyPath`: no hidden segment (nor `.` or `..`), and a type an HTML preview may load. */
@@ -150,7 +135,7 @@ export class WorkspaceAssets {
 	async #targetFile(target: WorkspaceTarget, resource: AssetResource): Promise<FileInfoLike> {
 		const info = await this.#env.fileInfo(target.absolutePath, this.#context);
 		if (!info.ok || info.value.kind !== "file") throw new AssetWorkspaceAssetNotFoundError({ resource, checkedPath: target.absolutePath });
-		if (info.value.size > MAX_ASSET_BYTES) throw new AssetWorkspaceAssetInspectionError({ resource, cause: new Error("File is too large to preview.") });
+		if (info.value.size > MAX_ASSET_BYTES) throw new AssetWorkspaceAssetInspectionError({ resource, cause: new Error("File is too large to show or save.") });
 		return info.value;
 	}
 

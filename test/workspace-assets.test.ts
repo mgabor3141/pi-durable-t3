@@ -43,7 +43,11 @@ describe("WorkspaceAssets", () => {
 		const path = join(root, "report.docx");
 		const issued = await assets.issue({ _tag: "media-file", threadId: "thread-1", path, disposition: "attachment" } as never);
 		const token = issued.relativeUrl.split("/")[3]!;
-		expect(await assets.resolve(token, "report.docx")).toMatchObject({ mimeType: "application/octet-stream", fileName: "report.docx", download: true });
+		expect(await assets.resolve(token, "report.docx")).toMatchObject({ mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", fileName: "report.docx", download: true });
+		// A type the table has no name for is saved as bytes.
+		await writeFile(join(root, "data.blob"), "opaque");
+		const blob = await assets.issue({ _tag: "media-file", threadId: "thread-1", path: join(root, "data.blob"), disposition: "attachment" } as never);
+		expect(await assets.resolve(blob.relativeUrl.split("/")[3]!, "data.blob")).toMatchObject({ mimeType: "application/octet-stream", download: true });
 		// A type the browser names still downloads as an attachment.
 		await writeFile(join(root, "clip.mp4"), "not really a video");
 		const mp4 = await assets.issue({ _tag: "media-file", threadId: "thread-1", path: join(root, "clip.mp4"), disposition: "attachment" } as never);
