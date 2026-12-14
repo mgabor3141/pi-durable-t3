@@ -9,7 +9,8 @@
 //
 // The call parks (pi-durable's tools that park): it holds no process while the card waits, and the answer is a signal to
 // the call's task, sent once the store took the value (or with the decline), that wakes it. The card is the parked call
-// itself, so a restart shows the same card and runs no tool code; nothing ends the wait but the user or Stop.
+// itself, so a restart shows the same card and runs no tool code; the answer, Stop, or a person's message that ends it as
+// declined (`Threads`' `endWaitingCards`) ends the wait.
 import { SecretRequestError, type SecretRequestAnswerInput } from "@t3tools/contracts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineExtension, defineSignal, defineTool, type Extension } from "@earendil-works/pi-durable";
@@ -28,6 +29,11 @@ const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 const SecretAnswer = defineSignal({ name: "t3.secret-request", version: 1, schema: obj({ status: oneOf(["saved", "declined"]) }) });
 /** The one key a call waits on. */
 const ANSWER = "answer";
+
+/** The signal and key a secret card's call waits on, for what ends the card without its answer command: a person's
+ * message that reaches the thread (see `Threads`' `endWaitingCards`). */
+export const SECRET_ANSWER = SecretAnswer;
+export const SECRET_ANSWER_KEY = ANSWER;
 
 /** What the agent reads when the user declined (T3's `SECRET_REQUEST_UNSAVED_NOTE`, without its retry key, which this
  * tool does not have: a new call is a new card). */

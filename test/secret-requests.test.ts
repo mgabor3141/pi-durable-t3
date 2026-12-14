@@ -189,3 +189,44 @@ it("takes an answer to a card only for a call that is the card: another tool's c
 	await expect(dispatchCommand(bridge, { commandId: "x", threadId: "t", type: "runtime-request.respond", requestId: "uq-call-1", answers: { q1: "hi" } } as never, { createdBy: "user", creationSource: "web" }, log)).rejects.toThrow("Runtime request uq-call-1 is no longer pending.");
 	release();
 });
+
+it("ends the waiting card as declined when a person steers instead of answering, and the run goes on with their words", { timeout: 60_000 }, async () => {
+	// T3's own rule for an approval card is that a typed message declines it, with the text as feedback; a secret card has
+	// no such command, so on this host a person's steer ends it as declined and then arrives as the steer it is.
+	let bridge: Bridge | undefined;
+	const saved = new Map<string, string>();
+	let f: Awaited<ReturnType<typeof makeThreads>> | undefined;
+	const requests = new SecretRequests({ harness: () => f!.harness, liveCall: (threadId, callId) => bridge!.liveCall(threadId, callId), hasThread: (threadId) => bridge!.hasThread(threadId) });
+	const extension = requests.extension({ save: async (name, value) => void saved.set(name, value) });
+	f = await makeThreads({ projects: [{ id: "p" }], extensions: [extension] });
+	await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p", title: "Secrets" });
+	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-secret-steer-"));
+	bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry }), log, f.threads, f.model.models);
+	bridge.start();
+	await bridge.loaded();
+	onTestFinished(async () => {
+		await bridge!.close();
+		await rm(scratch, { recursive: true, force: true });
+	});
+
+	const ask = fauxAssistantMessage([fauxToolCall("request_secret", { name: "GITHUB_TOKEN", label: "GitHub token", reason: "To read your repos." }, { id: "call-1" })], { stopReason: "toolUse" });
+	f.model.respond(ask, fauxAssistantMessage("Understood, no token then."));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "Connect GitHub.", mode: "start" });
+	await bridge.waitFor("t", (projection) => projection.turnItems.find((item) => item.type === "secret_request" && item.secretStatus === "pending"), 10_000);
+	expect(await parked(f, "call-1")).toBe(true);
+
+	// The person types instead of answering: the card ends, not the run.
+	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "Not now, go on without the token.", mode: "steer" });
+	const declined = await bridge.waitFor("t", (projection) => projection.turnItems.find((item) => item.type === "secret_request" && item.secretStatus === "declined"), 15_000);
+	expect(declined).toMatchObject({ id: "ti-tcall-1", secretStatus: "declined" });
+	expect(saved.size, "nothing was saved: the card was declined").toBe(0);
+
+	// One run, still the one the card was asked in: the call ended with the decline, the steer was read at that boundary,
+	// and the model's next answer lands in the same run. A restart would have shown the card cancelled and a second run.
+	const answered = (await bridge.waitFor("t", (projection) => (projection.messages.some((message) => message.text === "Understood, no token then.") ? projection : undefined), 15_000))!;
+	expect(answered.runs.map((run) => String(run.userMessageId))).toEqual(["m1"]);
+	const steer = answered.turnItems.find((item) => item.type === "user_message" && (item as { messageId?: string }).messageId === "m2") as { status?: string; runId?: string } | undefined;
+	expect(steer, "the steer is a row of the run it steered").toMatchObject({ status: "completed" });
+	expect(String(steer?.runId)).toBe(String(answered.runs[0]?.id));
+	expect(bridge.threadShell("t").pendingRuntimeRequest).toBeNull();
+});

@@ -35,6 +35,8 @@ import { APP_COMPACT_ENTRY, APP_CONTINUE_ENTRY, APP_NOTE_ENTRY, APP_RELOAD_ENTRY
 import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts.ts";
 import { shownPromptSections } from "./t3/queued-commands.ts";
 import { scheduledTaskOf } from "./t3/scheduled-message.ts";
+import { REQUEST_SECRET_TOOL, SECRET_ANSWER, SECRET_ANSWER_KEY } from "./t3/secret-requests.ts";
+import { ASK_USER_TOOL, USER_INPUT_ANSWER, USER_INPUT_ANSWER_KEY } from "./t3/user-input.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import { type AgentSearchFilter, type CallCandidate, callCandidates, searchForAgent, type SummaryCandidate, summaryCandidate } from "./t3/agent-search.ts";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
@@ -747,6 +749,11 @@ export class Threads {
 			await this.#rememberInput(input);
 			return queued;
 		}
+		// A person's message that stays in the run (a steer, or one queued behind it) ends the cards waiting in it: T3's own
+		// rule that a typed message declines the card, applied to the two cards no client can end by typing (a secret and a
+		// question). A message that restarts the run leaves its cards to end with it, as a Stop does, and an agent's message
+		// never ends a person's card.
+		if (whenBusy !== undefined && input.provenance?.createdBy !== "agent") await this.#endWaitingCards(input.conversationId as ConversationId);
 		// Admitted in the commit that reads the thread's record, as T3 dispatches a message under the thread's lock: a removal
 		// that committed first refuses it (the typed not-found), and one that commits after it stops its run (`remove`).
 		const id = await this.#commit(async (tx, writes) => {
@@ -755,6 +762,28 @@ export class Threads {
 		});
 		await this.submitted(input);
 		return { id };
+	}
+
+	/**
+	 * A person's message that stays in the run ends the cards waiting in it: a secret as `declined`, a question as
+	 * `dismissed`. T3's approval cards already end this way when a message is typed (the client sends it as the card's
+	 * decision, with the text as feedback); the secret and question cards have no such command, so a typed message would
+	 * otherwise wait behind a call only the user can end. The message itself arrives as any other steer does, and the model
+	 * reads the card's own note after it: "go on without it", or "say what you assumed".
+	 */
+	async #endWaitingCards(conversationId: ConversationId): Promise<void> {
+		const live = await this.#harness.snapshot(LiveDoc, conversationId, BACKGROUND_CONTEXT);
+		for (const slot of live?.tools ?? []) {
+			if (slot.taskId === undefined || slot.status === "done") continue;
+			// A call that has not parked yet keeps the signal for when it does (an answer may come before the call parks), and
+			// one that ended without parking has nothing to end: neither is an error here.
+			try {
+				if (slot.name === REQUEST_SECRET_TOOL) await this.#harness.signal(slot.taskId, SECRET_ANSWER, SECRET_ANSWER_KEY, { status: "declined" }, BACKGROUND_CONTEXT);
+				else if (slot.name === ASK_USER_TOOL) await this.#harness.signal(slot.taskId, USER_INPUT_ANSWER, USER_INPUT_ANSWER_KEY, { status: "dismissed" }, BACKGROUND_CONTEXT);
+			} catch {
+				// The call is gone between the snapshot and the signal; the message goes on to be admitted as any other.
+			}
+		}
 	}
 
 	/** A message's model content and its entry's data. */

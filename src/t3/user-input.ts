@@ -5,7 +5,8 @@
 //
 // The call parks (pi-durable's tools that park): it holds no process while the card waits, and the answer, or the
 // dismissal, is a signal to the call's task that wakes it. The card is the parked call itself, so a restart shows the
-// same request and runs no tool code; nothing ends the wait but the user or Stop.
+// same request and runs no tool code; the answer, its dismissal, Stop, or a person's message that dismisses it
+// (`Threads`' `endWaitingCards`) ends the wait.
 import { defineExtension, defineSignal, defineTool, type Extension, type Harness, type TaskId } from "@earendil-works/pi-durable";
 import { arr, bool, lit, map, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -23,6 +24,11 @@ const UserInputAnswer = defineSignal({
 });
 /** The one key a call waits on. */
 const ANSWER = "answer";
+
+/** The signal and key a question card's call waits on, for what ends the card without an answer: a person's message that
+ * reaches the thread (see `Threads`' `endWaitingCards`). */
+export const USER_INPUT_ANSWER = UserInputAnswer;
+export const USER_INPUT_ANSWER_KEY = ANSWER;
 
 /** What the agent reads when the user dismissed its card. */
 const DISMISSED_NOTE = "The user dismissed the questions without answering. Go on with your best judgement, and say what you assumed.";

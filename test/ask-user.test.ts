@@ -190,3 +190,18 @@ it("a card that waits through a restart is the same request, runs no tool code m
 	expect(runs, "woken once, by the answer").toBe(2);
 	expect(again.threadShell("t").pendingRuntimeRequest).toBeNull();
 });
+
+it("ends a waiting question as dismissed when a person steers instead of answering, and the run goes on with their words", { timeout: 60_000 }, async () => {
+	// T3's approval cards end that way when a message is typed (declined, with the text as feedback); a question card has
+	// its own dismiss command, so on this host a person's steer dismisses it and then arrives as the steer it is.
+	const { f, bridge, card, result } = await setup();
+	f.model.respond(ask("call-1", [{ header: "Database", question: "Which database should it use?" }]), fauxAssistantMessage("Going on with SQLite then."));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "Set up storage.", mode: "start" });
+	expect(await card("pending"), "the card waits").toBeDefined();
+
+	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "You pick, I trust you.", mode: "steer" });
+	const answered = (await bridge.waitFor("t", (projection) => (projection.messages.some((message) => message.text === "Going on with SQLite then.") ? projection : undefined), 15_000))!;
+	expect(answered.runs.map((run) => String(run.userMessageId)), "one run: the card's, not a restart").toEqual(["m1"]);
+	expect(await result("call-1"), "the agent is told it was dismissed, and goes on").toMatchObject({ status: "dismissed" });
+	expect(bridge.threadShell("t").pendingRuntimeRequest).toBeNull();
+});
