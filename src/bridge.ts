@@ -361,6 +361,8 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		env: options.env,
 		...(options.context === undefined ? {} : { context: options.context }),
 		onWarn: (message) => log.warn(message),
+		onInfo: (message, fields) => log.info(message, fields),
+		contextWindowOf: (model) => options.models.getModels().find((each) => each.provider === model.provider && each.id === model.modelId)?.contextWindow,
 	});
 	// The projects and threads are read once, before anything is served: a store this version cannot read stops the host here.
 	try {

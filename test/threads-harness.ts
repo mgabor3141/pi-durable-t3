@@ -33,6 +33,8 @@ export type ThreadsFixture = {
 	readonly extensions: readonly Extension[];
 	/** pi-durable's tool registry of the Harness: a test installs the tools a bridge gives once it has one. */
 	readonly tools: ReturnType<typeof createRegistry>;
+	/** The host's info lines, as `onInfo` was handed them. */
+	readonly infos: { readonly message: string; readonly fields: Record<string, unknown> }[];
 };
 
 export async function makeThreads(
@@ -45,6 +47,8 @@ export async function makeThreads(
 		readonly sequential?: boolean;
 		/** Extensions installed on the Harness's registry (an agent's own tools, such as the example's `subagent`). */
 		readonly extensions?: readonly Extension[];
+		/** Every model's context window, as the host's catalog says it (an idle compaction's cut reads it). */
+		readonly contextWindow?: number;
 	} = { projects: [{ id: "p" }] },
 ): Promise<ThreadsFixture> {
 	const dir = await mkdtemp(join(tmpdir(), "pi-durable-t3-threads-"));
@@ -75,8 +79,14 @@ export async function makeThreads(
 	// The threads layer resolves a thread's `projectId` through the registry; the test registry keeps the readable ids
 	// (`"p"`, `"one"`) so a test names its project directly.
 	const projectRegistry = await testRegistry(harness, projects);
-	const threads = new Threads({ harness, registry: projectRegistry });
-	return { threads, harness, model, root: dir, projects, registry: projectRegistry, extensions: options.extensions ?? [], tools: registry };
+	const infos: { message: string; fields: Record<string, unknown> }[] = [];
+	const threads = new Threads({
+		harness,
+		registry: projectRegistry,
+		onInfo: (message, fields) => void infos.push({ message, fields }),
+		...(options.contextWindow === undefined ? {} : { contextWindowOf: () => options.contextWindow }),
+	});
+	return { threads, harness, model, root: dir, projects, registry: projectRegistry, extensions: options.extensions ?? [], tools: registry, infos };
 }
 
 /**
