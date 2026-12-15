@@ -81,17 +81,17 @@ type ThreadsDeps = {
 
 /** The share of the window claw's harness keeps in a compaction (`COMPACTION_RETAIN_RATIO` in its `harness.ts`). */
 export const RETAIN_OF_WINDOW = 0.16;
-/** An idle compaction keeps this share of what the thread had used, since the window's share can be most of it. */
+/** A compaction keeps this share of what the thread had used, since the window's share can be most of it. */
 export const RETAIN_OF_USED = 0.25;
-/** The least an idle compaction keeps (pi's own floor): below it a cold re-read is cheap, and a compaction mostly loses context. */
+/** The least a compaction keeps (pi's own floor): below it a cold re-read is cheap, and a compaction mostly loses context. */
 export const RETAIN_FLOOR = 20_000;
 
 /**
- * What an idle compaction keeps verbatim: a quarter of what the thread used, capped by the window's share and floored at
- * 20K tokens. Undefined when the window's share is what would be kept anyway: the harness's policy already says so, and a
- * compaction near the threshold keeps that share, so only the idle ones (on threads far below it) ask for less.
+ * What a compaction keeps verbatim: a quarter of what the thread used, capped by the window's share and floored at 20K
+ * tokens. Undefined when the window's share is what would be kept anyway: the harness's policy already says so, and a
+ * compaction near the threshold keeps that share, so only the ones on threads far below it ask for less.
  */
-export function idleKeepRecentTokens(window: number, used: number): number | undefined {
+export function keepRecentTokens(window: number, used: number): number | undefined {
 	if (!(window > 0) || !(used > 0)) return undefined;
 	const share = Math.round(window * RETAIN_OF_WINDOW);
 	const tokens = Math.max(RETAIN_FLOOR, Math.min(share, Math.round(used * RETAIN_OF_USED)));
@@ -1119,9 +1119,10 @@ export class Threads {
 				data: { messageId, compact: true, text, timestamp: Date.now(), ...(idle === true ? { idleCompaction: "beforeCacheExpires", createdBy: "agent", creationSource: "server" } : {}) },
 			});
 		}, BACKGROUND_CONTEXT);
-		// An idle compaction keeps a quarter of what the thread used, floored and capped (see `#idleRetain`): the harness's
-		// policy keeps 16% of the window, which on a 1M model leaves almost nothing to summarize on a thread half that size.
-		const retain = idle === true ? await this.#idleRetain(conversation) : undefined;
+		// A compaction keeps a quarter of what the thread used, capped by the harness's share of the window and floored at
+		// 20K tokens (`keepRecentTokens`): the window's share can swallow a thread far below the threshold, so the ones
+		// just past it ask for a quarter of what they used.
+		const retain = await this.#retain(conversation);
 		if (retain !== undefined) await conversation.configure({ compaction: { modelOverrides: { [retain.key]: { keepRecentTokens: retain.tokens } } } }, BACKGROUND_CONTEXT);
 		let taskId: TaskId<unknown>;
 		try {
@@ -1135,14 +1136,14 @@ export class Threads {
 		void this.#finishCompaction(threadId, conversationId, taskId, retain !== undefined);
 	}
 
-	async #finishCompaction(threadId: string, conversationId: ConversationId, taskId: TaskId<unknown>, retainedOverride = false): Promise<void> {
+	async #finishCompaction(threadId: string, conversationId: ConversationId, taskId: TaskId<unknown>, retainCleared = false): Promise<void> {
 		try {
 			// Stopped: what waits behind it is held, as behind a stopped run (`ThreadQueue.abort`).
 			if ((await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)).state.outcome.status === "aborted") return;
 		} catch (error) {
 			this.#onWarn("manual compaction task ended without a summary", error);
 		} finally {
-			if (retainedOverride) await this.#clearRetain(await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT));
+			if (retainCleared) await this.#clearRetain(await this.#harness.conversation(conversationId, BACKGROUND_CONTEXT));
 		}
 		try {
 			await this.#drainQueuedAfterCompact(threadId, conversationId);
@@ -1151,26 +1152,20 @@ export class Threads {
 		}
 	}
 
-	/** The share of the window claw's harness keeps in a compaction (`COMPACTION_RETAIN_RATIO` in its `harness.ts`). */
-	static readonly RETAIN_OF_WINDOW = RETAIN_OF_WINDOW;
-	/** An idle compaction keeps this share of what the thread had used... */
-	static readonly RETAIN_OF_USED = RETAIN_OF_USED;
-	/** ...but never less than this (pi's own floor): below it a cold re-read is cheap, and compaction mostly loses context. */
-	static readonly RETAIN_FLOOR = RETAIN_FLOOR;
-
 	/**
-	 * What an idle compaction keeps verbatim: a quarter of what the thread used, capped by the harness's share of the
-	 * window and floored at 20K tokens. Undefined when the cap is what would be kept anyway (the harness's policy already
-	 * says so), so a compaction near the threshold configures nothing. Counted as the meter counts, from the context view.
+	 * What a compaction keeps verbatim: a quarter of what the thread used, capped by the harness's share of the window and
+	 * floored at 20K tokens (`keepRecentTokens`). Undefined when the cap is what would be kept anyway: the harness's policy
+	 * already says so, and a compaction near the threshold keeps that share, so only the ones on threads far below it ask
+	 * for less. Counted as the meter counts, from the context view.
 	 */
-	async #idleRetain(conversation: Conversation): Promise<{ readonly key: string; readonly tokens: number } | undefined> {
+	async #retain(conversation: Conversation): Promise<{ readonly key: string; readonly tokens: number } | undefined> {
 		const ref = (await conversation.agent(BACKGROUND_CONTEXT)).model;
 		if (ref === undefined) return undefined;
 		const window = this.#contextWindowOf(ref) ?? 0;
 		const used = (await conversation.context(BACKGROUND_CONTEXT)).messages.reduce((sum, message) => sum + estimateMessageTokens(message as never), 0);
-		const tokens = idleKeepRecentTokens(window, used);
+		const tokens = keepRecentTokens(window, used);
 		if (tokens === undefined) return undefined;
-		this.#onInfo("an idle compaction keeps a quarter of what the thread used, under the window's share", { conversationId: conversation.id, used, window, kept: tokens, windowShare: Math.round(window * RETAIN_OF_WINDOW) });
+		this.#onInfo("a compaction keeps a quarter of what the thread used, under the window's share", { conversationId: conversation.id, used, window, kept: tokens, windowShare: Math.round(window * RETAIN_OF_WINDOW) });
 		return { key: `${ref.provider}/${ref.modelId}`, tokens };
 	}
 
