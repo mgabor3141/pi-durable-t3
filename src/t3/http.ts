@@ -99,7 +99,7 @@ export function contentDisposition(fileName: string): Record<string, string> {
 	return { "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}` };
 }
 
-export const SERVER_VERSION = "0.1.14";
+export const SERVER_VERSION = "0.1.16";
 
 // biome-ignore lint/suspicious/noExplicitAny: wire values
 type Any = any;
@@ -337,8 +337,9 @@ export function makeServerLayer(deps: {
 		return resolveSession(request);
 	};
 
-	// Settings → Labs → Linked environments: peer links register, and are served, only while it is on.
-	const linksEnabled = () => bridge.config.settings.current().linkedEnvironmentsEnabled === true;
+	// Linked environments are refused here by name (no links), and T3 0.1.16 moved the switch to a managed policy file
+	// this host has none of: nothing is linked, so peer links are never enabled.
+	const linksEnabled = () => false;
 	const mcpOAuth = new McpOAuth(auth, { linksEnabled });
 
 	const apiLayer = makeHttpApiLayer({

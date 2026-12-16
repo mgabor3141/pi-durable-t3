@@ -246,7 +246,7 @@ export class McpOAuth {
 		// RFC 7591 allows ignoring unsupported registration options; all clients use public PKCE.
 		const peerLink = metadata.software_id === MCP_PEER_LINK_SOFTWARE_ID;
 		if (peerLink && !this.#linksEnabled()) {
-			throw new McpRegistrationRefusal("invalid_client_metadata", "Linked environments is off on that machine. Turn it on in its Settings → Labs.");
+			throw new McpRegistrationRefusal("invalid_client_metadata", "Linked environments is off on this machine.");
 		}
 		const body = base64Url(JSON.stringify({ v: 1, n: name, r: redirectUris, ...(peerLink ? { p: 1 } : {}) }));
 		const clientId = `${body}.${this.#sign("mcp-client-id", body)}`;

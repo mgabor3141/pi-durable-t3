@@ -168,7 +168,7 @@ export function makeMcpLayer(deps: McpDeps) {
 				const environmentId = (input as { readonly environmentId?: string | undefined }).environmentId;
 				const elsewhere = environmentId !== undefined && environmentId !== deps.environmentId;
 				if (elsewhere && !deps.linksEnabled()) {
-					return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs." }));
+					return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here." }));
 				}
 				const scope: AuthEnvironmentScope = WRITES.has(name) ? AuthOrchestrationOperateScope : AuthOrchestrationReadScope;
 				if (WRITES.has(name) && session.access === "read-only") {
@@ -243,7 +243,7 @@ export function makeMcpLayer(deps: McpDeps) {
 			// A peer link whose setting was turned off since it signed in is refused, after its session was renewed, in T3's order.
 			if (session.peerLink === true && !deps.linksEnabled()) {
 				return HttpServerResponse.jsonUnsafe(
-					{ error: "linked_environments_off", message: "Linked environments is off on this machine. Turn it on in its Settings → Labs." },
+					{ error: "linked_environments_off", message: "Linked environments is off on this machine." },
 					{ status: 403, headers: { "cache-control": "no-store" } },
 				);
 			}

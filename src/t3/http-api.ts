@@ -567,7 +567,20 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handleRaw("updateAcceleration", () => unsupported("voice.updateAcceleration"))
 			.handleRaw("updateModelUnloadTimeout", () => unsupported("voice.updateModelUnloadTimeout"))
 			.handleRaw("transcribe", () => unsupported("voice.transcribe"))
-			.handleRaw("postProcess", () => unsupported("voice.postProcess")),
+			.handleRaw("postProcess", () => unsupported("voice.postProcess"))
+			.handleRaw("synthesisModels", () => unsupported("voice.synthesisModels"))
+			.handleRaw("startSynthesis", () => unsupported("voice.startSynthesis"))
+			.handleRaw("synthesisTimings", () => unsupported("voice.synthesisTimings"))
+			.handleRaw("speakMath", () => unsupported("voice.speakMath"))
+			.handleRaw("prepareSynthesisModel", () => unsupported("voice.prepareSynthesisModel"))
+			.handleRaw("downloadSynthesisModel", () => unsupported("voice.downloadSynthesisModel"))
+			.handleRaw("cancelSynthesisModel", () => unsupported("voice.cancelSynthesisModel"))
+			.handleRaw("linkSynthesisModels", () => unsupported("voice.linkSynthesisModels"))
+			.handleRaw("removeSynthesisModel", () => unsupported("voice.removeSynthesisModel"))
+			.handleRaw("startOpenRouterSignIn", () => unsupported("voice.startOpenRouterSignIn"))
+			.handleRaw("finishOpenRouterSignIn", () => unsupported("voice.finishOpenRouterSignIn"))
+			.handleRaw("openRouterSignInStatus", () => unsupported("voice.openRouterSignInStatus"))
+			.handleRaw("openRouterCallback", () => unsupported("voice.openRouterCallback")),
 	);
 	// T3's webhook route (`scheduledTasks/webhookRoute.ts`): a scheduled task's URL. Raw, so a signature is checked
 	// over the exact bytes; the token in the URL is the credential, so no session is asked for. The outcome header is

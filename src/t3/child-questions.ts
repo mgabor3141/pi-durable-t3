@@ -1,5 +1,5 @@
 // A child's questions are its parent's to answer. T3's coordinator answers what its delegated tasks ask, and only a card
-// nobody else can answer (an approval, a secret) reaches the user (`subagentAwaitsUser`); so the user is told of no
+// nobody else can answer (an approval, a secret) reaches the user (`subagentUserWait`); so the user is told of no
 // child's question (`user-notifications.ts`), and a thread another started (`thread_prompt` with `new`) that asks with
 // `ask_user` would wait unseen. Its parent is told, as T3 tells a delegated task's parent
 // (`DelegatedTaskQuestionReactor.ts`), and answers with `t3_pending_request` (`thread-ops.ts`), or asks the user first:

@@ -30,7 +30,7 @@
 // first sight tells nothing, as in T3's clients.
 import { DateTime } from "effect";
 import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { projectThreadAwarenessV2, subagentAwaitsUser, type SubagentRequestAwareness } from "@t3tools/shared/agentAwareness";
+import { projectThreadAwarenessV2, subagentUserWait, type SubagentRequestAwareness } from "@t3tools/shared/agentAwareness";
 import type { Bridge } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
 import type { NotifyUser, UserNotification } from "./notify-user.ts";
@@ -126,7 +126,8 @@ export class UserNotifications {
 	/** By thread, from its first sight. */
 	readonly #told = new Map<string, Told>();
 	readonly #waiting = new Map<string, Waiting>();
-	/** Children that wait for the user, each shown on its top-level thread (T3's `subagentAwaitsUser`). */
+	/** Children that wait for the user, each shown on its top-level thread (T3's `subagentUserWait`; since 0.1.16 a side
+	 * chat's wait and a background task's need for input count too). */
 	readonly #asking = new Map<string, { readonly top: string; readonly at: number; readonly request: SubagentRequestAwareness }>();
 	readonly #sending = new Set<Promise<void>>();
 	readonly #stop: () => void;
@@ -341,7 +342,8 @@ export class UserNotifications {
 	#child(shell: OrchestrationV2ThreadShell): void {
 		const childId = shell.id as string;
 		const before = this.#asking.get(childId);
-		const request = shell.archivedAt === null && subagentAwaitsUser(shell) ? shell.pendingRuntimeRequest : null;
+		const wait = shell.archivedAt === null ? subagentUserWait(shell) : null;
+		const request = wait === null ? null : (shell.pendingRuntimeRequest ?? { id: wait.id, createdAt: shell.updatedAt, kind: "user_input", userOnly: wait.waitsForInput });
 		if (request === null) {
 			if (before === undefined) return;
 			this.#asking.delete(childId);
@@ -350,7 +352,7 @@ export class UserNotifications {
 		}
 		const top = before?.top ?? this.#top(shell);
 		if (top === undefined) return;
-		this.#asking.set(childId, { top, at: ms(request.createdAt), request: { requestId: request.id, updatedAt: shell.updatedAt, waitsForInput: request.kind === "user_input" } });
+		this.#asking.set(childId, { top, at: ms(request.createdAt), request: { requestId: request.id, updatedAt: shell.updatedAt, waitsForInput: request.kind === "user_input" || request.userOnly === true } });
 		this.#again(top);
 	}
 
