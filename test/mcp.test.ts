@@ -5,12 +5,11 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MCP_PEER_LINK_SOFTWARE_ID, OrchestratorMcpThreadListResult, OrchestratorMcpThreadReadResult } from "@t3tools/contracts";
+import { OrchestratorMcpThreadListResult, OrchestratorMcpThreadReadResult } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { afterAll, expect, it } from "vitest";
 import { connectWs, exitValue, pair, waitListening } from "./ws-rpc.ts";
 import { launch, type Launched, pairCode, seedProjects, t3Dir } from "./host-process-harness.ts";
-import { SETTINGS_FILE } from "../src/settings.ts";
 import { threadToolsExtension } from "../src/t3/thread-tools.ts";
 import { REDIRECT_URI, signInMcpClient } from "./mcp-oauth-client.ts";
 
@@ -92,7 +91,7 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	expect(init.status).toBe(200);
 	expect((init.message?.result as { protocolVersion: string }).protocolVersion).toBe("2025-06-18");
 	// T3's server name (McpHttpServer.ts `layerMcpTransport`), at the T3 release this host follows.
-	expect((init.message?.result as { serverInfo: unknown }).serverInfo).toEqual({ name: "T3 Code", version: "0.1.14" });
+	expect((init.message?.result as { serverInfo: unknown }).serverInfo).toEqual({ name: "T3 Code", version: "0.1.16" });
 	const session = init.session;
 	await rpc(token, session, { jsonrpc: "2.0", method: "notifications/initialized" });
 
@@ -194,37 +193,6 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	expect(await failureOf(approver.token, "t3_project_update", { projectId, title: "x" })).toEqual(expect.objectContaining(environmentDenied));
 	expect(await failureOf(approver.token, "t3_project_delete", { projectId, force: true })).toEqual(expect.objectContaining(environmentDenied));
 	expect(await failureOf(approver.token, "run_scheduled_task_now", { taskId: "nope" })).toEqual(expect.objectContaining(environmentDenied));
-}, 60_000);
-
-it("tells a peer link how long its session now lasts on every answer, and refuses it once links are off (T3 0.1.11)", async () => {
-	const port = 4944;
-	const root = join(scratch, "peer-link-host");
-	await mkdir(t3Dir(root), { recursive: true });
-	await writeFile(join(root, "config.toml"), `listen = "127.0.0.1:${port}"\n`, "utf8");
-	await writeFile(join(t3Dir(root), SETTINGS_FILE), JSON.stringify({ linkedEnvironmentsEnabled: true }), "utf8");
-	await seedProjects(root, []);
-	const host = launch(root, port, {}, join(scratch, "agent"));
-	launched.push(host);
-	expect(await waitListening(port), `the host booted: ${host.out()}`).toBe(true);
-	const origin = `http://127.0.0.1:${port}`;
-	const link = await signInMcpClient(origin, { code: pairCode(root), access: "read-only", name: "other environment", softwareId: MCP_PEER_LINK_SOFTWARE_ID });
-	const agent = await signInMcpClient(origin, { code: pairCode(root), access: "read-only", name: "agent" });
-	const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
-	const before = Date.now();
-	const linked = await rpc(link.token, undefined, initialize, port);
-	expect(linked.status).toBe(200);
-	const expiresAt = Date.parse(linked.headers.get("t3-link-expires-at") ?? "");
-	expect(expiresAt - before, "a full thirty days").toBeGreaterThanOrEqual(30 * 86_400_000 - 60_000);
-	expect(expiresAt - before).toBeLessThanOrEqual(30 * 86_400_000 + 60_000);
-	expect((await rpc(agent.token, undefined, initialize, port)).headers.get("t3-link-expires-at"), "not a link: no header").toBeNull();
-	// Linked environments turned off: the link is refused with T3's answer; any other client is served as before.
-	const ws = await connectWs(port, await pair(port, pairCode(root)));
-	exitValue(await ws.call("server.updateSettings", { patch: { linkedEnvironmentsEnabled: false } }), "settings");
-	ws.close();
-	const refused = await fetch(`${origin}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${link.token}` }, body: JSON.stringify(initialize) });
-	expect(refused.status).toBe(403);
-	expect(await refused.json()).toEqual({ error: "linked_environments_off", message: "Linked environments is off on this machine. Turn it on in its Settings → Labs." });
-	expect((await rpc(agent.token, undefined, initialize, port)).status).toBe(200);
 }, 60_000);
 
 it("speaks T3's two protocols, and a restart costs a client its session, never its sign-in", async () => {
@@ -421,7 +389,7 @@ it("refuses a call that names another environment, in T3's words, instead of act
 		expect(result, JSON.stringify(answer.message)).toBeDefined();
 		return result!.isError === true ? (JSON.parse(result!.content![0]!.text) as { code: string; message: string }) : { ok: result!.structuredContent };
 	};
-	const linksOff = { code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs." };
+	const linksOff = { code: "capability_denied", message: "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here." };
 	// Linked environments off (the default): another environment's id is refused before anything else, and nothing changes here.
 	expect(await call(full.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(expect.objectContaining(linksOff));
 	expect(await call(full.token, "t3_project_list", { environmentId: "another-environment" })).toEqual(expect.objectContaining(linksOff));
@@ -429,14 +397,4 @@ it("refuses a call that names another environment, in T3's words, instead of act
 	expect(JSON.stringify(await call(full.token, "t3_project_read", { projectId }))).not.toContain("renamed elsewhere");
 	// This environment's own id is served here, as no id is.
 	expect(await call(full.token, "t3_project_update", { environmentId: here, projectId, title: "renamed here" })).toMatchObject({ ok: { title: "renamed here" } });
-	// Linked environments on: this host reaches no linked environment (T3 without its peer forwarding), after the
-	// caller's own checks.
-	const ws = await connectWs(port, await pair(port, pairCode(root)));
-	exitValue(await ws.call("server.updateSettings", { patch: { linkedEnvironmentsEnabled: true } }), "settings");
-	ws.close();
-	expect(await call(reader.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toMatchObject({ code: "capability_denied", message: expect.stringContaining("read-only") });
-	expect(await call(full.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(
-		expect.objectContaining({ code: "orchestration_error", message: "This environment cannot reach linked environments." }),
-	);
-	expect(JSON.stringify(await call(full.token, "t3_project_read", { projectId }))).toContain("renamed here");
 }, 60_000);

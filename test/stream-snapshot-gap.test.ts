@@ -114,10 +114,9 @@ it("a settings change made before the client acked the config snapshot still rea
 	const id = client.open("subscribeServerConfig", {});
 	for (let i = 0; i < 100 && client.items(id).length === 0; i++) await sleep(20);
 	expect(client.items(id)[0]?.type).toBe("snapshot");
-	expect(client.items(id)[0]?.config?.settings?.promptSuggestionsEnabled).toBe(false);
-	// While the snapshot's chunk waits for its Ack, another client changes a setting.
-	exitValue(await ws.call("server.updateSettings", { patch: { promptSuggestionsEnabled: true } }), "server.updateSettings");
-	const updated = () => client.items(id).some((item) => item.type === "settingsUpdated" && item.payload?.settings?.promptSuggestionsEnabled === true);
+	// T3 0.1.16 defaults prompt suggestions on; while the snapshot's chunk waits for its Ack, another client changes a setting.
+	exitValue(await ws.call("server.updateSettings", { patch: { promptSuggestionsEnabled: false } }), "server.updateSettings");
+	const updated = () => client.items(id).some((item) => item.type === "settingsUpdated" && item.payload?.settings?.promptSuggestionsEnabled === false);
 	await ackUntil(client, updated);
 	expect(updated(), `config items: ${JSON.stringify(client.items(id).map((item) => item.type))}`).toBe(true);
 }, 30_000);
