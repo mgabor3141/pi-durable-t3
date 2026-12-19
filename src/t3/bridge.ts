@@ -261,7 +261,7 @@ export class Bridge {
 		this.#store = store;
 		this.#models = models;
 		this.#attachments = attachments;
-		this.automations = new Automations(this, store.harness, config.env, log);
+		this.automations = new Automations(this, () => store.harness, config.env, log);
 		this.hostPressure = config.hostPressure === undefined ? undefined : new HostPressureFeed(config.hostPressure, log);
 		const bridge = this;
 		this.#viewHost = {

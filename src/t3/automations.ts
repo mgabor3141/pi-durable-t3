@@ -234,7 +234,7 @@ function parseJsonHeaderSignature(secret: string, header: string, prefix: string
 
 export class Automations {
 	readonly #bridge: Bridge;
-	readonly #harness: Harness;
+	readonly #harness: () => Harness;
 	readonly #env: ExecutionEnv;
 	readonly #context: Context;
 	readonly #log: Logger;
@@ -250,7 +250,7 @@ export class Automations {
 	#scheduleStates: Record<string, number> = {};
 	readonly #watches = new Map<string, AbortController>();
 
-	constructor(bridge: Bridge, harness: Harness, env: ExecutionEnv, log: Logger) {
+	constructor(bridge: Bridge, harness: () => Harness, env: ExecutionEnv, log: Logger) {
 		this.#bridge = bridge;
 		this.#harness = harness;
 		this.#env = env;
@@ -312,9 +312,9 @@ export class Automations {
 		if (this.#loading === undefined) {
 			this.#loading = (async () => {
 				const [meta, schedule, watches] = await Promise.all([
-					this.#harness.snapshot(MetaDoc, this.#context),
-					this.#harness.snapshot(ScheduleDoc, this.#context),
-					this.#harness.snapshot(WatchesDoc, this.#context),
+					this.#harness().snapshot(MetaDoc, this.#context),
+					this.#harness().snapshot(ScheduleDoc, this.#context),
+					this.#harness().snapshot(WatchesDoc, this.#context),
 				]);
 				this.#metaConversationId = meta?.conversationId;
 				if (plainObject(schedule?.states)) this.#scheduleStates = schedule.states as Record<string, number>;
@@ -334,11 +334,11 @@ export class Automations {
 	async #ensureConversation(): Promise<number> {
 		await this.#load();
 		if (this.#metaConversationId !== undefined) {
-			const existing = await this.#harness.conversation(this.#metaConversationId as never, this.#context);
+			const existing = await this.#harness().conversation(this.#metaConversationId as never, this.#context);
 			if (existing !== undefined) return this.#metaConversationId;
 		}
 		let id = this.#metaConversationId;
-		await this.#harness.commit(async (tx) => {
+		await this.#harness().commit(async (tx) => {
 			const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
 			await configure(tx, conversation.id, { cwd: this.#env.cwd });
 			(await tx.doc(MetaDoc)).conversationId = conversation.id;
@@ -383,7 +383,7 @@ export class Automations {
 	}
 
 	async #snapshotState(automation: string): Promise<JsonValue> {
-		const stored = await this.#harness.snapshot(StateDoc, automation, this.#context);
+		const stored = await this.#harness().snapshot(StateDoc, automation, this.#context);
 		return stored?.state ?? null;
 	}
 
@@ -426,7 +426,7 @@ export class Automations {
 			initialState,
 		};
 		let record: AutomationRunRecord | undefined;
-		await this.#harness.commit(async (tx) => {
+		await this.#harness().commit(async (tx) => {
 			const runs = await tx.doc(RunsDoc);
 			const existing = (runs.runs as unknown as AutomationRunRecord[]).find((run) => run.runId === runId);
 			if (existing !== undefined) record = existing;
@@ -486,7 +486,7 @@ export class Automations {
 
 	async show(runId: string): Promise<AutomationRunRecord> {
 		await this.#load();
-		const doc = await this.#harness.snapshot(RunsDoc, this.#context);
+		const doc = await this.#harness().snapshot(RunsDoc, this.#context);
 		const record = (doc?.runs as unknown as AutomationRunRecord[] | undefined)?.find((run) => run.runId === runId);
 		if (record === undefined) throw new AutomationError(`No automation run ${runId}`);
 		return record;
@@ -494,7 +494,7 @@ export class Automations {
 
 	async listRuns(limit = 50): Promise<AutomationRunRecord[]> {
 		await this.#load();
-		const doc = await this.#harness.snapshot(RunsDoc, this.#context);
+		const doc = await this.#harness().snapshot(RunsDoc, this.#context);
 		const runs = (doc?.runs as unknown as AutomationRunRecord[] | undefined) ?? [];
 		return runs.slice(-Math.max(1, Math.min(limit, RUN_KEEP))).toReversed();
 	}
@@ -503,8 +503,8 @@ export class Automations {
 	async cancel(runId: string): Promise<{ readonly runId: string; readonly status: string }> {
 		const run = await this.show(runId);
 		if (["completed", "skipped", "failed", "aborted"].includes(run.status)) return { runId, status: run.status };
-		const result = await this.#harness.abortTask(run.taskId as unknown as TaskId, this.#context);
-		if (result === "marked") await this.#harness.waitForTask(run.taskId as unknown as TaskId, this.#context).catch(() => undefined);
+		const result = await this.#harness().abortTask(run.taskId as unknown as TaskId, this.#context);
+		if (result === "marked") await this.#harness().waitForTask(run.taskId as unknown as TaskId, this.#context).catch(() => undefined);
 		const updated = await this.show(runId);
 		return { runId, status: updated.status };
 	}
@@ -516,7 +516,7 @@ export class Automations {
 		if (waiting === undefined || waiting.type !== "wait" || waiting.name !== waitName || typeof waiting.key !== "string") {
 			throw new AutomationError(`Run ${runId} is not waiting for signal ${JSON.stringify(waitName)}`);
 		}
-		const result = await this.#harness.signal(run.taskId as unknown as TaskId, WaitSignal, waiting.key as string, { value }, this.#context);
+		const result = await this.#harness().signal(run.taskId as unknown as TaskId, WaitSignal, waiting.key as string, { value }, this.#context);
 		return { status: result };
 	}
 
@@ -539,11 +539,11 @@ export class Automations {
 
 	async #ensureHook(automation: string, hook: string): Promise<HookRecord> {
 		const key = `${automation}:${hook}`;
-		const stored = await this.#harness.snapshot(HookDoc, key, this.#context);
+		const stored = await this.#harness().snapshot(HookDoc, key, this.#context);
 		const existing = hookRecord(stored?.hook);
 		if (existing !== undefined) return existing;
 		const fresh: HookRecord = { token: randomBytes(24).toString("base64url"), replayKeys: [] };
-		await this.#harness.commit(async (tx) => {
+		await this.#harness().commit(async (tx) => {
 			(await tx.doc(HookDoc, key, { hook: null })).hook = fresh as unknown as JsonValue;
 		}, this.#context);
 		return fresh;
@@ -557,7 +557,7 @@ export class Automations {
 		const trigger = definition.triggers.find((candidate) => candidate.type === "webhook" && candidate.name === request.hook);
 		if (trigger === undefined || trigger.type !== "webhook") return { _tag: "not_found" };
 		const key = `${request.automation}:${request.hook}`;
-		const stored = await this.#harness.snapshot(HookDoc, key, this.#context);
+		const stored = await this.#harness().snapshot(HookDoc, key, this.#context);
 		const hook = hookRecord(stored?.hook);
 		if (hook === undefined || !sameSecret(request.token, hook.token)) return { _tag: "not_found" };
 		if (!definition.enabled) return { _tag: "disabled" };
@@ -600,7 +600,7 @@ export class Automations {
 					const key = `${definition.name}:${triggerKey(trigger)}`;
 					const last = this.#scheduleStates[key];
 					if (last === undefined) {
-						await this.#harness.commit(async (tx) => {
+						await this.#harness().commit(async (tx) => {
 							await this.#setScheduleTx(tx, key, now);
 						}, this.#context);
 						this.#scheduleStates[key] = now;
@@ -609,7 +609,7 @@ export class Automations {
 					const due = nextTriggerDue(trigger, last);
 					if (due === null || now < due) continue;
 					if (trigger.type === "daily" && now - due > DAILY_GRACE_MS) {
-						await this.#harness.commit(async (tx) => {
+						await this.#harness().commit(async (tx) => {
 							await this.#setScheduleTx(tx, key, now);
 						}, this.#context);
 						this.#scheduleStates[key] = now;
@@ -1050,7 +1050,7 @@ export class Automations {
 	}
 
 	async #addWatch(watch: WakeWatch): Promise<void> {
-		await this.#harness.commit(async (tx) => {
+		await this.#harness().commit(async (tx) => {
 			const doc = await tx.doc(WatchesDoc);
 			const existing = (doc.watches as unknown as WakeWatch[]).find((candidate) => candidate.key === watch.key);
 			if (existing === undefined) doc.watches = [...(doc.watches as unknown as WakeWatch[]), watch] as unknown as JsonValue[];
@@ -1101,11 +1101,11 @@ export class Automations {
 
 	async #deliverWake(watch: WakeWatch, value: JsonValue): Promise<void> {
 		try {
-			await this.#harness.signal(watch.taskId as unknown as TaskId, WakeSignal, watch.key, value as never, this.#context);
+			await this.#harness().signal(watch.taskId as unknown as TaskId, WakeSignal, watch.key, value as never, this.#context);
 		} catch (error) {
 			this.#log.warn("could not signal an automation run when its wake settled", { key: watch.key, error: errorText(error) });
 		}
-		await this.#harness.commit(async (tx) => {
+		await this.#harness().commit(async (tx) => {
 			const doc = await tx.doc(WatchesDoc);
 			doc.watches = (doc.watches as unknown as WakeWatch[]).filter((candidate) => candidate.key !== watch.key) as unknown as JsonValue[];
 		}, this.#context).catch(() => {});
