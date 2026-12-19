@@ -209,7 +209,7 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `attachT3(harness, options): Promise<T3Attachment>` (the options are documented in the comments of its options type,
   which has no exported name).
 - `T3Attachment`: `closed`, `close()`, `setTitle(threadId, title)`, `threadTools(options)`, `htmlTools(options)` (needs
-  `attachmentsDir`), `secretRequests(sink)` (a `SecretSink`), `askUser()`, `plainResults(registry)`, `requestPriority()`, `textGenerationModel()`, and (when `preview`
+  `attachmentsDir`), `secretRequests(sink)` (a `SecretSink`), `askUser()`, `plainResults(registry)`, `requestPriority()`, `promptProcessing()`, `textGenerationModel()`, and (when `preview`
   is configured) `previewBrowser.open(conversationId, url)`, whose session has `id`, `page`, `touch()` and `close()`.
 - `mintPairingCode(stateDir): { code }`: a single-use pairing code, no server needed.
 - `abortable(tool)`: a tool whose call returns the moment Stop aborts it, for a tool that does not listen for
@@ -221,6 +221,12 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   message's request renders the system prompt again. Without the extension, with no run to wait behind, or sent any
   other way, each is answered at once. It relies on pi-durable placing queued messages one at a time (`followUpMode`,
   the default). The other commands (`/context`, `/undo`, `/redo`, `/tree`, `/continue`) are answered when they arrive.
+- `t3.promptProcessing()` (an extension to install on the Harness's registry): a provider request whose first output
+  has not arrived after ten seconds shows a quiet `dynamic_tool` row ("Prompt processing…") in the thread's active run;
+  it disappears when output arrives or the request ends. pi-durable has no prompt-processing event of its own: the
+  extension's `beforeProviderRequest` hook records when a request body is about to be sent, and its `afterResponse`
+  hook clears it on the terminal response. The bridge keeps the start in memory only — a restart forgets it, and the
+  next request records anew — and shows only elapsed waiting, not provider progress.
 - `t3.requestPriority()` (an extension to install on the Harness's registry): each thread's request priority, T3's
   "Priority" option (Inherited, Urgent, Normal, Relaxed). pi sends a request the `priority` field (vLLM's: lower is
   taken sooner) only for a model whose `compat.vllmPriority` is set in models.json, on its provider or on the model,

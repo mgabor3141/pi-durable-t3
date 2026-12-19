@@ -39,7 +39,7 @@ import { ThreadCommands } from "./thread-commands.ts";
 import { ThreadTitles } from "./thread-titles.ts";
 import { type LiveCall, UserInputRequests } from "./user-input.ts";
 import { ApprovalRequests } from "./approvals.ts";
-import { type ContentBlock, type EntryRecord, type ModelRef, splitSlug, thinkingOf } from "./model-types.ts";
+import { type ContentBlock, type ConversationView, type EntryRecord, type ModelRef, splitSlug, thinkingOf } from "./model-types.ts";
 import type { TextGenerationModel } from "./title-thread.ts";
 import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, PROVIDER_INSTANCE_ID, SILENT_REPLY } from "./projection.ts";
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
@@ -55,6 +55,7 @@ import { MessageContexts } from "./message-contexts.ts";
 import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
+import { PromptProcessing } from "./prompt-processing.ts";
 import { PreviewThemes } from "./html-render.ts";
 import { HostPressureFeed } from "./host-pressure.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
@@ -181,6 +182,8 @@ export type ProjectMutation = {
 const STOP_ADMIT_MS = 1_000;
 /** How often the memory log is written (`Bridge.memory`); it is also written when a client disconnects. */
 const MEMORY_LOG_MS = 30 * 60_000;
+/** How long prompt processing waits for the first output before its quiet status row appears (unless configured). */
+const PROMPT_PROCESSING_AFTER_MS = 10_000;
 
 export class Bridge {
 	readonly config: BridgeConfig;
@@ -235,6 +238,13 @@ export class Bridge {
 	readonly navigator: ThreadNavigator;
 	/** The commands that wait in the queue (`T3Attachment.queuedCommands`). */
 	readonly queuedCommands = new QueuedCommands();
+	/** Prompt processing waits, by conversation: the request hook's start and the threshold timer (in memory only). */
+	readonly #promptProcessing = new Map<number, { readonly startedAt: number; timer: NodeJS.Timeout | undefined }>();
+	/** The provider request hooks (`T3Attachment.promptProcessing`). */
+	readonly promptProcessing = new PromptProcessing({
+		started: (conversationId) => this.#promptProcessingStarted(conversationId),
+		ended: (conversationId) => this.#promptProcessingEnded(conversationId),
+	});
 	/** The themes of the clients that show each thread (`subscribeHtmlPreviewTheme`), which `html_preview` follows. */
 	readonly previewThemes = new PreviewThemes();
 	/** The load on the environment, from the integrator (`BridgeConfig.hostPressure`), for the config streams that ask. */
@@ -611,6 +621,8 @@ export class Bridge {
 		const stop = this.#stops.of(threadId, state);
 		const shown = this.#commands.shown(threadId);
 		const approvals = this.approvals.shown(threadId);
+		const conversationId = state?.conversationId ?? thread?.head;
+		const promptProcessing = conversationId === undefined ? undefined : this.#promptProcessingSnapshot(conversationId, state?.view?.docs["pi.live"]);
 		const listed = model === null ? undefined : state?.catalog.find((entry) => entry.provider === model.provider && entry.modelId === model.modelId);
 		return {
 			threadId,
@@ -659,9 +671,74 @@ export class Bridge {
 			...(stop === undefined ? {} : { stop }),
 			...(shown === undefined ? {} : { shown }),
 			...(approvals === undefined ? {} : { approvals }),
+			...(promptProcessing === undefined ? {} : { promptProcessing }),
 			titleRegeneration: this.#titles.pending(threadId),
 			lastTitleRegeneration: this.#titles.lastOutcome(threadId),
 		};
+	}
+
+	#waitingForFirstOutput(live: ConversationView["docs"]["pi.live"]): boolean {
+		return (
+			live?.run !== undefined &&
+			live.generation !== undefined &&
+			live.generation.message === undefined &&
+			live.generation.retry === undefined &&
+			live.generation.deferred === undefined
+		);
+	}
+
+	/** The prompt-processing status of a conversation, once it has waited past the threshold and still waits for output. */
+	#promptProcessingSnapshot(conversationId: number, live: ConversationView["docs"]["pi.live"]): { readonly startedAt: number } | undefined {
+		const entry = this.#promptProcessing.get(conversationId);
+		if (entry === undefined || !this.#waitingForFirstOutput(live)) return undefined;
+		return Date.now() - entry.startedAt >= this.#promptProcessingAfterMs ? { startedAt: entry.startedAt } : undefined;
+	}
+
+	get #promptProcessingAfterMs(): number {
+		return this.config.promptProcessingAfterMs ?? PROMPT_PROCESSING_AFTER_MS;
+	}
+
+	/** A provider request body is about to be sent. Every rebuild/retry of one attempt restarts its wait. */
+	#promptProcessingStarted(conversationId: number): void {
+		const prior = this.#promptProcessing.get(conversationId);
+		if (prior?.timer !== undefined) clearTimeout(prior.timer);
+		const startedAt = Date.now();
+		const timer = setTimeout(() => this.#promptProcessingRefresh(conversationId), this.#promptProcessingAfterMs);
+		timer.unref();
+		this.#promptProcessing.set(conversationId, { startedAt, timer });
+	}
+
+	#promptProcessingEnded(conversationId: number): void {
+		const entry = this.#promptProcessing.get(conversationId);
+		if (entry?.timer !== undefined) clearTimeout(entry.timer);
+		this.#promptProcessing.delete(conversationId);
+	}
+
+	/** The threshold timer: recompute the open views of the conversation so the quiet row appears or clears. */
+	#promptProcessingRefresh(conversationId: number): void {
+		const entry = this.#promptProcessing.get(conversationId);
+		if (entry === undefined) return;
+		entry.timer = undefined;
+		const views = [...this.#views.values()].filter((view) => view.conversationId === conversationId);
+		let active = false;
+		let loaded = false;
+		for (const view of views) {
+			if (!view.loaded) continue;
+			const live = view.view?.docs["pi.live"];
+			if (live !== undefined) {
+				loaded = true;
+				if (this.#waitingForFirstOutput(live)) active = true;
+			}
+		}
+		if (active && Date.now() - entry.startedAt < this.#promptProcessingAfterMs) {
+			const remaining = Math.max(1, this.#promptProcessingAfterMs - (Date.now() - entry.startedAt));
+			entry.timer = setTimeout(() => this.#promptProcessingRefresh(conversationId), remaining);
+			entry.timer.unref();
+			return;
+		}
+		for (const view of views) if (view.loaded) view.recompute();
+		// The request is no longer waiting for its first output: the row is gone, and the start is no longer needed.
+		if (loaded && !active) this.#promptProcessing.delete(conversationId);
 	}
 
 	#shellFor(threadId: string): OrchestrationV2ThreadShell {
@@ -2062,6 +2139,8 @@ export class Bridge {
 		this.#titles.close();
 		this.#stops.close();
 		clearInterval(this.#memoryTimer);
+		for (const entry of this.#promptProcessing.values()) if (entry.timer !== undefined) clearTimeout(entry.timer);
+		this.#promptProcessing.clear();
 		this.#closed = true;
 		this.sidebar.close();
 		this.#idle.close();

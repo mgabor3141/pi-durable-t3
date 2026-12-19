@@ -271,6 +271,14 @@ export type T3Attachment = {
 	 */
 	queuedCommands(): Extension;
 	/**
+	 * Prompt processing, as an extension to install on the Harness's registry: the generation hooks record a provider
+	 * request when its body is built (`beforeProviderRequest`) and clear it on the terminal response (`afterResponse`).
+	 * The bridge keeps the start in memory and projects a quiet `dynamic_tool` row ("Prompt processing…") in the
+	 * thread's active run only when no output has arrived after ten seconds; it disappears when the first output lands
+	 * or the request ends. The start is in memory only: a restart forgets it, and the next request records anew.
+	 */
+	promptProcessing(): Extension;
+	/**
 	 * Tool results written for the model as pi coding agent writes them, as an extension to install on the Harness's
 	 * registry: the output, then one plain line for each thing to know (`Command exited with code 3`, `Command timed out
 	 * after 60 seconds`, `[Showing the last 2000 lines. Full output: <file>]`, `(no output)`), where pi-durable puts
@@ -455,6 +463,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		askUser: () => facet.askUser(),
 		messageContext: (messageContext) => facet.messageContext(messageContext),
 		queuedCommands: () => facet.queuedCommands(),
+		promptProcessing: () => facet.promptProcessing(),
 		plainResults: (registry) => facet.plainResults(registry),
 		requestPriority: () => facet.requestPriority(),
 		textGenerationModel: () => facet.textGenerationModel(),

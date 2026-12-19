@@ -181,6 +181,9 @@ export interface ThreadMeta {
 	readonly maxRetries?: number;
 	/** The host's words for a change of its system prompt, for the row that says so (`BridgeConfig.promptUpdateTitle`). */
 	readonly promptUpdateTitle?: (changes: readonly SectionChange[]) => string | undefined;
+	/** The active run has waited past the threshold for the provider's first output: the quiet prompt-processing row's
+	 * start, from the host's in-memory record (`BridgeConfig.promptProcessingAfterMs`). */
+	readonly promptProcessing?: { readonly startedAt: number };
 	/** The Session's thinking level, reported back as the selection's `thinking` option. */
 	readonly thinkingLevel?: string;
 	/** The thread's own request priority (`ThreadRecord.priority`), reported back as the selection's `priority` option. */
@@ -1256,6 +1259,28 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 			} as Any);
 			messages.push({ ...author, ...sender, id: id(steer.messageId), threadId: id(threadId), runId: id(runId), nodeId: id(nodeId), role: "user", text: steer.text, attachments: [...steer.attachments], ...(context === undefined ? {} : { context }), streaming: false, createdAt: time(at), updatedAt: time(at) } as Any);
 		}
+	}
+	// Prompt processing: the provider request is sent and no output has arrived, after the host's threshold. A quiet
+	// tool row (not model text), gone as soon as the first output lands or the request ends. The host keeps the started
+	// time in memory only.
+	const processing = meta.promptProcessing;
+	if (
+		processing !== undefined &&
+		running &&
+		live?.run !== undefined &&
+		live.generation !== undefined &&
+		live.generation.message === undefined &&
+		live.generation.retry === undefined &&
+		live.generation.deferred === undefined
+	) {
+		turnItems.push({
+			...base(`ti-processing-${runId}`, processing.startedAt, "completed", true),
+			title: "Prompt processing…",
+			type: "dynamic_tool",
+			toolName: "prompt_processing",
+			input: {},
+			output: "Waiting for the model's first output.",
+		} as Any);
 	}
 	// A Stop the run has not answered yet: its end removes this, as a run that ends removes T3's banner.
 	const stop = running ? meta.stop : undefined;

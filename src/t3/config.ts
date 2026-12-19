@@ -61,6 +61,9 @@ interface FacetConfig {
 	/** The integrator's reading of the load on the environment (`host-pressure.ts`). Absent: `hostPressure` is not
 	 * advertised. */
 	readonly hostPressure?: ReadHostPressure;
+	/** How long a provider request waits for its first output before the quiet "Prompt processing…" status shows.
+	 * Default 10 seconds. */
+	readonly promptProcessingAfterMs?: number;
 }
 
 /** The fully-assembled facet config: the integrator's static fields plus the two live sources of truth. */

@@ -48,6 +48,8 @@ type FacetHandle = {
 	askUser(): Extension;
 	/** The commands that wait in the queue (`T3Attachment.queuedCommands`). */
 	queuedCommands(): Extension;
+	/** The prompt-processing hooks (`T3Attachment.promptProcessing`). */
+	promptProcessing(): Extension;
 	/** Tool results with their notes as plain lines (`T3Attachment.plainResults`). */
 	plainResults(registry: RegistryReader): Extension;
 	/** Each thread's priority in its requests (`T3Attachment.requestPriority`). */
@@ -158,6 +160,7 @@ export function startFacet(deps: {
 		askUser: () => bridge.userInput.extension(),
 		messageContext: (messageContext) => bridge.messageContexts.extension(messageContext),
 		queuedCommands: () => bridge.queuedCommands.extension(),
+		promptProcessing: () => bridge.promptProcessing.extension(),
 		plainResults: (registry) => bridge.plainResults(registry),
 		requestPriority: () => bridge.requestPriority(),
 		threadTools: (options) => threadToolsExtension(bridge, orchestration, { ...options, ops: new ThreadOps(bridge, auth.environmentId, log, scheduledTasks) }),
