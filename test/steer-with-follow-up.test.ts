@@ -166,3 +166,27 @@ it("an agent's steer waiting when the run is stopped is kept, held, and reaches 
 	const context = await (await conversation(f.harness, head)).context(BACKGROUND_CONTEXT);
 	expect(JSON.stringify(context.messages)).toContain("THE REPORT");
 });
+
+it("a steer sent after a queued message is sent together with it, at the run's next boundary", { timeout: 60_000 }, async () => {
+	const { f, send, until } = await setup();
+	const held = gated("the first answer");
+	f.model.respond(held.step, fauxAssistantMessage("to the queued message and the steer"));
+	await send("m1", "go", "start");
+	await until((projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined));
+	await send("m2", "queued while it works", "queue");
+	await until((projection) => queuedRuns(projection).includes("m2") ? true : undefined);
+	await send("m3", "steer after the queue", "steer");
+	const waiting = await until((projection) => (row(projection, "m2")?.status === "pending" && row(projection, "m3")?.status === "pending" ? projection : undefined));
+	expect(row(waiting, "m2"), "the queued message is promoted to a steer, as T3 shows it").toEqual({ id: "ti-mm2", status: "pending", intent: "promoted_queued_to_steer", run: "m1" });
+	expect(row(waiting, "m3")).toEqual({ id: "ti-mm3", status: "pending", intent: "steer", run: "m1" });
+	expect(queuedRuns(waiting), "nothing waits in the queue").toEqual([]);
+
+	held.release();
+	const done = await until((projection) => (projection.messages.some((message) => message.text === "to the queued message and the steer") && settled(projection) ? projection : undefined));
+	expect(done.runs.map((run) => [String(run.userMessageId), run.status]), "both were placed in the one run").toEqual([["m1", "completed"]]);
+	expect(row(done, "m2")).toEqual({ id: "ti-mm2", status: "completed", intent: "promoted_queued_to_steer", run: "m1" });
+	expect(row(done, "m3")).toEqual({ id: "ti-mm3", status: "completed", intent: "steer", run: "m1" });
+	const runId = done.runs.find((run) => run.userMessageId === "m1")!.id;
+	const texts = done.messages.filter((message) => message.runId === runId).map((message) => `${message.role}:${message.text}`);
+	expect(texts).toEqual(["user:go", "assistant:the first answer", "user:queued while it works", "user:steer after the queue", "assistant:to the queued message and the steer"]);
+});

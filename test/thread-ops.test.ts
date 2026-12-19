@@ -179,12 +179,12 @@ it("answers a retried steer whose turn has ended, and queues an auto send behind
 	const { f, ops, bridge } = await setup();
 	const caller = client;
 	const first = gated("first answer");
-	f.model.respond(first.step, fauxAssistantMessage("to the steers"), fauxAssistantMessage("to the person"), fauxAssistantMessage("to the other agent"), fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the auto one"));
+	f.model.respond(first.step, fauxAssistantMessage("to the steers and the queued message"), fauxAssistantMessage("to the other agent"), fauxAssistantMessage("to the queued one"), fauxAssistantMessage("to the auto one"));
 	const started = await ops.send(caller, { threadId: tid("b"), message: "long task" });
 	const steered = await ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k1" });
 	expect(steered).toMatchObject({ runId: started.runId, delivery: "steered" });
-	// A person's queued message lets an agent's auto send steer, and since T3 0.1.12 so does another agent's; the
-	// sender's own makes it queue.
+	// A steer sent after a person's queued message takes it along, so it is promoted; an agent's own queued message
+	// makes its auto send queue.
 	await bridge.sendMessage({ threadId: "b", commandId: "person-1", messageId: "person-1", text: "a person's", mode: "queue" });
 	await bridge.sendMessage({ threadId: "b", commandId: "agent-1", messageId: "agent-1", text: "another agent's", mode: "queue", provenance: { createdBy: "agent", creationSource: "mcp", senderThreadId: "a" } });
 	expect(await ops.send(caller, { threadId: tid("b"), message: "steer on", clientRequestId: "k2" })).toMatchObject({ runId: started.runId, delivery: "steered" });
@@ -194,8 +194,8 @@ it("answers a retried steer whose turn has ended, and queues an auto send behind
 	expect(auto, "behind the agent's queued message, not into the turn").toMatchObject({ delivery: "queued" });
 	expect(auto.runId).not.toBe(started.runId);
 	first.release();
-	const ended = await bridge.waitFor("b", (projection) => (projection.runs.length === 5 && projection.runs.every((run) => run.status === "completed") ? projection : undefined), 10_000);
-	expect(ended?.runs.map((run) => String(run.userMessageId))).toEqual([started.messageId, "person-1", "agent-1", queued.messageId, auto.messageId]);
+	const ended = await bridge.waitFor("b", (projection) => (projection.runs.length === 4 && projection.runs.every((run) => run.status === "completed") ? projection : undefined), 10_000);
+	expect(ended?.runs.map((run) => String(run.userMessageId))).toEqual([started.messageId, "agent-1", queued.messageId, auto.messageId]);
 
 	expect(await ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k1" }), "the retry, after its turn ended").toMatchObject({ messageId: steered.messageId, runId: started.runId });
 	expect(await failureOf(() => ops.send(caller, { threadId: tid("b"), message: "and this", mode: "steer", clientRequestId: "k5" })), "a new steer").toBe("thread_not_sendable");

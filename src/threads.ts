@@ -34,7 +34,9 @@ import type { Project } from "./config.ts";
 import type { ContentBlock } from "./t3/model-types.ts";
 import { APP_COMPACT_ENTRY, APP_CONTINUE_ENTRY, APP_NOTE_ENTRY, APP_RELOAD_ENTRY } from "./t3/runs.ts";
 import { APP_MESSAGE_CONTEXT_ENTRY, AWAITS_CONTEXT } from "./t3/message-contexts.ts";
-import { shownPromptSections } from "./t3/queued-commands.ts";
+import { readQueuedInputs } from "./t3/queued.ts";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { queuedCommand, shownPromptSections } from "./t3/queued-commands.ts";
 import { scheduledTaskOf } from "./t3/scheduled-message.ts";
 import { REQUEST_SECRET_TOOL, SECRET_ANSWER, SECRET_ANSWER_KEY } from "./t3/secret-requests.ts";
 import { ASK_USER_TOOL, USER_INPUT_ANSWER, USER_INPUT_ANSWER_KEY } from "./t3/user-input.ts";
@@ -57,6 +59,31 @@ const APP_USER_ENTRY = "app.user";
 
 /** Entry kinds that name a user turn, for the rewind's `not_rewindable` check; the facet owns a copy of this literal. */
 const USER_ENTRY_KINDS: ReadonlySet<string> = new Set([UserEntry.kind, APP_USER_ENTRY]);
+
+/**
+ * A steer sent into a working run goes together with the person's messages waiting in its queue: each such message is
+ * promoted in place to a steer (as T3's promote-to-steer does), so the run's next boundary places them all, in the order
+ * they were sent. A queued command (or other slash command) or an automatic delivery is a barrier: nothing behind it is
+ * promoted, so a steer never passes a queued command or an agent's report. A run that answered and runs its `afterRun`
+ * tasks, and one a Stop has marked aborted, leave the queue as it is.
+ */
+async function promoteQueuedAheadOfSteer(tx: Tx, conversationId: ConversationId): Promise<void> {
+	const live = await tx.doc(LiveDoc, conversationId);
+	const run = live.run;
+	if (run === undefined || run.afterRun !== undefined) return;
+	if ((await tx.task(run.taskId))?.abortRequested === true) return;
+	const inbox = await tx.doc(InboxDoc, conversationId);
+	for (const item of inbox.items) {
+		if (item.mode !== "followUp") continue;
+		const [queued] = readQueuedInputs([item]);
+		const entryData = item.entry?.data as { createdBy?: string; messageId?: string } | undefined;
+		if (item.entry === undefined || entryData?.messageId === undefined || queued === undefined) return;
+		if (queuedCommand(queued.text) !== undefined || isSlashCommand(queued)) return;
+		if (entryData.createdBy === "agent") return;
+		item.mode = "steer";
+		item.entry = { ...item.entry, data: { ...((item.entry.data as Record<string, never> | undefined) ?? {}), whenBusy: "steer", promoted: true } };
+	}
+}
 
 import { takeQueued, ThreadQueue } from "./thread-queue.ts";
 import { type Provenance, USER_WEB, type ThreadLineage, type Spawn, type ThreadSummary, type ThreadRecord, type Thread, ThreadsDoc, type StoredSummary, NO_SUMMARY, MAX_UNDOS, MAX_RECEIPTS, ThreadRecordDoc, ThreadSummaryDoc, type Directory, ReceiptsDoc } from "./thread-records.ts";
@@ -786,6 +813,8 @@ export class Threads {
 		// that committed first refuses it (the typed not-found), and one that commits after it stops its run (`remove`).
 		const id = await this.#commit(async (tx, writes) => {
 			await writes.live(input.threadId);
+			const existing = await tx.submissionByRequest(input.conversationId as ConversationId, input.requestId);
+			if (whenBusy === "steer" && existing === undefined) await promoteQueuedAheadOfSteer(tx, input.conversationId as ConversationId);
 			return conversation.admit(tx, whenBusy === undefined ? this.draft(input) : { type: "input", requestId: input.requestId, content, whenBusy, onAbort: "keep", entry: { kind: APP_USER_ENTRY, data: sent(whenBusy) } });
 		});
 		await this.submitted(input);
@@ -896,6 +925,7 @@ export class Threads {
 			await this.live(tx, threadId);
 			const existing = await tx.submissionByRequest(conversationId, requestId);
 			if (existing !== undefined) return { id: existing.id, status: existing.status } as unknown as Submission;
+			if (mode === "steer") await promoteQueuedAheadOfSteer(tx, conversationId);
 			const created = await tx.createSubmission({ conversationId, requestId, type: "input", status: "queued" });
 			const inbox = await tx.doc(InboxDoc, conversationId);
 			inbox.items.push({

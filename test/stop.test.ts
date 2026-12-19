@@ -304,7 +304,7 @@ it("a conversation's abort leaves every queued message queued, across a restart 
 		return items.map((item, index) => [item.mode, statuses[index]]);
 	};
 	const before = await queue(f.harness);
-	expect(before).toEqual([["followUp", "queued"], ["steer", "queued"], ["followUp", "queued"]]);
+	expect(before, "the queued message promoted with the steer stays in the queue").toEqual([["steer", "queued"], ["steer", "queued"], ["followUp", "queued"]]);
 
 	const aborted = (await conversation(f.harness, head)).abort(BACKGROUND_CONTEXT);
 	held.release();
