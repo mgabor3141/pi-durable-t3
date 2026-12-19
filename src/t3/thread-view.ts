@@ -57,6 +57,9 @@ export interface ThreadViewHost {
 	nextSequence(): number;
 	/** After every projection: `loaded` for the first one of an open, `settled` when a run just ended. */
 	projected(view: ThreadView, change: { readonly loaded: boolean; readonly settled: boolean }): void;
+	/** The thread's last subscriber left, or it was released: answers shown in memory only are forgotten, so switching
+	 * away and back starts clean. */
+	unwatched(threadId: string): void;
 }
 
 interface StreamSubscriber {
@@ -284,6 +287,7 @@ export class ThreadView {
 		// The head may move while released: a write after the next open waits for the head it then loads.
 		this.#conversationId = undefined;
 		this.#signal();
+		this.#host.unwatched(this.threadId);
 	}
 
 	/** The thread no longer exists: release it and end its subscriptions. A subscriber that has the thread open is sent
@@ -703,6 +707,7 @@ export class ThreadView {
 			this.#subscribers.delete(subscriber);
 			this.#enders.delete(onEnd);
 			release();
+			if (this.#subscribers.size === 0) this.#host.unwatched(this.threadId);
 		};
 	}
 }

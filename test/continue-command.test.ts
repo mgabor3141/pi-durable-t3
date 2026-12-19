@@ -15,7 +15,7 @@ import { dispatchCommand } from "../src/t3/dispatch.ts";
 import { object } from "../src/t3/schema.ts";
 import { conversation, createNamed, idle, makeThreads, bridgeConfig, quietLog } from "./threads-harness.ts";
 
-type Item = { id: string; type: string; runId: string | null; text?: string; inputIntent?: string };
+type Item = { id: string; type: string; runId: string | null; text?: string; inputIntent?: string; output?: string; title?: string };
 type Run = { id: string; status: string; userMessageId: string; queueHeld?: boolean };
 
 async function setup() {
@@ -67,7 +67,7 @@ it("/continue goes on from an undone step with no new message: the model is sent
 	expect(await context()).toEqual(["user:go", "assistant:call echo", "toolResult:tool output", "assistant:done"]);
 
 	const undo = await send("/undo step");
-	expect((await runs(["interrupted"])).items.find((item) => item.id === `ti-shown-a${undo}`)!.text).toContain("`/continue` lets it go on from there, or send a message to steer it.");
+	expect((await runs(["interrupted"])).items.find((item) => item.id === `ti-shown-a${undo}`)!.output).toContain("`/continue` lets it go on from there, or send a message to steer it.");
 	const before = (await runs(["interrupted"])).runs[0]!.id;
 	const typed = await send("/continue");
 	await settled();

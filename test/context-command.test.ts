@@ -78,7 +78,7 @@ it("/context is answered in the thread and written nowhere: no entry, no request
 	onTestFinished(() => bridge.close());
 	await bridge.loaded();
 	const entryCount = async () => (await (await conversation(f.harness, thread.head)).context(BACKGROUND_CONTEXT)).entries.length;
-	type Item = { id: string; type: string; runId: string | null; text?: string; inputIntent?: string };
+	type Item = { id: string; type: string; runId: string | null; text?: string; inputIntent?: string; output?: string; title?: string };
 
 	// Nothing has run: nothing is in the context, and there is no run for the command to stand in.
 	await expect(bridge.sendMessage({ threadId: "t", commandId: "c0", messageId: "m0", text: "/context", mode: "start" })).rejects.toThrow("Nothing is in the context yet");
@@ -101,16 +101,18 @@ it("/context is answered in the thread and written nowhere: no entry, no request
 	const { projection, shell } = await bridge.projection("t");
 	const items = projection.turnItems as unknown as Item[];
 	const run = projection.runs[0]!.id as string;
-	// T3 is shown the message it sent (in the run that was the latest, as a note is) and the answer, a reply of no run.
+	// T3 is shown the message it sent (in the run that was the latest, as a note is) and the answer as a quiet tool row
+	// of no run, not as a model message.
 	expect(items.slice(-2).map((item) => [item.id, item.type, item.runId, item.inputIntent])).toEqual([
 		["ti-shown-um2", "user_message", run, "steer"],
-		["ti-shown-am2", "assistant_message", null, undefined],
+		["ti-shown-am2", "dynamic_tool", null, undefined],
 	]);
-	const answer = items.at(-1)!.text!;
+	const answer = items.at(-1)!.output!;
+	expect(items.at(-1)!.title).toMatch(/^Context: [\d,]+ of [\d,]+ tokens \(\d+%\) · faux\/faux-1/);
 	expect(answer).toMatch(/^\*\*Context: [\d,]+ of [\d,]+ tokens \(\d+%\)\*\* · faux\/faux-1/);
 	expect(answer).toContain("| Tool results (1) |");
 	expect(answer).toContain("| Your messages |");
-	expect(projection.messages.map((message) => [message.id, message.role])).toEqual([["m1", "user"], [expect.any(String), "assistant"], ["m2", "user"], ["shown-m2", "assistant"]]);
+	expect(projection.messages.map((message) => [message.id, message.role])).toEqual([["m1", "user"], [expect.any(String), "assistant"], ["m2", "user"]]);
 	expect(projection.runs.map((candidate) => candidate.status), "it is not a run, and the thread is not running").toEqual(["completed"]);
 	// The thread's latest message is still the agent's, for the sidebar.
 	expect(shell.latestVisibleMessage).toMatchObject({ role: "assistant", text: "first answer" });

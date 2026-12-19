@@ -14,7 +14,7 @@ import { Bridge } from "../src/t3/bridge.ts";
 import { object } from "../src/t3/schema.ts";
 import { conversation, createNamed, idle, makeThreads, bridgeConfig, quietLog } from "./threads-harness.ts";
 
-type Item = { id: string; type: string; runId: string | null; text?: string };
+type Item = { id: string; type: string; runId: string | null; text?: string; output?: string; title?: string };
 
 async function setup() {
 	const echo = defineTool({ name: "echo", description: "answers", parameters: object({}), execute: async () => ({ output: [{ type: "text" as const, text: "tool output" }] }) });
@@ -65,8 +65,12 @@ it("/undo takes back the last turn, or the last n; /redo brings them back, until
 	// T3 keeps the reverted run as rolled back, as after its own Revert; the command stands in the run that is left.
 	const after = await shown(["completed", "rolled_back"]);
 	const rows = after.items.filter((item) => item.id.startsWith("ti-shown-"));
-	expect(rows.map((item) => [item.id, item.type, item.runId === null])).toEqual([[`ti-shown-u${undo}`, "user_message", false], [`ti-shown-a${undo}`, "assistant_message", true]]);
-	expect(rows[1]!.text).toContain("Took back your last message and what the agent did for it. `/redo` brings it back");
+	expect(rows.map((item) => [item.id, item.type, item.runId === null])).toEqual([[`ti-shown-u${undo}`, "user_message", false], [`ti-shown-a${undo}`, "dynamic_tool", true]]);
+	expect(rows[1]!.title).toContain("Took back your last message and what the agent did for it. /redo brings it back");
+	// The whole answer is the row's output; the first line is its quiet label, and it is no model message.
+	expect(rows[1]!.output).toContain("Took back your last message and what the agent did for it. `/redo` brings it back");
+	const answerMessage = (await bridge.projection("t")).projection.messages.filter((message) => message.id.startsWith("shown-"));
+	expect(answerMessage, "the answer is no model message").toEqual([]);
 	// The same command arriving again (a retry) forks nothing more.
 	const forked = await head();
 	await bridge.sendMessage({ threadId: "t", commandId: "c3", messageId: undo, text: "/undo", mode: "start" });
@@ -76,7 +80,7 @@ it("/undo takes back the last turn, or the last n; /redo brings them back, until
 	expect(await head(), "back on the conversation the undo left").toBe(before);
 	expect(await context()).toEqual(["user:one", "assistant:answer one", "user:two", "assistant:answer two"]);
 	const again = await shown(["completed", "completed"]);
-	expect(again.items.find((item) => item.id === `ti-shown-a${redo}`)!.text).toContain("Brought back what the last undo took.");
+	expect(again.items.find((item) => item.id === `ti-shown-a${redo}`)!.output).toContain("Brought back what the last undo took.");
 	await expect(send("/redo")).rejects.toThrow("There is no undo to take back.");
 
 	// Both turns at once: the thread is empty, with no run for the command to stand in, so only the answer shows.
@@ -84,8 +88,8 @@ it("/undo takes back the last turn, or the last n; /redo brings them back, until
 	const both = await send("/undo 2");
 	expect(await context()).toEqual([]);
 	const emptied = await shown(["rolled_back", "rolled_back"]);
-	expect(emptied.items.filter((item) => item.id.endsWith(both)).map((item) => item.type)).toEqual(["assistant_message"]);
-	expect(emptied.items.find((item) => item.id === `ti-shown-a${both}`)!.text).toContain("Took back your last 2 messages and what the agent did for them.");
+	expect(emptied.items.filter((item) => item.id.endsWith(both)).map((item) => item.type)).toEqual(["dynamic_tool"]);
+	expect(emptied.items.find((item) => item.id === `ti-shown-a${both}`)!.output).toContain("Took back your last 2 messages and what the agent did for them.");
 	await send("/redo");
 	expect(await context()).toHaveLength(4);
 
@@ -117,7 +121,7 @@ it("/undo step takes back the agent's last response and what followed it; the us
 	// The last step is the final answer; the one before it is a tool call and its result.
 	const one = await send("/undo step");
 	expect(await context()).toEqual(whole.slice(0, 5));
-	expect((await shown(["interrupted"])).items.find((item) => item.id === `ti-shown-a${one}`)!.text).toContain("Took back the agent's last step.");
+	expect((await shown(["interrupted"])).items.find((item) => item.id === `ti-shown-a${one}`)!.output).toContain("Took back the agent's last step.");
 	await send("/undo step");
 	expect(await context()).toEqual(whole.slice(0, 3));
 	// Each undo is taken back by its own redo, newest first.
@@ -241,11 +245,39 @@ it("/redo fork opens what the undo took as a new thread, when the thread has gon
 	expect(fork).toMatchObject({ title: "Before undo", lineage: { parentThreadId: "t", relationshipToParent: "fork" } });
 	const forked = (await (await conversation(f.harness, fork.head)).context(BACKGROUND_CONTEXT)).messages.filter((message) => message.role !== "system").map((message) => `${message.role}:${typeof message.content === "string" ? message.content : message.content.map((block) => (block.type === "text" ? block.text : "")).join("")}`);
 	expect(forked, "what the undo took, whole").toEqual(["user:one", "assistant:first answer", "user:two", "assistant:second answer"]);
-	const answer = (await shown(["completed", "completed", "rolled_back"])).items.find((item) => item.id === `ti-shown-a${command}`)!.text;
+	const answer = (await shown(["completed", "completed", "rolled_back"])).items.find((item) => item.id === `ti-shown-a${command}`)!.output;
 	expect(answer).toContain('Opened what the last undo took as a new thread: "Before undo". This thread is as it was.');
 	// The fork is a thread like any other.
 	f.model.respond(fauxAssistantMessage("third answer"));
 	await f.threads.submit({ threadId: fork.threadId, conversationId: fork.head, requestId: "rf", message: "three" }, undefined);
 	await idle(f.harness, fork.head);
 	expect(await head(), "and this thread's head did not move").toBe((await f.threads.thread("t"))!.head);
+});
+it("shown command answers are in memory only and disappear when the client switches away and back", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, say } = await setup();
+	f.model.respond(fauxAssistantMessage("answer one"), fauxAssistantMessage("answer two"));
+	await say("one");
+	await say("two");
+	const undo = await send("/undo");
+	const wait = async (read: () => boolean, what: string) => {
+		for (let i = 0; i < 200 && !read(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(read(), what).toBe(true);
+	};
+	// The client opens the thread and sees the answer as a quiet tool row.
+	let opened: { visibleTurnItems: readonly { item: { id: string } }[] } | undefined;
+	const stop = bridge.subscribeThread("t", undefined, (update) => {
+		if (update.kind === "snapshot") opened = update.projection;
+	});
+	onTestFinished(() => stop());
+	await wait(() => opened?.visibleTurnItems.some((row) => String(row.item.id) === `ti-shown-a${undo}`) === true, "the answer is shown");
+	// It switches away: the last subscriber leaves, and the in-memory exchange is forgotten.
+	stop();
+	// And back: the thread opens as stored state, with none of the shown rows.
+	let revisited: { visibleTurnItems: readonly { item: { id: string } }[] } | undefined;
+	const back = bridge.subscribeThread("t", undefined, (update) => {
+		if (update.kind === "snapshot") revisited = update.projection;
+	});
+	onTestFinished(() => back());
+	await wait(() => revisited !== undefined, "the thread opens again");
+	expect(revisited!.visibleTurnItems.map((row) => String(row.item.id)).filter((id) => id.startsWith("ti-shown-"))).toEqual([]);
 });

@@ -269,6 +269,15 @@ export class Bridge {
 			meta: (threadId, view) => this.#meta(threadId, this.#thread(threadId), view),
 			nextSequence: () => bridge.nextSequence(),
 			projected: (view, change) => this.#projected(view, change),
+			// Answers shown in memory only belong to the visit: switching away from the thread and back starts clean.
+			unwatched: (threadId) => {
+				this.#commands.forget(threadId);
+				const view = this.#views.get(threadId);
+				if (view?.loaded === true) {
+					view.recompute();
+					view.flush();
+				}
+			},
 		};
 		this.navigator = new ThreadNavigator({
 			store,

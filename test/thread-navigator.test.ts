@@ -153,6 +153,9 @@ it("shows every line; go moves the thread to any turn of any line, fork opens it
 	expect(await tree()).toEqual([["apples*", ["pears", ["plums"]], ["cherries*!"]]]);
 
 	const command = await say("/tree");
+	// Only the page shows: no summary row beside it (the command itself still stands as the user's message).
+	const rows = ((await bridge.projection("t")).projection.turnItems as unknown as { id: string; type: string }[]).filter((item) => item.id.startsWith("ti-shown-") && item.id.endsWith(command));
+	expect(rows.map((item) => [item.id, item.type])).toEqual([[`ti-shown-u${command}`, "user_message"], [`ti-shown-h${command}`, "dynamic_tool"]]);
 	const first = await page(command, 1);
 	const token = /token: "([\w-]+)"/.exec(first)![1]!;
 	expect(first).toContain("you are here");

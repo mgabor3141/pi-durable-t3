@@ -141,27 +141,26 @@ export const isMessageContextItem = (item: { readonly id: string }): boolean => 
 
 /**
  * A command the host answered itself, shown in the thread and nowhere else: not an entry of the conversation, so the
- * model is never sent it, and gone when the host restarts. The command is the user's message as T3 sent it; T3 keeps
- * its own copy of a sent message on screen until the server shows that message, so it must be shown. It stands in the
- * latest of the thread's runs that had begun when it was answered, as a note does (T3 has no place for a user's message
- * outside a run): found by the newest entry there was then, so that an undo, which changes the runs, leaves it
- * standing in a run that is still there. With no such run (an undo that emptied the thread) only the answer is shown.
- * The answer is a message of no run, which T3 shows as a reply where its time puts it. Without a `command` (what the
- * host has to say after T3's own Revert, which sends no message) there is only the answer.
+ * model is never sent it, and in memory only: gone when the host restarts or the last client leaves the thread, so
+ * switching away and back starts clean. The command is the user's message as T3 sent it; T3 keeps its own copy of a
+ * sent message on screen until the server shows that message, so it must be shown. It stands in the latest of the
+ * thread's runs that had begun when it was answered, as a note does (T3 has no place for a user's message outside a
+ * run): found by the newest entry there was then, so that an undo, which changes the runs, leaves it standing in a
+ * run that is still there. With no such run (an undo that emptied the thread) only the answer is shown. The answer is
+ * a quiet tool row (`dynamic_tool`) of no run, where its time puts it, not model text. A command with a page shows only
+ * the page, no summary row beside it. Without a `command` (what the host has to say after T3's own Revert, which sends
+ * no message) there is only the answer.
  */
 export interface ShownExchange {
 	readonly messageId: string;
 	readonly command?: string;
 	readonly answer: string;
-	/** A page shown above the answer (`/tree`), as `html_render` shows one. */
+	/** A page shown in place of the answer (`/tree`), as `html_render` shows one. */
 	readonly htmlRender?: HtmlRenderReference;
 	readonly at: number;
 	/** The newest entry the thread had when the command was answered; none: -1. */
 	readonly after: number;
 }
-
-/** The id prefix of a shown exchange's answer: a message no entry holds. */
-const SHOWN_MESSAGE = "shown-";
 
 export interface ThreadMeta {
 	readonly threadId: string;
@@ -521,18 +520,20 @@ function pushCompaction(b: Build, entry: EntryRecord, runId: string | null = nul
 	} as Any);
 }
 
-// Where each answered command stands (`ShownExchange`): the latest run a user's message began, begun by then.
+// Where each answered command stands (`ShownExchange`): the latest run a user's message began, begun by then. The
+// answer is a quiet tool row (T3's `dynamic_tool`), not model text: T3 draws it dim, with an icon, and its output opens
+// to the whole answer. A command that shows a page (`/tree`) shows only the page: no summary row beside it.
 function shownAnswer(b: Build, shown: ShownExchange): void {
-	const { threadId, providerThreadId, messages, turnItems, shownIds } = b;
-	const answerId = `${SHOWN_MESSAGE}${shown.messageId}`;
+	const { threadId, providerThreadId, turnItems } = b;
 	const at = shown.at + 1;
 	if (shown.htmlRender !== undefined) {
 		const reference = shown.htmlRender;
 		turnItems.push({ id: id(`ti-shown-h${shown.messageId}`), threadId: id(threadId), runId: null, nodeId: null, providerThreadId: id(providerThreadId), providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 0, status: "completed", title: HTML_RENDER_TOOL_NAME, startedAt: time(at), completedAt: time(at), updatedAt: time(at), type: "dynamic_tool", toolName: HTML_RENDER_TOOL_NAME, input: { title: reference.title, height: reference.height }, output: JSON.stringify({ htmlRender: reference, message: HTML_RENDER_MESSAGE }) } as Any);
+		b.lastActivity = Math.max(b.lastActivity, at);
+		return;
 	}
-	turnItems.push({ id: id(`ti-shown-a${shown.messageId}`), threadId: id(threadId), runId: null, nodeId: null, providerThreadId: id(providerThreadId), providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 0, status: "completed", title: null, startedAt: time(at), completedAt: time(at), updatedAt: time(at), type: "assistant_message", messageId: id(answerId), text: shown.answer, streaming: false } as Any);
-	messages.push({ createdBy: "system", creationSource: "server", id: id(answerId), threadId: id(threadId), runId: null, nodeId: null, role: "assistant", text: shown.answer, attachments: [], streaming: false, createdAt: time(at), updatedAt: time(at) } as Any);
-	shownIds.add(answerId);
+	const title = shown.answer.split("\n")[0]!.replaceAll("**", "").replaceAll("`", "").trim() || "Command answered";
+	turnItems.push({ id: id(`ti-shown-a${shown.messageId}`), threadId: id(threadId), runId: null, nodeId: null, providerThreadId: id(providerThreadId), providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 0, status: "completed", title, startedAt: time(at), completedAt: time(at), updatedAt: time(at), type: "dynamic_tool", toolName: "system_message", input: shown.command === undefined ? {} : { command: shown.command }, output: shown.answer } as Any);
 	// T3 takes a sent message as received when the thread's run or its update time changes: no run does here.
 	b.lastActivity = Math.max(b.lastActivity, at);
 }
