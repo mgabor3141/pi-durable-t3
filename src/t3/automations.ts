@@ -22,6 +22,7 @@ import {
 	type TaskId,
 	type TaskRuntime,
 	type Tx,
+	section,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { opt, str, unknown as jsonAny } from "@earendil-works/pi-schema";
@@ -288,7 +289,14 @@ export class Automations {
 			this.#installed = true;
 			this.#start();
 		}
-		this.#extension ??= defineExtension({ name: "t3-automations", tasks: [this.#task], tools: this.#tools() });
+		const folder = this.#bridge.config.workflowsDir ?? "(workflowsDir is not configured)";
+		const help = `Deterministic automations live in ${folder}: each automation is a folder with automation.json and its codemode or bash step files. A manifest names the automation, its project and start step, and its steps (tool "codemode" with source/file, or "bash" with command/file) and optional triggers (every, daily, webhook). A step returns one JSON object: state (durable state), wake ({ prompt, threadId?, project?, title?, await?, model?, mode? } — the only way a model call starts), wait ({ signal?, timeout? }), next (step name), or skip; extra keys pass as previous to the next step. Codemode steps see input, state, previous, model, wait, trigger, runId, automation, step, occurrence and tools.bash/read/write/listDir; bash steps get CLAW_AUTOMATION_* env vars and print one JSON object on stdout. Use automation_list, automation_run, automation_show, automation_list_runs, automation_cancel, automation_signal and automation_hooks to inspect and operate runs.`;
+		this.#extension ??= defineExtension({
+			name: "t3-automations",
+			tasks: [this.#task],
+			tools: this.#tools(),
+			sections: [section("automations", () => help, { tag: false })],
+		});
 		return this.#extension;
 	}
 
