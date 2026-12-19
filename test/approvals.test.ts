@@ -270,11 +270,12 @@ it("answers the integrator's slash commands in the thread, shown only, and lists
 		},
 	]);
 	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "/machines  allow nas ", mode: "start" });
-	const answered = await bridge.waitFor("t", (projection) => projection.messages.find((message) => message.role === "assistant" && message.text.includes("nas (allow nas)")), 10_000);
+	const answered = await bridge.waitFor("t", (projection) => projection.turnItems.find((item) => item.type === "dynamic_tool" && typeof item.output === "string" && item.output.includes("nas (allow nas)")), 10_000);
 	expect(answered).toBeDefined();
+	expect(answered).toMatchObject({ toolName: "system_message", title: "| Machine |" });
 	expect(seen).toEqual([{ threadId: "t", argument: "allow nas" }]);
 	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "/machines boom", mode: "start" });
-	expect(await bridge.waitFor("t", (projection) => projection.messages.find((message) => message.text === "No machine named boom."), 10_000)).toBeDefined();
+	expect(await bridge.waitFor("t", (projection) => projection.turnItems.find((item) => item.type === "dynamic_tool" && item.output === "No machine named boom."), 10_000)).toBeDefined();
 });
 
 // An integrator's command acts outside the conversation with the user's hand: claw's `/machines allow <name>` gives the
@@ -322,6 +323,6 @@ it("answers the integrator's slash commands only for a message a person typed: f
 	expect(prompts.at(-1)).toContain(text);
 	// Typed by a person, it runs, as before.
 	await bridge.sendMessage({ threadId: "t", commandId: "c-typed", messageId: "m-typed", text, mode: "start" });
-	expect(await bridge.waitFor("t", (projection) => projection.messages.find((message) => message.role === "assistant" && message.text === "allowed"), 10_000)).toBeDefined();
+	expect(await bridge.waitFor("t", (projection) => projection.turnItems.find((item) => item.type === "dynamic_tool" && item.output === "allowed"), 10_000)).toBeDefined();
 	expect(ran).toEqual([{ threadId: "t", argument: "allow nas always" }]);
 });
