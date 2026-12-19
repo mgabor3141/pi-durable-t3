@@ -58,6 +58,10 @@ interface FacetConfig {
 	/** The integrator's rewrite of a text the host posts into a thread on an agent's behalf (`automatic`: a child's
 	 * report, a notice of its question). Absent: as written. */
 	readonly postedText?: (text: string) => string;
+	/** Where automation manifests and scripts live, an absolute path in the environment. Absent: automations are off. */
+	readonly workflowsDir?: string;
+	/** How often automation schedule triggers are checked, milliseconds. Default 5 seconds. */
+	readonly automationPollMs?: number;
 	/** The integrator's reading of the load on the environment (`host-pressure.ts`). Absent: `hostPressure` is not
 	 * advertised. */
 	readonly hostPressure?: ReadHostPressure;

@@ -97,6 +97,12 @@ type AttachT3Options = {
 	 */
 	readonly attachmentsDir?: string;
 	/**
+	 * Where automation manifests and codemode/bash steps live, an absolute path in `env`. Each automation is a folder
+	 * with `automation.json` (name, triggers, steps) and its script files. Absent: automations are off (the engine still
+	 * refuses manual runs until `T3Attachment.automations()` is installed and a workflows folder is configured).
+	 */
+	readonly workflowsDir?: string;
+	/**
 	 * The Scratch project's ("No project") root — agent work output, NOT bridge state. Omitted: the feature is off,
 	 * the config advertises no `scratchWorkspaceRoot` and `projects.ensureScratch` is refused.
 	 */
@@ -226,6 +232,14 @@ export type T3Attachment = {
 	close(): Promise<void>;
 	/** Rename a thread, as a user rename in T3 does: durable, and it cancels a pending title generation. */
 	setTitle(threadId: string, title: string): Promise<void>;
+	/**
+	 * Automations as an extension to install in the Harness's registry: durable runs whose steps are codemode or bash
+	 * programs (in `workflowsDir`, as `automation.json` + script files). A step's JSON result can wake the model by
+	 * starting or continuing a T3 thread; a run can wait for a signal or an awaited model answer. Installs the run task,
+	 * its tools (`automation_list`, `automation_run`, `automation_show`, `automation_list_runs`, `automation_cancel`,
+	 * `automation_signal`, `automation_hooks`) and its schedule/webhook triggers.
+	 */
+	automations(): Extension;
 	/**
 	 * T3's thread tools (`t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_wait`, `t3_thread_interrupt`,
 	 * `create_threads`, `t3_thread_update`) as an extension to install in the Harness's registry: an agent's call acts as
@@ -425,6 +439,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.context === undefined ? {} : { context: options.context }),
 		scratchDir: options.scratchDir,
 		...(options.attachmentsDir === undefined ? {} : { attachmentsDir: options.attachmentsDir }),
+		...(options.workflowsDir === undefined ? {} : { workflowsDir: options.workflowsDir }),
 		tokenTtlSeconds: options.tokenTtlSeconds ?? 90 * 86_400,
 		corsOrigins: options.corsOrigins ?? [DESKTOP_APP_ORIGIN],
 		staticDir: webApp,
@@ -464,6 +479,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		messageContext: (messageContext) => facet.messageContext(messageContext),
 		queuedCommands: () => facet.queuedCommands(),
 		promptProcessing: () => facet.promptProcessing(),
+		automations: () => facet.automations(),
 		plainResults: (registry) => facet.plainResults(registry),
 		requestPriority: () => facet.requestPriority(),
 		textGenerationModel: () => facet.textGenerationModel(),

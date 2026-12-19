@@ -25,7 +25,10 @@ pi-durable-t3 is the bridge between a pi-durable Harness and T3 Code. It gives y
   T3's Browser panel when `preview` is configured; notifications (`notifyUser`); remote-access metadata
   (`remoteAccess`); your own slash commands and `/host/` routes.
 - **Extensions for your Harness registry** — queued commands, prompt-processing status, message context, request
-  priority, plain tool results, thread tools, HTML tools, secrets, questions and more.
+  priority, plain tool results, thread tools, HTML tools, secrets, questions, automations and more.
+- **Durable automations** (`t3.automations()`) — deterministic codemode/bash steps whose JSON result decides whether
+  to wake a model thread, with schedules, webhooks, waits/signals, durable state and retries. See
+  [`docs/automations.md`](docs/automations.md).
 
 The complete, call-by-call support matrix and its deliberate differences from T3 are in
 [`docs/capabilities.md`](docs/capabilities.md).
@@ -58,11 +61,11 @@ onlyBuiltDependencies:
 ```
 
 ```sh
-pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable
+pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable @earendil-works/pi-codemode
 ```
 
 Append `#v<version>` to pin a release tag. npm builds git dependencies by default; npm 12 also needs `--allow-git=root`.
-Node `>=22.19.0` is required; the pi packages are `^1.10.0` peers. T3's web app (release **v0.1.16**) ships in
+Node `>=22.19.0` is required; the pi packages are `^1.10.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.16**) ships in
 the package and the bridge serves it. Production-image install and build details are in
 [`docs/api.md`](docs/api.md#install-details).
 
@@ -79,6 +82,7 @@ const t3 = await attachT3(harness, {
 	env,            // REQUIRED: ExecutionEnv T3 reads, writes and runs in; its cwd is the path root
 	stateDir,       // bridge state: t3-settings.json, auth.json, uploads/, pairing store
 	attachmentsDir, // optional: path in env where sent images and files live
+	workflowsDir,   // optional: path in env for automation manifests and codemode/bash steps
 	scratchDir,     // optional: path in env where "No project" threads run
 	listen,         // optional: { host, port }; default 127.0.0.1:3774
 });
@@ -100,7 +104,7 @@ await t3.close();
   (recalled context for a message), `preview` (T3's Browser panel), `remoteAccess`, `notifyUser`, `commands`,
   `routes`, `updates` and `hostPressure`. Install the extensions you need — for example `t3.queuedCommands()`,
   `t3.promptProcessing()`, `t3.plainResults(registry)`, `t3.requestPriority()`, `t3.messageContext(hook)`,
-  `t3.threadTools()`, `t3.htmlTools()`, `t3.secretRequests(sink)` and `t3.askUser()`.
+  `t3.threadTools()`, `t3.htmlTools()`, `t3.secretRequests(sink)`, `t3.askUser()` and `t3.automations()`.
 
 See [`docs/api.md`](docs/api.md#attach-it-to-your-own-agent) for the full options, hook shapes and public API.
 
@@ -141,6 +145,7 @@ in [`docs/capabilities.md`](docs/capabilities.md).
 |---|---|
 | [`docs/api.md`](docs/api.md) | Installation details, attachment options, public API, tests and releasing |
 | [`docs/capabilities.md`](docs/capabilities.md) | Every T3 capability implemented or refused, and deliberate differences |
+| [`docs/automations.md`](docs/automations.md) | Automations: manifests, codemode/bash step results, wakes, waits, triggers and tools |
 | [`docs/design.md`](docs/design.md) | Design decisions and invariants |
 | [`docs/state.md`](docs/state.md) | What owns which state |
 | [`examples/coding-agent/README.md`](examples/coding-agent/README.md) | A complete agent to copy and configure |

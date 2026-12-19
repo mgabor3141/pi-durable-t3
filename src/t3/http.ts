@@ -20,10 +20,12 @@ import {
 	ORCHESTRATION_PROTOCOL_QUERY_PARAM,
 	ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts";
+import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -49,6 +51,8 @@ import type { SecretRequests } from "./secret-requests.ts";
 import { ThreadOps } from "./thread-ops.ts";
 import type { WorkspaceFiles } from "./files.ts";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
+import { AUTOMATION_HOOK_ROUTE_PREFIX, type Automations } from "./automations.ts";
+import { WEBHOOK_MAX_BODY_BYTES } from "./task-webhooks.ts";
 import { CurrentAuthSession } from "./session-context.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import type { PreviewSessions } from "./preview.ts";
@@ -274,6 +278,7 @@ export function makeServerLayer(deps: {
 	attachments: Attachments | undefined;
 	assets: WorkspaceAssets;
 	scheduledTasks: ScheduledTasks;
+	automations: Automations;
 	files: WorkspaceFiles;
 	preview: PreviewSessions | undefined;
 	secretRequests: SecretRequests;
@@ -358,6 +363,55 @@ export function makeServerLayer(deps: {
 
 	// T3's orchestrator MCP server over this host's threads (`mcp.ts`).
 	const mcpLayer = makeMcpLayer({ bridge, ops: new ThreadOps(bridge, auth.environmentId, log, deps.scheduledTasks), log, version: SERVER_VERSION, resolveClient: (request) => auth.verifyMcpClient(request.headers.authorization), originOf: requestOrigin, linksEnabled, environmentId: auth.environmentId });
+
+	// Automation webhooks: the token in the path is the credential; raw body so signatures can be checked over it.
+	const automationHook = (request: HttpServerRequest.HttpServerRequest) =>
+		Effect.gen(function* () {
+			const route = yield* HttpRouter.params;
+			const automation = route.automation ?? "";
+			const hook = route.hook ?? "";
+			const token = route.token ?? "";
+			const contentLength = Number(request.headers["content-length"] ?? "0");
+			if (!Number.isFinite(contentLength) || contentLength > WEBHOOK_MAX_BODY_BYTES) return HttpServerResponse.jsonUnsafe({ error: "body_too_large" }, { status: 413, headers: { "x-t3-hook-outcome": "body_too_large" } });
+			const read = yield* request.arrayBuffer.pipe(
+				Effect.map((buffer) => new Uint8Array(buffer)),
+				Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(WEBHOOK_MAX_BODY_BYTES)),
+				Effect.option,
+			);
+			const body = Option.isNone(read) ? undefined : read.value;
+			if (body === undefined || body.byteLength > WEBHOOK_MAX_BODY_BYTES) return HttpServerResponse.jsonUnsafe({ error: "body_too_large" }, { status: 413, headers: { "x-t3-hook-outcome": "body_too_large" } });
+			const headers: Record<string, string> = {};
+			for (const [name, value] of Object.entries(request.headers)) if (typeof value === "string" && name.toLowerCase() !== "cookie") headers[name.toLowerCase()] = value;
+			const queryIndex = request.url.indexOf("?");
+			const result = yield* Effect.promise(() =>
+				deps.automations.triggerWebhook({
+					automation,
+					hook,
+					token,
+					method: request.method,
+					path: `${AUTOMATION_HOOK_ROUTE_PREFIX}/${encodeURIComponent(automation)}/${encodeURIComponent(hook)}`,
+					query: queryIndex === -1 ? "" : request.url.slice(queryIndex + 1),
+					headers,
+					body,
+					bodyText: new TextDecoder().decode(body),
+				}).catch((error: unknown) => {
+					log.warn("automation webhook failed", { automation, hook, error: messageOf(error) });
+					return { _tag: "error" as const };
+				}),
+			);
+			switch (result._tag) {
+				case "accepted":
+					return HttpServerResponse.jsonUnsafe({ deliveryId: result.deliveryId }, { status: 202, headers: { "x-t3-hook-outcome": result.outcome } });
+				case "not_found":
+					return HttpServerResponse.jsonUnsafe({ error: "hook_not_found" }, { status: 404, headers: { "x-t3-hook-outcome": "not_found" } });
+				case "disabled":
+					return HttpServerResponse.jsonUnsafe({ error: "hook_disabled" }, { status: 409, headers: { "x-t3-hook-outcome": "disabled" } });
+				case "rejected_signature":
+					return HttpServerResponse.jsonUnsafe({ error: "invalid_signature" }, { status: 401, headers: { "x-t3-hook-outcome": "rejected_signature" } });
+				case "error":
+					return HttpServerResponse.jsonUnsafe({ error: "internal_error" }, { status: 500, headers: { "x-t3-hook-outcome": "error" } });
+			}
+		});
 
 	const routes = Layer.mergeAll(
 		// The web app sends its traces here (T3's `layerOtlpTracesProxyRoute`). This host exports no traces, which is T3's
@@ -562,6 +616,8 @@ export function makeServerLayer(deps: {
 			),
 		),
 		// The built web app, added last: the router's specificity makes every route above win, so this `GET *` is reached
+		// automation webhooks: /api/automation-hooks/<automation>/<hook>/<token>, raw body for signatures
+		...(["POST", "PUT", "PATCH", "GET"] as const).map((method) => HttpRouter.add(method, `${AUTOMATION_HOOK_ROUTE_PREFIX}/:automation/:hook/:token`, (request: HttpServerRequest.HttpServerRequest) => automationHook(request))),
 		// only for app routes and asset files.
 		HttpRouter.add("GET", "*", Effect.map(HttpServerRequest.HttpServerRequest, (request) => staticHandler(request))),
 	);

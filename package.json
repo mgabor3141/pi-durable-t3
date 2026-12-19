@@ -1,6 +1,6 @@
 {
   "name": "@mgabor3141/pi-durable-t3",
-  "version": "0.2.118",
+  "version": "0.3.0",
   "description": "T3 Code as a frontend for a pi-durable Harness: attachT3(harness, options).",
   "license": "MIT",
   "repository": {
@@ -46,7 +46,8 @@
     "@earendil-works/chord": "^1.10.0",
     "@earendil-works/pi-ai": "^1.10.0",
     "@earendil-works/pi-durable": "^1.10.0",
-    "@earendil-works/pi-schema": "^1.10.0"
+    "@earendil-works/pi-schema": "^1.10.0",
+    "@earendil-works/pi-codemode": "^1.10.0"
   },
   "devDependencies": {
     "@earendil-works/chord": "1.10.0",

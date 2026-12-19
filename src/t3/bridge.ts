@@ -56,6 +56,7 @@ import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
 import { PromptProcessing } from "./prompt-processing.ts";
+import { Automations } from "./automations.ts";
 import { PreviewThemes } from "./html-render.ts";
 import { HostPressureFeed } from "./host-pressure.ts";
 import { awaitsChildren, isActiveRun, isActiveShell } from "./reports.ts";
@@ -245,6 +246,8 @@ export class Bridge {
 		started: (conversationId) => this.#promptProcessingStarted(conversationId),
 		ended: (conversationId) => this.#promptProcessingEnded(conversationId),
 	});
+	/** Automations: durable deterministic steps and model wakeups (`T3Attachment.automations`). */
+	readonly automations: Automations;
 	/** The themes of the clients that show each thread (`subscribeHtmlPreviewTheme`), which `html_preview` follows. */
 	readonly previewThemes = new PreviewThemes();
 	/** The load on the environment, from the integrator (`BridgeConfig.hostPressure`), for the config streams that ask. */
@@ -258,6 +261,7 @@ export class Bridge {
 		this.#store = store;
 		this.#models = models;
 		this.#attachments = attachments;
+		this.automations = new Automations(this, store.harness, config.env, log);
 		this.hostPressure = config.hostPressure === undefined ? undefined : new HostPressureFeed(config.hostPressure, log);
 		const bridge = this;
 		this.#viewHost = {
@@ -2139,6 +2143,7 @@ export class Bridge {
 		this.#titles.close();
 		this.#stops.close();
 		clearInterval(this.#memoryTimer);
+		await this.automations.close();
 		for (const entry of this.#promptProcessing.values()) if (entry.timer !== undefined) clearTimeout(entry.timer);
 		this.#promptProcessing.clear();
 		this.#closed = true;

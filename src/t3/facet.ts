@@ -50,6 +50,8 @@ type FacetHandle = {
 	queuedCommands(): Extension;
 	/** The prompt-processing hooks (`T3Attachment.promptProcessing`). */
 	promptProcessing(): Extension;
+	/** The automation engine and tools (`T3Attachment.automations`). */
+	automations(): Extension;
 	/** Tool results with their notes as plain lines (`T3Attachment.plainResults`). */
 	plainResults(registry: RegistryReader): Extension;
 	/** Each thread's priority in its requests (`T3Attachment.requestPriority`). */
@@ -132,7 +134,7 @@ export function startFacet(deps: {
 	orchestration.start();
 	const files = new WorkspaceFiles({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots() });
 	const assets = new WorkspaceAssets({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots(), signer: auth, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index), threadFolder: (threadId) => bridge.threadFolder(threadId) });
-	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, files, preview, secretRequests, userNotifications })) as Effect.Effect<never>);
+	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, automations: bridge.automations, files, preview, secretRequests, userNotifications })) as Effect.Effect<never>);
 	let closing = false;
 	// Armed only after `ready` (a bind failure rejects `ready` instead): a server that stops serving is the integrator's
 	// call, never the library's.
@@ -161,6 +163,7 @@ export function startFacet(deps: {
 		messageContext: (messageContext) => bridge.messageContexts.extension(messageContext),
 		queuedCommands: () => bridge.queuedCommands.extension(),
 		promptProcessing: () => bridge.promptProcessing.extension(),
+		automations: () => bridge.automations.extension(),
 		plainResults: (registry) => bridge.plainResults(registry),
 		requestPriority: () => bridge.requestPriority(),
 		threadTools: (options) => threadToolsExtension(bridge, orchestration, { ...options, ops: new ThreadOps(bridge, auth.environmentId, log, scheduledTasks) }),

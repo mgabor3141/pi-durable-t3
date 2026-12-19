@@ -13,7 +13,7 @@ onlyBuiltDependencies:
 ```
 
 ```sh
-pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable
+pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable @earendil-works/pi-codemode
 ```
 
 Append `#v<version>` to pin a release tag. npm builds git dependencies by default; npm 12 also needs
@@ -24,7 +24,7 @@ The build on install needs the package's own devDependencies, so `pnpm install -
 That reuses the built package from the store and drops the dev tools. Once published, `pnpm add
 @mgabor3141/pi-durable-t3` needs neither.
 
-The pi packages are `^1.10.0` peers. T3's web app (release **v0.1.16**) ships in the package, and the bridge serves
+The pi packages are `^1.10.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.16**) ships in the package, and the bridge serves
 it. Node `>=22.19.0`. The public API is [listed below](#public-api); how to use it is
 [here](#attach-it-to-your-own-agent). For a
 whole agent to start from, copy the [example agent](examples/coding-agent/#use-it-as-a-template).
@@ -62,6 +62,7 @@ await t3.close();
 
 - Set the Harness's `settings.steeringMode` to `"all"`: every steer that waits reaches the model at the run's next boundary, together, as T3's providers take steers. pi-durable's default places one a boundary.
 - `env` is required: T3's file panel, project picker, project roots, Scratch folders and scripts use it. Its `cwd` is the root of every absolute path in the protocol. There is no harness-filesystem fallback. `stateDir` stays on the host: it holds bridge state, not workspace files.
+- `workflowsDir` is the folder in `env` whose automation folders (each `automation.json` + codemode/bash scripts) install the automation engine describes in [automations.md](automations.md). Omitted: automations are off. Install `T3Attachment.automations()` for its task and tools; the engine's webhook route `/api/automation-hooks/…` is served alongside the bridge.
 - `preview` points at a Chromium CDP endpoint (Browserless, or any Chromium speaking the same protocol) and turns on T3's server browser: `preview.*`, `subscribePreviewEvents`, `/api/preview-stream/ws` and the `serverBrowser` capability. The bridge owns the tab bookkeeping and the screencast; the browser process lives outside the bridge. Without it, the preview calls are refused. A host that keeps its own connection to the browser passes it as `source` (`PreviewBrowserSource`: the browser, the context to open tabs in, and optionally `adoptPage` and `restart`) instead of `cdpUrl`: the preview then opens its tabs in that context, hands each page to `adoptPage` before its first navigation, and never closes the browser or the context; a crashed tab, or an agent page that would not open, asks `restart`, and the host decides whether the browser needs it. All preview tabs share the browser's own context, so what they keep (cookies, localStorage, cache) is the browser profile's and lasts as long as it does: mount a profile directory in the browser (Browserless) to keep it across restarts. `userAgent` and `initScript` (optional) set the identity every tab presents. With preview, `T3Attachment.previewBrowser.open(conversationId, url)` returns the Playwright page of a newly revealed preview tab for that conversation's thread, so an agent's browser tools can drive the exact page T3 streams; `undefined` means the conversation is not a thread head and the caller should use a private browser.
 - `rpcLog` is the low-noise way to see what T3 is calling. `onSuccess` fires for a request handler that succeeds or a stream that opens, `onFailure` carries the method, kind, duration and error message, and `onStubbed` names a method this host does not implement (every invocation, with the refusal reason). Callback exceptions are caught and logged as warnings, so a debug sink never breaks a call.
 - `attachT3` resolves once it is listening and rejects if it can't bind.
@@ -127,7 +128,7 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `attachT3(harness, options): Promise<T3Attachment>` (the options are documented in the comments of its options type,
   which has no exported name).
 - `T3Attachment`: `closed`, `close()`, `setTitle(threadId, title)`, `threadTools(options)`, `htmlTools(options)` (needs
-  `attachmentsDir`), `secretRequests(sink)` (a `SecretSink`), `askUser()`, `plainResults(registry)`, `requestPriority()`, `promptProcessing()`, `textGenerationModel()`, and (when `preview`
+  `attachmentsDir`), `secretRequests(sink)` (a `SecretSink`), `askUser()`, `plainResults(registry)`, `requestPriority()`, `promptProcessing()`, `automations()`, `textGenerationModel()`, and (when `preview`
   is configured) `previewBrowser.open(conversationId, url)`, whose session has `id`, `page`, `touch()` and `close()`.
 - `mintPairingCode(stateDir): { code }`: a single-use pairing code, no server needed.
 - `abortable(tool)`: a tool whose call returns the moment Stop aborts it, for a tool that does not listen for
@@ -145,6 +146,13 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   extension's `beforeProviderRequest` hook records when a request body is about to be sent, and its `afterResponse`
   hook clears it on the terminal response. The bridge keeps the start in memory only — a restart forgets it, and the
   next request records anew — and shows only elapsed waiting, not provider progress.
+- `t3.automations()` (an extension to install on the Harness's registry): the durable automation engine — its run task
+  (a pi-durable background task per run, hidden from T3 threads), schedule/webhook triggers, and tools
+  `automation_list`, `automation_run`, `automation_show`, `automation_list_runs`, `automation_cancel`,
+  `automation_signal`, `automation_hooks`. Definitions are folders under `workflowsDir`, each `automation.json` + script
+  files; steps are codemode or bash tool calls whose JSON result can wake a model thread, wait for a signal or timeout,
+  update durable state, or move to another step. `automations.md` has the envelope, script context, webhook rules and
+  v1 limits. Needs `@earendil-works/pi-codemode` for codemode steps.
 - `t3.requestPriority()` (an extension to install on the Harness's registry): each thread's request priority, T3's
   "Priority" option (Inherited, Urgent, Normal, Relaxed). pi sends a request the `priority` field (vLLM's: lower is
   taken sooner) only for a model whose `compat.vllmPriority` is set in models.json, on its provider or on the model,
