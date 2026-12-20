@@ -286,10 +286,12 @@ export type T3Attachment = {
 	queuedCommands(): Extension;
 	/**
 	 * Prompt processing, as an extension to install on the Harness's registry: the generation hooks record a provider
-	 * request when its body is built (`beforeProviderRequest`) and clear it on the terminal response (`afterResponse`).
-	 * The bridge keeps the start in memory and projects a quiet `dynamic_tool` row ("Prompt processing…") in the
-	 * thread's active run only when no output has arrived after ten seconds; it disappears when the first output lands
-	 * or the request ends. The start is in memory only: a restart forgets it, and the next request records anew.
+	 * request when its body is built (`beforeProviderRequest`, with the conversation's provider session id) and clear
+	 * it on the terminal response (`afterResponse`). The bridge watches raw provider stream events and projects a quiet
+	 * `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run only once upstream reports real prompt
+	 * reading progress (`llama.cpp` `prompt_progress`, requested with `return_progress` for proven hosts); a request
+	 * with no progress report shows no row, so there is no local timing guess. The progress is in memory only: a restart
+	 * forgets it, and the next request records anew.
 	 */
 	promptProcessing(): Extension;
 	/**

@@ -55,7 +55,8 @@ import { MessageContexts } from "./message-contexts.ts";
 import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
-import { PromptProcessing } from "./prompt-processing.ts";
+import { PromptProcessing, type PromptProcessingStart } from "./prompt-processing.ts";
+import { type ProviderPromptProgress, isLlamaProviderEvent, promptProgressOf, promptProgressOutput, promptProgressTitle } from "./provider-progress.ts";
 import { Automations } from "./automations.ts";
 import { PreviewThemes } from "./html-render.ts";
 import { HostPressureFeed } from "./host-pressure.ts";
@@ -183,8 +184,27 @@ export type ProjectMutation = {
 const STOP_ADMIT_MS = 1_000;
 /** How often the memory log is written (`Bridge.memory`); it is also written when a client disconnects. */
 const MEMORY_LOG_MS = 30 * 60_000;
-/** How long prompt processing waits for the first output before its quiet status row appears (unless configured). */
-const PROMPT_PROCESSING_AFTER_MS = 10_000;
+
+/** In-memory prompt-processing record for one conversation's provider request. */
+type PromptProcessingEntry = {
+	readonly startedAt: number;
+	readonly sessionId?: string;
+	progress?: ProviderPromptProgress;
+	refreshTimer?: NodeJS.Timeout;
+};
+/** Whether a provider host is known to be llama.cpp (for `return_progress` injection). */
+type LlamaHostState = { state: "llama" | "unknown" | "probing"; probe?: Promise<void> };
+
+function isProgressPayload(payload: unknown): payload is Record<string, unknown> {
+	return typeof payload === "object" && payload !== null && !Array.isArray(payload) && (payload as Record<string, unknown>).stream === true;
+}
+
+/** llama.cpp's /props shape, which no other OpenAI-compatible server has. */
+function isLlamaProps(props: unknown): boolean {
+	if (typeof props !== "object" || props === null || Array.isArray(props)) return false;
+	const record = props as Record<string, unknown>;
+	return "default_generation_settings" in record || "model_alias" in record || "total_slots" in record;
+}
 
 export class Bridge {
 	readonly config: BridgeConfig;
@@ -239,11 +259,17 @@ export class Bridge {
 	readonly navigator: ThreadNavigator;
 	/** The commands that wait in the queue (`T3Attachment.queuedCommands`). */
 	readonly queuedCommands = new QueuedCommands();
-	/** Prompt processing waits, by conversation: the request hook's start and the threshold timer (in memory only). */
-	readonly #promptProcessing = new Map<number, { readonly startedAt: number; timer: NodeJS.Timeout | undefined }>();
+	/** Prompt processing, by conversation: request start, provider session id and upstream progress (in memory only). */
+	readonly #promptProcessing = new Map<number, PromptProcessingEntry>();
+	/** Persisted provider session ids of active generation requests, to route raw stream events. */
+	readonly #promptSessions = new Map<string, number>();
+	/** llama.cpp host detection: /props probe or stream proof (`return_progress` injection only for proven hosts). */
+	readonly #llamaHosts = new Map<string, LlamaHostState>();
+	/** Restores the raw Models.streamSimple after wrapping it to observe provider stream events. */
+	#restoreModelsProgress: (() => void) | undefined;
 	/** The provider request hooks (`T3Attachment.promptProcessing`). */
 	readonly promptProcessing = new PromptProcessing({
-		started: (conversationId) => this.#promptProcessingStarted(conversationId),
+		started: (input) => this.#promptProcessingStarted(input),
 		ended: (conversationId) => this.#promptProcessingEnded(conversationId),
 	});
 	/** Automations: durable deterministic steps and model wakeups (`T3Attachment.automations`). */
@@ -261,6 +287,7 @@ export class Bridge {
 		this.#store = store;
 		this.#models = models;
 		this.#attachments = attachments;
+		this.#wrapModelsForProviderProgress();
 		this.automations = new Automations(this, () => store.harness, config.env, log);
 		this.hostPressure = config.hostPressure === undefined ? undefined : new HostPressureFeed(config.hostPressure, log);
 		const bridge = this;
@@ -691,58 +718,198 @@ export class Bridge {
 		);
 	}
 
-	/** The prompt-processing status of a conversation, once it has waited past the threshold and still waits for output. */
-	#promptProcessingSnapshot(conversationId: number, live: ConversationView["docs"]["pi.live"]): { readonly startedAt: number } | undefined {
+	/** The prompt-processing status of a conversation: only when an upstream percentage has arrived and the prompt is still being read. */
+	#promptProcessingSnapshot(
+		conversationId: number,
+		live: ConversationView["docs"]["pi.live"],
+	): { readonly startedAt: number; readonly title: string; readonly output: string } | undefined {
+		if (!this.#waitingForFirstOutput(live)) return undefined;
 		const entry = this.#promptProcessing.get(conversationId);
-		if (entry === undefined || !this.#waitingForFirstOutput(live)) return undefined;
-		return Date.now() - entry.startedAt >= this.#promptProcessingAfterMs ? { startedAt: entry.startedAt } : undefined;
+		const progress = entry?.progress;
+		if (entry === undefined || progress === undefined || progress.percent >= 1) return undefined;
+		return { startedAt: entry.startedAt, title: promptProgressTitle(progress), output: promptProgressOutput(progress) };
 	}
 
-	get #promptProcessingAfterMs(): number {
-		return this.config.promptProcessingAfterMs ?? PROMPT_PROCESSING_AFTER_MS;
+	/** A provider request is about to be sent (generation hook `beforeProviderRequest`): restart its progress record. */
+	async #promptProcessingStarted(input: PromptProcessingStart): Promise<unknown | undefined> {
+		const prior = this.#promptProcessing.get(input.conversationId);
+		if (prior?.refreshTimer !== undefined) clearTimeout(prior.refreshTimer);
+		const hadRow = prior?.progress !== undefined && prior.progress.percent < 1;
+		const entry: PromptProcessingEntry = {
+			startedAt: Date.now(),
+			...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+		};
+		this.#promptProcessing.set(input.conversationId, entry);
+		if (input.sessionId !== undefined) this.#promptSessions.set(input.sessionId, input.conversationId);
+		if (hadRow) this.#refreshPromptProcessingViews(input.conversationId);
+		// llama.cpp reports prompt reading progress only when asked to (`return_progress`). Only proven hosts get the field;
+		// probes are cached per host and bounded so a normal provider request is not held behind an unresolved probe.
+		const payload = input.payload;
+		if (!isProgressPayload(payload)) return undefined;
+		if (!(await this.#isLlamaHost(input.model))) return undefined;
+		if (payload.return_progress === true) return undefined;
+		return { ...payload, return_progress: true };
 	}
 
-	/** A provider request body is about to be sent. Every rebuild/retry of one attempt restarts its wait. */
-	#promptProcessingStarted(conversationId: number): void {
-		const prior = this.#promptProcessing.get(conversationId);
-		if (prior?.timer !== undefined) clearTimeout(prior.timer);
-		const startedAt = Date.now();
-		const timer = setTimeout(() => this.#promptProcessingRefresh(conversationId), this.#promptProcessingAfterMs);
-		timer.unref();
-		this.#promptProcessing.set(conversationId, { startedAt, timer });
+	/** A raw provider stream event from the wrapped model stream: parse upstream progress and route it to its conversation. */
+	#promptProcessingProviderEvent(sessionId: string, eventModel: unknown, event: unknown): void {
+		const base = this.#modelLlamaBase(eventModel);
+		if (base !== undefined && isLlamaProviderEvent(event)) this.#markLlamaHost(base);
+		const conversationId = this.#promptSessions.get(sessionId);
+		if (conversationId === undefined) return;
+		const entry = this.#promptProcessing.get(conversationId);
+		if (entry === undefined || entry.sessionId !== sessionId) return;
+		const progress = promptProgressOf(event);
+		if (progress === undefined) return;
+		entry.progress = progress;
+		if (entry.refreshTimer === undefined) {
+			entry.refreshTimer = setTimeout(() => {
+				const current = this.#promptProcessing.get(conversationId);
+				if (current !== entry) return;
+				entry.refreshTimer = undefined;
+				this.#refreshPromptProcessingViews(conversationId);
+			}, 30);
+			entry.refreshTimer.unref();
+		}
 	}
 
 	#promptProcessingEnded(conversationId: number): void {
 		const entry = this.#promptProcessing.get(conversationId);
-		if (entry?.timer !== undefined) clearTimeout(entry.timer);
+		if (entry?.refreshTimer !== undefined) clearTimeout(entry.refreshTimer);
 		this.#promptProcessing.delete(conversationId);
+		if (entry?.sessionId !== undefined && this.#promptSessions.get(entry.sessionId) === conversationId) {
+			this.#promptSessions.delete(entry.sessionId);
+		}
+		if (entry?.progress !== undefined) this.#refreshPromptProcessingViews(conversationId);
 	}
 
-	/** The threshold timer: recompute the open views of the conversation so the quiet row appears or clears. */
-	#promptProcessingRefresh(conversationId: number): void {
-		const entry = this.#promptProcessing.get(conversationId);
-		if (entry === undefined) return;
-		entry.timer = undefined;
-		const views = [...this.#views.values()].filter((view) => view.conversationId === conversationId);
-		let active = false;
-		let loaded = false;
-		for (const view of views) {
-			if (!view.loaded) continue;
-			const live = view.view?.docs["pi.live"];
-			if (live !== undefined) {
-				loaded = true;
-				if (this.#waitingForFirstOutput(live)) active = true;
+	/** Recompute open views of a conversation so a progress row appears/updates/disappears without waiting for a transcript write. */
+	#refreshPromptProcessingViews(conversationId: number): void {
+		for (const view of this.#views.values()) {
+			if (view.conversationId === conversationId && view.loaded) view.recompute();
+		}
+	}
+
+	/** Wrap the raw Models.streamSimple so pi-ai's raw provider stream chunks reach prompt processing. The same Models
+	 * object underlies pi-durable's model proxy wrappers, so the patched method is what generation requests call. */
+	#wrapModelsForProviderProgress(): void {
+		const target = this.#models as unknown as { streamSimple?: (...args: unknown[]) => unknown };
+		const original = target.streamSimple;
+		if (typeof original !== "function") return;
+		const wrapped = (...args: unknown[]) => {
+			const model = args[0];
+			const context = args[1];
+			const options = args[2];
+			if (typeof options !== "object" || options === null || Array.isArray(options)) {
+				return original.call(target, ...args);
 			}
+			const record = options as Record<string, unknown>;
+			const sessionId = typeof record.sessionId === "string" ? record.sessionId : undefined;
+			if (sessionId === undefined) return original.call(target, ...args);
+			const previous = record.onProviderStreamEvent;
+			const onProviderStreamEvent = async (event: unknown, eventModel: unknown) => {
+				if (typeof previous === "function") await (previous as (event: unknown, model: unknown) => void | Promise<void>)(event, eventModel);
+				try {
+					this.#promptProcessingProviderEvent(sessionId, eventModel, event);
+				} catch (error) {
+					this.#log.warn("a provider prompt-progress event could not be recorded", { error: String(error) });
+				}
+			};
+			return original.call(target, model, context, { ...record, onProviderStreamEvent });
+		};
+		try {
+			target.streamSimple = wrapped;
+			this.#restoreModelsProgress = () => {
+				if (target.streamSimple === wrapped) target.streamSimple = original;
+			};
+		} catch (error) {
+			this.#log.warn("provider prompt progress is off: Models.streamSimple could not be wrapped", { error: String(error) });
 		}
-		if (active && Date.now() - entry.startedAt < this.#promptProcessingAfterMs) {
-			const remaining = Math.max(1, this.#promptProcessingAfterMs - (Date.now() - entry.startedAt));
-			entry.timer = setTimeout(() => this.#promptProcessingRefresh(conversationId), remaining);
-			entry.timer.unref();
-			return;
-		}
-		for (const view of views) if (view.loaded) view.recompute();
-		// The request is no longer waiting for its first output: the row is gone, and the start is no longer needed.
-		if (loaded && !active) this.#promptProcessing.delete(conversationId);
+	}
+
+	/** The normalized base URL of an OpenAI-completions model (llama.cpp's API), or undefined for other APIs. */
+	#modelLlamaBase(model: unknown): string | undefined {
+		if (typeof model !== "object" || model === null || Array.isArray(model)) return undefined;
+		const record = model as Record<string, unknown>;
+		if (record.api !== "openai-completions") return undefined;
+		const baseUrl = record.baseUrl;
+		if (typeof baseUrl !== "string" || baseUrl.trim() === "") return undefined;
+		return baseUrl.trim().replace(/\/+$/, "");
+	}
+
+	#markLlamaHost(base: string): void {
+		if (this.#llamaHosts.get(base)?.state !== "llama") this.#llamaHosts.set(base, { state: "llama" });
+	}
+
+	/** Whether this host is proven llama.cpp. Probes `/props` with model auth; an unresolved probe only blocks 500 ms. */
+	async #isLlamaHost(model: unknown): Promise<boolean> {
+		const base = this.#modelLlamaBase(model);
+		if (base === undefined) return false;
+		const current = this.#llamaHosts.get(base);
+		if (current?.state === "llama") return true;
+		if (current?.state === "unknown") return false;
+		const probe = this.#probeLlamaHost(base, model);
+		let timer: NodeJS.Timeout | undefined;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), 500);
+			timer.unref();
+		});
+		await Promise.race([probe.then(() => true, () => false), timeout]);
+		if (timer !== undefined) clearTimeout(timer);
+		return this.#llamaHosts.get(base)?.state === "llama";
+	}
+
+	#probeLlamaHost(base: string, model: unknown): Promise<void> {
+		const current = this.#llamaHosts.get(base);
+		if (current?.state === "llama" || current?.state === "unknown") return Promise.resolve();
+		if (current?.probe !== undefined) return current.probe;
+		const entry: LlamaHostState = { state: "probing" };
+		let answered = false;
+		const probe = (async () => {
+			const headers: Record<string, string> = {};
+			try {
+				const auth = await this.#models.getAuth(model as never);
+				if (auth !== undefined) {
+					let hasAuthorization = false;
+					for (const [name, value] of Object.entries(auth.auth.headers ?? {})) {
+						if (typeof value === "string") {
+							headers[name] = value;
+							if (name.toLowerCase() === "authorization") hasAuthorization = true;
+						}
+					}
+					if (auth.auth.apiKey !== undefined && !hasAuthorization) headers.Authorization = `Bearer ${auth.auth.apiKey}`;
+				}
+			} catch {
+				// No resolved auth: the probe still tries without it.
+			}
+			const root = base.replace(/\/v1$/, "");
+			const candidates = [...new Set([`${root}/props`, `${base}/props`])];
+			for (const url of candidates) {
+				try {
+					const response = await fetch(url, { headers, signal: AbortSignal.timeout(2_000) });
+					if (response.status >= 500) continue;
+					answered = true;
+					if (!response.ok) continue;
+					const props: unknown = await response.json();
+					if (isLlamaProps(props)) {
+						this.#markLlamaHost(base);
+						return;
+					}
+				} catch {
+					// Unreachable or not llama.cpp; the stream events can still prove the host later.
+				}
+			}
+		})();
+		entry.probe = probe;
+		this.#llamaHosts.set(base, entry);
+		void probe.finally(() => {
+			const now = this.#llamaHosts.get(base);
+			if (now !== entry) return;
+			if (answered) entry.state = "unknown";
+			else this.#llamaHosts.delete(base);
+			entry.probe = undefined;
+		});
+		return probe;
 	}
 
 	#shellFor(threadId: string): OrchestrationV2ThreadShell {
@@ -2144,8 +2311,12 @@ export class Bridge {
 		this.#stops.close();
 		clearInterval(this.#memoryTimer);
 		await this.automations.close();
-		for (const entry of this.#promptProcessing.values()) if (entry.timer !== undefined) clearTimeout(entry.timer);
+		for (const entry of this.#promptProcessing.values()) if (entry.refreshTimer !== undefined) clearTimeout(entry.refreshTimer);
 		this.#promptProcessing.clear();
+		this.#promptSessions.clear();
+		this.#llamaHosts.clear();
+		this.#restoreModelsProgress?.();
+		this.#restoreModelsProgress = undefined;
 		this.#closed = true;
 		this.sidebar.close();
 		this.#idle.close();

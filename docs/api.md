@@ -140,12 +140,15 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   message's request renders the system prompt again. Without the extension, with no run to wait behind, or sent any
   other way, each is answered at once. It relies on pi-durable placing queued messages one at a time (`followUpMode`,
   the default). The other commands (`/context`, `/undo`, `/redo`, `/tree`, `/continue`) are answered when they arrive.
-- `t3.promptProcessing()` (an extension to install on the Harness's registry): a provider request whose first output
-  has not arrived after ten seconds shows a quiet `dynamic_tool` row ("Prompt processing…") in the thread's active run;
-  it disappears when output arrives or the request ends. pi-durable has no prompt-processing event of its own: the
-  extension's `beforeProviderRequest` hook records when a request body is about to be sent, and its `afterResponse`
-  hook clears it on the terminal response. The bridge keeps the start in memory only — a restart forgets it, and the
-  next request records anew — and shows only elapsed waiting, not provider progress.
+- `t3.promptProcessing()` (an extension to install on the Harness's registry): a provider request that is reading its
+  prompt shows a quiet `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run, updating as
+  upstream progress arrives; it disappears once reading finishes (100%), output arrives, or the request ends. Only
+  real upstream progress is shown: llama.cpp's `prompt_progress` stream chunks (the bridge adds `return_progress` to a
+  host proven as llama.cpp, and wraps the raw `Models.streamSimple` to see raw provider stream events); a provider that
+  reports no progress shows no row, so a queued or silent request is not guessed at. pi-durable has no prompt-processing
+  event of its own: the extension's `beforeProviderRequest` hook records the request start (and the conversation's
+  persisted provider session id from `ProviderDoc`), and its `afterResponse` hook clears it on the terminal response.
+  The progress is in memory only — a restart forgets it, and the next request records anew.
 - `t3.automations()` (an extension to install on the Harness's registry): the durable automation engine — its run task
   (a pi-durable background task per run, hidden from T3 threads), schedule/webhook triggers, and tools
   `automation_list`, `automation_run`, `automation_show`, `automation_list_runs`, `automation_cancel`,

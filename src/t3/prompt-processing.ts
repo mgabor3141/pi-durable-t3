@@ -1,12 +1,22 @@
-// Prompt processing: the model request is sent and the provider has not returned anything yet. pi-durable has no
-// explicit phase for it, so this extension records the request from a generation hook (`beforeProviderRequest`, which
-// runs before the provider request body is sent; `api.now` is the harness clock) and clears it on the terminal response
-// (`afterResponse`). The bridge keeps the start in memory, and shows the quiet status row only after the threshold.
-import { defineExtension, GenerationTask, hook, type Extension } from "@earendil-works/pi-durable";
+// Prompt processing: the model request is sent and the provider is reading the prompt before any output arrives.
+// pi-durable exposes no explicit phase, so this extension records the request start from `beforeProviderRequest`
+// (a generation hook, with the conversation's provider session id from `ProviderDoc`) and clears on the terminal
+// `afterResponse`. The bridge wraps the provider model stream to see raw stream events and only projects the quiet
+// status row when an upstream `prompt_progress` percentage has arrived (llama.cpp). No local timeout guess is used.
+import { defineExtension, GenerationTask, hook, ProviderDoc, type Extension } from "@earendil-works/pi-durable";
 
-/** What the bridge keeps of one prompt processing wait. */
+/** What a request start tells the bridge: conversation, persisted provider session and model/payload. */
+export interface PromptProcessingStart {
+	readonly conversationId: number;
+	readonly sessionId?: string;
+	readonly model: unknown;
+	readonly payload: unknown;
+}
+
+/** What the bridge keeps of one provider request: start, upstream progress, and end. */
 export interface PromptProcessingHost {
-	readonly started: (conversationId: number) => void;
+	/** Record the request start; optionally return a replacement provider payload (e.g. llama.cpp `return_progress`). */
+	readonly started: (input: PromptProcessingStart) => Promise<unknown | undefined>;
 	readonly ended: (conversationId: number) => void;
 }
 
@@ -30,9 +40,15 @@ export class PromptProcessing {
 			name: "t3.prompt-processing",
 			hooks: [
 				hook(GenerationTask, {
-					beforeProviderRequest: (_request, api) => {
-						this.#host.started(api.conversationId);
-						return undefined;
+					beforeProviderRequest: async (request, api, context) => {
+						const provider = await api.snapshot(ProviderDoc, api.conversationId, context).catch(() => undefined);
+						const payload = await this.#host.started({
+							conversationId: api.conversationId,
+							sessionId: provider?.sessionId,
+							model: request.model,
+							payload: request.payload,
+						});
+						return payload === undefined ? undefined : { payload };
 					},
 					afterResponse: (_message, api) => {
 						this.#host.ended(api.conversationId);
