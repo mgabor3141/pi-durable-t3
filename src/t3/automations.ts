@@ -4,7 +4,7 @@
 // ordinary launch/message path; an awaited wake watches the thread from outside the task and is delivered back as a
 // pi-durable signal.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
 	configure,
@@ -25,13 +25,14 @@ import {
 	section,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { opt, str, unknown as jsonAny } from "@earendil-works/pi-schema";
+import { num, opt, str, unknown as jsonAny } from "@earendil-works/pi-schema";
 import { ProjectId } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import type { Bridge } from "./bridge.ts";
 import {
 	DAILY_GRACE_MS,
+	currentDailySlot,
 	definitionSummary,
 	loadAutomations,
 	nextTriggerDue,
@@ -49,12 +50,12 @@ import type { Logger } from "./logging.ts";
 /** The route prefix automation webhooks use. */
 export const AUTOMATION_HOOK_ROUTE_PREFIX = "/api/automation-hooks";
 const AUTOMATION_TASK_NAME = "t3.automation.run";
-const RUN_KEEP = 100;
+const RUN_KEEP = 500;
 const SIGNAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const PROVENANCE = { createdBy: "agent", creationSource: "server" } as const;
 
-const StateDoc = defineDocFamily<{ state: JsonValue }, { state: JsonValue }>({
+const StateDoc = defineDocFamily<{ state: JsonValue; version: number }, { state: JsonValue; version: number }>({
 	kind: "pi-durable-t3.automation-state",
 	version: 1,
 	scope: "session",
@@ -127,6 +128,7 @@ type AutomationTaskInput = {
 	readonly definition: LoadedAutomation;
 	readonly trigger: AutomationTriggerValue;
 	readonly initialState: JsonValue;
+	readonly initialStateVersion: number;
 };
 
 type AutomationCheckpoint = {
@@ -135,11 +137,12 @@ type AutomationCheckpoint = {
 	readonly occurrence: number;
 	readonly attempt: number;
 	readonly state: JsonValue;
+	readonly stateVersion: number;
 	readonly previous: JsonValue;
 	readonly model: JsonValue;
 	readonly wait: JsonValue;
 	readonly result: JsonValue;
-	readonly wake?: { readonly key: string; readonly threadId: string; readonly messageId: string };
+	readonly wake?: { readonly key?: string; readonly threadId: string; readonly messageId: string };
 	readonly waitState?: { readonly name: string; readonly key?: string; readonly timeoutMs?: number };
 };
 
@@ -267,6 +270,7 @@ export class Automations {
 				occurrence: 0,
 				attempt: 0,
 				state: input.initialState,
+				stateVersion: input.initialStateVersion,
 				previous: null,
 				model: null,
 				wait: null,
@@ -318,21 +322,80 @@ export class Automations {
 
 	async #load(): Promise<void> {
 		if (this.#loading === undefined) {
-			this.#loading = (async () => {
-				const [meta, schedule, watches] = await Promise.all([
+			const loading = (async () => {
+				const [meta, schedule, watches, runs] = await Promise.all([
 					this.#harness().snapshot(MetaDoc, this.#context),
 					this.#harness().snapshot(ScheduleDoc, this.#context),
 					this.#harness().snapshot(WatchesDoc, this.#context),
+					this.#harness().snapshot(RunsDoc, this.#context),
 				]);
 				this.#metaConversationId = meta?.conversationId;
 				if (plainObject(schedule?.states)) this.#scheduleStates = schedule.states as Record<string, number>;
+				await this.#reconcileRuns((runs?.runs as unknown as AutomationRunRecord[] | undefined) ?? []);
 				for (const raw of watches?.watches ?? []) {
 					const watch = wakeWatch(raw);
 					if (watch !== undefined) this.#startWatcher(watch);
 				}
 			})();
+			// A transient first snapshot failure must not poison every later call forever.
+			let wrapped: Promise<void>;
+			wrapped = loading.catch((error: unknown) => {
+				if (this.#loading === wrapped) this.#loading = undefined;
+				throw error;
+			});
+			this.#loading = wrapped;
 		}
 		await this.#loading;
+	}
+
+	/** Framework faulting/restart-limit can end a task without a phase commit; make the run record match the terminal
+	 * task outcome, so show/cancel/list never report a stale running/waiting status. */
+	async #reconcileRuns(runs: readonly AutomationRunRecord[]): Promise<void> {
+		const stale: { readonly run: AutomationRunRecord; readonly status: AutomationRunStatus; readonly error: string | null; readonly output: JsonValue | null }[] = [];
+		for (const run of runs) {
+			if (!["pending", "running", "waiting"].includes(run.status)) continue;
+			const task = await this.#harness().getTask(run.taskId as unknown as TaskId, this.#context).catch(() => undefined);
+			if (task === undefined) {
+				stale.push({ run, status: "failed", error: "the run task no longer exists", output: null });
+				continue;
+			}
+			const state = task.state as unknown as Readonly<Record<string, unknown>>;
+			if (state.status === "terminal") {
+				const outcome = plainObject(state.outcome) ? state.outcome : undefined;
+				const outcomeStatus = typeof outcome?.status === "string" ? outcome.status : "failed";
+				if (outcomeStatus === "completed") {
+					const result = plainObject(outcome?.result) ? outcome.result : undefined;
+					const skipped = result?.status === "skipped";
+					stale.push({ run, status: skipped ? "skipped" : "completed", error: null, output: (result?.output ?? null) as JsonValue | null });
+				} else if (outcomeStatus === "aborted") {
+					stale.push({ run, status: "aborted", error: null, output: null });
+				} else {
+					const error = plainObject(outcome?.error) && typeof outcome.error.message === "string" ? outcome.error.message : typeof outcome?.reason === "string" ? outcome.reason : outcomeStatus;
+					stale.push({ run, status: "failed", error, output: null });
+				}
+			} else if (state.status === "orphaned" || state.status === "faulted") {
+				const reason = typeof state.reason === "string" ? state.reason : state.status;
+				stale.push({ run, status: "failed", error: `task ended ${state.status}: ${reason}`, output: null });
+			}
+		}
+		if (stale.length === 0) return;
+		await this.#harness().commit(async (tx) => {
+			await this.#updateRunDocForReconcile(tx, stale);
+		}, this.#context).catch((error: unknown) => this.#log.warn("could not reconcile automation run records", { error: errorText(error) }));
+	}
+
+	async #updateRunDocForReconcile(tx: Tx, stale: readonly { readonly run: AutomationRunRecord; readonly status: AutomationRunStatus; readonly error: string | null; readonly output: JsonValue | null }[]): Promise<void> {
+		const doc = await tx.doc(RunsDoc);
+		for (const change of stale) {
+			const run = (doc.runs as unknown as AutomationRunRecord[]).find((candidate) => candidate.runId === change.run.runId);
+			if (run === undefined) continue;
+			run.status = change.status;
+			run.error = change.error;
+			run.output = change.output;
+			run.currentStep = null;
+			run.waiting = null;
+			run.updatedAt = Date.now();
+		}
 	}
 
 	#requireInstalled(): void {
@@ -347,9 +410,14 @@ export class Automations {
 		}
 		let id = this.#metaConversationId;
 		await this.#harness().commit(async (tx) => {
+			const meta = await tx.doc(MetaDoc);
+			if (meta.conversationId !== undefined) {
+				id = meta.conversationId;
+				return;
+			}
 			const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
 			await configure(tx, conversation.id, { cwd: this.#env.cwd });
-			(await tx.doc(MetaDoc)).conversationId = conversation.id;
+			meta.conversationId = conversation.id;
 			id = conversation.id;
 		}, this.#context);
 		this.#metaConversationId = id;
@@ -390,9 +458,9 @@ export class Automations {
 		return loadAutomations(this.#env, this.#bridge.config.workflowsDir, this.#context);
 	}
 
-	async #snapshotState(automation: string): Promise<JsonValue> {
+	async #snapshotState(automation: string): Promise<{ readonly state: JsonValue; readonly version: number }> {
 		const stored = await this.#harness().snapshot(StateDoc, automation, this.#context);
-		return stored?.state ?? null;
+		return { state: stored?.state ?? null, version: stored?.version ?? 0 };
 	}
 
 	async #updateRun(tx: Tx, runId: string, change: (run: AutomationRunRecord) => void): Promise<void> {
@@ -424,14 +492,15 @@ export class Automations {
 	): Promise<AutomationRunRecord> {
 		this.#requireInstalled();
 		const conversationId = await this.#ensureConversation();
-		const initialState = await this.#snapshotState(definition.name);
+		const initial = await this.#snapshotState(definition.name);
 		const runId = options.runId ?? randomUUID();
 		const input: AutomationTaskInput = {
 			automation: definition.name,
 			runId,
 			definition: jsonClone(definition as never) as unknown as LoadedAutomation,
 			trigger,
-			initialState,
+			initialState: initial.state,
+			initialStateVersion: initial.version,
 		};
 		let record: AutomationRunRecord | undefined;
 		await this.#harness().commit(async (tx) => {
@@ -551,45 +620,94 @@ export class Automations {
 		const existing = hookRecord(stored?.hook);
 		if (existing !== undefined) return existing;
 		const fresh: HookRecord = { token: randomBytes(24).toString("base64url"), replayKeys: [] };
+		let chosen: HookRecord | undefined;
 		await this.#harness().commit(async (tx) => {
-			(await tx.doc(HookDoc, key, { hook: null })).hook = fresh as unknown as JsonValue;
+			const doc = await tx.doc(HookDoc, key, { hook: null });
+			const current = hookRecord(doc.hook);
+			if (current !== undefined) {
+				chosen = current;
+				return;
+			}
+			doc.hook = fresh as unknown as JsonValue;
+			chosen = fresh;
 		}, this.#context);
-		return fresh;
+		if (chosen === undefined) throw new AutomationError("could not store the automation webhook token");
+		return chosen;
 	}
 
-	/** One webhook delivery. The route answers 202 for accepted/duplicate, 404/401/409 for the refusals. */
+	/** One webhook delivery. The route answers 202 for accepted/duplicate, 404/401/409 for the refusals. Token check, signature, replay dedupe and the run creation happen in one commit: concurrent identical deliveries cannot both create a run or overwrite replay keys. */
 	async triggerWebhook(request: AutomationWebhookRequest): Promise<AutomationWebhookResult> {
+		this.#requireInstalled();
 		const loaded = await this.#definitions();
 		const definition = loaded.automations.find((candidate) => candidate.name === request.automation);
 		if (definition === undefined) return { _tag: "not_found" };
 		const trigger = definition.triggers.find((candidate) => candidate.type === "webhook" && candidate.name === request.hook);
 		if (trigger === undefined || trigger.type !== "webhook") return { _tag: "not_found" };
 		const key = `${request.automation}:${request.hook}`;
-		const stored = await this.#harness().snapshot(HookDoc, key, this.#context);
-		const hook = hookRecord(stored?.hook);
-		if (hook === undefined || !sameSecret(request.token, hook.token)) return { _tag: "not_found" };
-		if (!definition.enabled) return { _tag: "disabled" };
-		if (trigger.secret !== undefined) {
-			const header = (trigger.signatureHeader ?? "x-hub-signature-256").toLowerCase();
-			if (!parseJsonHeaderSignature(trigger.secret, header, trigger.signaturePrefix, request.body, request.headers[header])) return { _tag: "rejected_signature" };
-		}
+		const conversationId = await this.#ensureConversation();
+		const initial = await this.#snapshotState(definition.name);
 		const now = Date.now();
 		const replayHeader = ["x-github-delivery", "idempotency-key", "x-idempotency-key", "webhook-id"].map((name) => request.headers[name]?.trim()).find((value) => value !== undefined && value !== "");
-		if (replayHeader !== undefined) {
+		const signatureHeader = trigger.secret === undefined ? undefined : (trigger.signatureHeader ?? "x-hub-signature-256").toLowerCase();
+		const privateHeaders = new Set(["cookie", "authorization", "proxy-authorization", "x-api-key", "x-hub-signature", "x-hub-signature-256"]);
+		if (signatureHeader !== undefined) privateHeaders.add(signatureHeader);
+		const payloadHeaders = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !privateHeaders.has(name.toLowerCase())));
+		const runId = randomUUID();
+		const input: AutomationTaskInput = {
+			automation: definition.name,
+			runId,
+			definition: jsonClone(definition as never) as unknown as LoadedAutomation,
+			trigger: { type: "webhook", payload: { method: request.method, path: request.path, query: request.query, headers: payloadHeaders, body: request.bodyText } as unknown as JsonValue },
+			initialState: initial.state,
+			initialStateVersion: initial.version,
+		};
+		let outcome: AutomationWebhookResult | undefined;
+		await this.#harness().commit(async (tx) => {
+			const hookDoc = await tx.doc(HookDoc, key, { hook: null });
+			const hook = hookRecord(hookDoc.hook);
+			if (hook === undefined || !sameSecret(request.token, hook.token)) {
+				outcome = { _tag: "not_found" };
+				return;
+			}
+			if (!definition.enabled) {
+				outcome = { _tag: "disabled" };
+				return;
+			}
+			if (trigger.secret !== undefined && !parseJsonHeaderSignature(trigger.secret, signatureHeader ?? "x-hub-signature-256", trigger.signaturePrefix, request.body, request.headers[signatureHeader ?? "x-hub-signature-256"])) {
+				outcome = { _tag: "rejected_signature" };
+				return;
+			}
 			const liveKeys = hook.replayKeys.filter((entry) => entry.expiresAt > now);
-			if (liveKeys.some((entry) => entry.key === replayHeader)) return { _tag: "accepted", deliveryId: randomUUID(), outcome: "duplicate" };
-			const updated: HookRecord = { token: hook.token, replayKeys: [...liveKeys, { key: replayHeader, expiresAt: now + SIGNAL_TTL_MS }] };
-			const deliveryId = randomUUID();
-			await this.#createRun(definition, { type: "webhook", payload: { method: request.method, path: request.path, query: request.query, headers: request.headers, body: request.bodyText } as unknown as JsonValue }, {
-				extraCommit: async (tx) => {
-					(await tx.doc(HookDoc, key, { hook: null })).hook = updated as unknown as JsonValue;
-				},
-			});
-			return { _tag: "accepted", deliveryId, outcome: "accepted" };
-		}
-		const deliveryId = randomUUID();
-		await this.#createRun(definition, { type: "webhook", payload: { method: request.method, path: request.path, query: request.query, headers: request.headers, body: request.bodyText } as unknown as JsonValue });
-		return { _tag: "accepted", deliveryId, outcome: "accepted" };
+			if (replayHeader !== undefined && liveKeys.some((entry) => entry.key === replayHeader)) {
+				outcome = { _tag: "accepted", deliveryId: randomUUID(), outcome: "duplicate" };
+				return;
+			}
+			const updated: HookRecord = {
+				token: hook.token,
+				replayKeys: replayHeader === undefined ? liveKeys : [...liveKeys, { key: replayHeader, expiresAt: now + SIGNAL_TTL_MS }],
+			};
+			hookDoc.hook = updated as unknown as JsonValue;
+			const taskId = await tx.createTask(this.#task, input, { ownership: { kind: "conversation" }, conversationId: conversationId as never, background: true });
+			const record: AutomationRunRecord = {
+				automation: definition.name,
+				runId,
+				taskId,
+				trigger: input.trigger as unknown as JsonValue,
+				status: "pending",
+				currentStep: null,
+				steps: [],
+				createdAt: now,
+				updatedAt: now,
+				threadId: null,
+				waiting: null,
+				output: null,
+				error: null,
+			};
+			const runs = await tx.doc(RunsDoc);
+			runs.runs = [...(runs.runs as unknown as AutomationRunRecord[]).slice(-(RUN_KEEP - 1)), record] as unknown as JsonValue[];
+			outcome = { _tag: "accepted", deliveryId: randomUUID(), outcome: "accepted" };
+		}, this.#context);
+		return outcome ?? { _tag: "not_found" };
 	}
 
 	// ---- schedule triggers ---------------------------------------------------------------------------------------
@@ -616,17 +734,22 @@ export class Automations {
 					}
 					const due = nextTriggerDue(trigger, last);
 					if (due === null || now < due) continue;
+					let scheduledAt = due;
 					if (trigger.type === "daily" && now - due > DAILY_GRACE_MS) {
-						await this.#harness().commit(async (tx) => {
-							await this.#setScheduleTx(tx, key, now);
-						}, this.#context);
-						this.#scheduleStates[key] = now;
-						continue;
+						const current = currentDailySlot(trigger, now);
+						if (current === null) {
+							await this.#harness().commit(async (tx) => {
+								await this.#setScheduleTx(tx, key, now);
+							}, this.#context);
+							this.#scheduleStates[key] = now;
+							continue;
+						}
+						scheduledAt = current;
 					}
-					const runId = deterministicId("run", `schedule:${definition.name}:${triggerKey(trigger)}:${due}`);
+					const runId = deterministicId("run", `schedule:${definition.name}:${triggerKey(trigger)}:${scheduledAt}`);
 					await this.#createRun(
 						definition,
-						{ type: trigger.type, payload: { scheduledAt: new Date(due).toISOString() } as unknown as JsonValue },
+						{ type: trigger.type, payload: { scheduledAt: new Date(scheduledAt).toISOString() } as unknown as JsonValue },
 						{ runId, scheduleUpdate: { key, last: now } },
 					).catch((error: unknown) => this.#log.warn("an automation schedule could not start its run", { automation: definition.name, error: errorText(error) }));
 				}
@@ -663,7 +786,7 @@ export class Automations {
 				wait: checkpoint.wait,
 				cwd: this.#stepCwd(definition, step),
 			};
-			raw = await runAutomationStep(step, script, this.#env, context, runtime.signal);
+			raw = await runAutomationStep(step, script, this.#env, withAbortSignal(runtime.signal, context), runtime.signal);
 			parsed = validateStepResult(raw, definition.steps, `automation ${definition.name} step ${step.name}`);
 		} catch (error) {
 			if (runtime.signal.aborted) return;
@@ -688,12 +811,30 @@ export class Automations {
 			await this.#fail(runtime, context, runId, message, checkpoint, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, startedAt, endedAt: Date.now(), status: "failed", error: message });
 			return;
 		}
-		const nextState = parsed.state === undefined ? checkpoint.state : parsed.state;
 		const completedAt = Date.now();
-		if (parsed.skip !== undefined) {
-			await runtime.commit(async (tx) => {
-				await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "completed", startedAt, endedAt: completedAt, result: raw });
-				if (parsed.state !== undefined) (await tx.doc(StateDoc, definition.name, { state: checkpoint.state })).state = parsed.state;
+		await runtime.commit(async (tx) => {
+			let version = checkpoint.stateVersion;
+			if (parsed.state !== undefined) {
+				const doc = await tx.doc(StateDoc, definition.name, { state: checkpoint.state, version: checkpoint.stateVersion });
+				const docVersion = doc.version ?? 0;
+				if (docVersion !== checkpoint.stateVersion) {
+					const conflict = `state changed by another run (expected version ${checkpoint.stateVersion}, found ${docVersion})`;
+					await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "failed", startedAt, endedAt: completedAt, result: raw, error: conflict });
+					await this.#updateRun(tx, runId, (run) => {
+						run.status = "failed";
+						run.currentStep = null;
+						run.waiting = null;
+						run.error = conflict;
+					});
+					return { status: "terminal", outcome: { status: "failed", error: { message: conflict } } };
+				}
+				doc.state = parsed.state;
+				doc.version = docVersion + 1;
+				version = doc.version;
+			}
+			const nextState = parsed.state === undefined ? checkpoint.state : parsed.state;
+			await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "completed", startedAt, endedAt: completedAt, result: raw });
+			if (parsed.skip !== undefined) {
 				await this.#updateRun(tx, runId, (run) => {
 					run.status = "skipped";
 					run.currentStep = null;
@@ -701,13 +842,8 @@ export class Automations {
 					run.output = raw as unknown as JsonValue;
 				});
 				return { status: "terminal", outcome: { status: "completed", result: { status: "skipped", reason: parsed.skip! } } };
-			}, context);
-			return;
-		}
-		if (parsed.wake !== undefined) {
-			await runtime.commit(async (tx) => {
-				await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "completed", startedAt, endedAt: completedAt, result: raw });
-				if (parsed.state !== undefined) (await tx.doc(StateDoc, definition.name, { state: checkpoint.state })).state = parsed.state;
+			}
+			if (parsed.wake !== undefined) {
 				await this.#updateRun(tx, runId, (run) => {
 					run.status = "running";
 					run.currentStep = step.name;
@@ -715,15 +851,10 @@ export class Automations {
 				});
 				return {
 					status: "running",
-					checkpoint: { ...checkpoint, phase: "wake", state: nextState, previous: raw as unknown as JsonValue, result: raw as unknown as JsonValue, model: null, wait: null, attempt: 0 },
+					checkpoint: { ...checkpoint, phase: "wake", state: nextState, stateVersion: version, previous: raw as unknown as JsonValue, result: raw as unknown as JsonValue, model: null, wait: null, attempt: 0 },
 				};
-			}, context);
-			return;
-		}
-		if (parsed.wait !== undefined) {
-			await runtime.commit(async (tx) => {
-				await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "completed", startedAt, endedAt: completedAt, result: raw });
-				if (parsed.state !== undefined) (await tx.doc(StateDoc, definition.name, { state: checkpoint.state })).state = parsed.state;
+			}
+			if (parsed.wait !== undefined) {
 				await this.#updateRun(tx, runId, (run) => {
 					run.status = "running";
 					run.currentStep = step.name;
@@ -731,14 +862,9 @@ export class Automations {
 				});
 				return {
 					status: "running",
-					checkpoint: { ...checkpoint, phase: "wait", state: nextState, previous: raw as unknown as JsonValue, result: raw as unknown as JsonValue, model: null, wait: null, attempt: 0 },
+					checkpoint: { ...checkpoint, phase: "wait", state: nextState, stateVersion: version, previous: raw as unknown as JsonValue, result: raw as unknown as JsonValue, model: null, wait: null, attempt: 0 },
 				};
-			}, context);
-			return;
-		}
-		await runtime.commit(async (tx) => {
-			await this.#appendRunStep(tx, runId, { name: step.name, occurrence: checkpoint.occurrence, attempt: checkpoint.attempt, status: "completed", startedAt, endedAt: completedAt, result: raw });
-			if (parsed.state !== undefined) (await tx.doc(StateDoc, definition.name, { state: checkpoint.state })).state = parsed.state;
+			}
 			if (parsed.next !== undefined) {
 				await this.#updateRun(tx, runId, (run) => {
 					run.status = "running";
@@ -753,10 +879,12 @@ export class Automations {
 						occurrence: checkpoint.occurrence + 1,
 						attempt: 0,
 						state: nextState,
+						stateVersion: version,
 						previous: raw as unknown as JsonValue,
 						model: null,
 						wait: null,
 						result: null,
+						...(checkpoint.wake === undefined ? {} : { wake: checkpoint.wake }),
 					},
 				};
 			}
@@ -788,7 +916,7 @@ export class Automations {
 		}
 		let dispatched: { readonly threadId: string; readonly messageId: string };
 		try {
-			dispatched = await this.#dispatchWake({ definition, checkpoint, wake });
+			dispatched = await this.#dispatchWake({ runId, definition, checkpoint, wake });
 		} catch (error) {
 			if (runtime.signal.aborted) return;
 			await this.#fail(runtime, context, runId, errorText(error), checkpoint);
@@ -822,7 +950,7 @@ export class Automations {
 			}, context);
 			return;
 		}
-		await this.#continue(runtime, context, runId, definition, checkpoint, result, null, checkpoint.wait);
+		await this.#continue(runtime, context, runId, definition, { ...checkpoint, wake: { threadId: dispatched.threadId, messageId: dispatched.messageId } }, result, null, checkpoint.wait);
 	}
 
 	async #continue(
@@ -843,10 +971,11 @@ export class Automations {
 					run.currentStep = checkpoint.step;
 					run.waiting = null;
 					run.error = null;
+					if (checkpoint.wake !== undefined) run.threadId = checkpoint.wake.threadId;
 				});
 				return {
 					status: "running",
-					checkpoint: { ...checkpoint, phase: "wait", state: checkpoint.state, previous: checkpoint.previous, result: checkpoint.result, model, wait: null },
+					checkpoint: { ...checkpoint, phase: "wait", state: checkpoint.state, stateVersion: checkpoint.stateVersion, previous: checkpoint.previous, result: checkpoint.result, model, wait: null },
 				};
 			}, context);
 			return;
@@ -862,6 +991,7 @@ export class Automations {
 					run.currentStep = result.next!;
 					run.waiting = null;
 					run.error = null;
+					if (checkpoint.wake !== undefined) run.threadId = checkpoint.wake.threadId;
 				});
 				return {
 					status: "running",
@@ -871,10 +1001,12 @@ export class Automations {
 						occurrence: checkpoint.occurrence + 1,
 						attempt: 0,
 						state: checkpoint.state,
+						stateVersion: checkpoint.stateVersion,
 						previous: checkpoint.previous,
 						model,
 						wait,
 						result: null,
+						...(checkpoint.wake === undefined ? {} : { wake: checkpoint.wake }),
 					},
 				};
 			}, context);
@@ -887,6 +1019,7 @@ export class Automations {
 				run.currentStep = null;
 				run.waiting = null;
 				run.error = null;
+				if (checkpoint.wake !== undefined) run.threadId = checkpoint.wake.threadId;
 				run.output = output;
 			});
 			return { status: "terminal", outcome: { status: "completed", result: { status: "completed", output } } };
@@ -898,8 +1031,8 @@ export class Automations {
 		const runId = task.input.runId;
 		const definition = task.input.definition;
 		const wake = checkpoint.wake;
-		if (wake === undefined) {
-			await this.#fail(runtime, context, runId, "await wake has no wake record", checkpoint);
+		if (wake === undefined || wake.key === undefined) {
+			await this.#fail(runtime, context, runId, "await wake has no wake signal key", checkpoint);
 			return;
 		}
 		const signal = await runtime.readSignal(WakeSignal, wake.key, context);
@@ -998,10 +1131,17 @@ export class Automations {
 	async #abortPhase(task: AutomationRunningTask, runtime: AutomationTaskRuntime, context: Context): Promise<void> {
 		const checkpoint = task.state.checkpoint;
 		const threadId = checkpoint.wake?.threadId;
-		if (threadId !== undefined && this.#bridge.hasThread(threadId)) {
-			await this.#bridge.interrupt(threadId, { by: "agent", reason: "Automation run cancelled" }, false).catch((error: unknown) => {
-				this.#log.warn("automation cancel could not stop its model thread", { threadId, error: errorText(error) });
-			});
+		if (threadId !== undefined) {
+			await this.#bridge.loaded().catch(() => {});
+			if (this.#bridge.hasThread(threadId)) {
+				try {
+					const projection = (await this.#bridge.projection(threadId)).projection;
+					const active = projection.runs.some((run) => !["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status));
+					if (active) await this.#bridge.interrupt(threadId, { by: "agent", reason: "Automation run cancelled" }, false);
+				} catch (error) {
+					this.#log.warn("automation cancel could not stop its model thread", { threadId, error: errorText(error) });
+				}
+			}
 		}
 		await runtime.commit(async (tx) => {
 			await this.#updateRun(tx, task.input.runId, (run) => {
@@ -1016,9 +1156,12 @@ export class Automations {
 
 	// ---- waking the model ----------------------------------------------------------------------------------------
 
-	async #dispatchWake(input: { readonly definition: LoadedAutomation; readonly checkpoint: AutomationCheckpoint; readonly wake: NonNullable<StepResult["wake"]> }): Promise<{ readonly threadId: string; readonly messageId: string }> {
-		const { definition, checkpoint, wake } = input;
-		const base = `${definition.name}:${checkpoint.step}:${checkpoint.occurrence}`;
+	async #dispatchWake(input: { readonly runId: string; readonly definition: LoadedAutomation; readonly checkpoint: AutomationCheckpoint; readonly wake: NonNullable<StepResult["wake"]> }): Promise<{ readonly threadId: string; readonly messageId: string }> {
+		const { runId, definition, checkpoint, wake } = input;
+		await this.#bridge.loaded();
+		// Every run has its own message, command and new-thread identity; a second run of the same automation must not
+		// collide with the first run's durable message dedupe or wake watcher.
+		const base = `${runId}:${definition.name}:${checkpoint.step}:${checkpoint.occurrence}`;
 		const messageId = deterministicId("automation-message", base);
 		const commandId = deterministicId("automation-command", base);
 		if (wake.threadId !== undefined) {
@@ -1080,7 +1223,7 @@ export class Automations {
 	}
 
 	async #watch(watch: WakeWatch, signal: AbortSignal): Promise<void> {
-		await this.#bridge.loaded().catch(() => {});
+		await this.#bridge.loaded();
 		if (signal.aborted) return;
 		if (!this.#bridge.hasThread(watch.threadId)) {
 			await this.#deliverWake(watch, { status: "cancelled", threadId: watch.threadId, messageId: watch.messageId, error: "the thread no longer exists" });
@@ -1091,8 +1234,10 @@ export class Automations {
 			const run = runs.find((candidate) => candidate.status !== "rolled_back") ?? runs[0];
 			if (run === undefined) {
 				const message = projection.messages.find((candidate) => candidate.id === watch.messageId);
-				if (message === undefined) return undefined;
-				return { status: message.runId === null ? "steered" : "completed", threadId: watch.threadId, messageId: watch.messageId, answer: null } as unknown as JsonValue;
+				// Not projected yet, or queued without a run: keep waiting. A message that was absorbed as a steer has a
+				// runId but no run of its own: that wake settled as steered, without its own answer.
+				if (message === undefined || message.runId === null) return undefined;
+				return { status: "steered", threadId: watch.threadId, messageId: watch.messageId } as unknown as JsonValue;
 			}
 			if (!["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(run.status)) return undefined;
 			if (run.status === "completed") {
@@ -1108,15 +1253,28 @@ export class Automations {
 	}
 
 	async #deliverWake(watch: WakeWatch, value: JsonValue): Promise<void> {
-		try {
-			await this.#harness().signal(watch.taskId as unknown as TaskId, WakeSignal, watch.key, value as never, this.#context);
-		} catch (error) {
-			this.#log.warn("could not signal an automation run when its wake settled", { key: watch.key, error: errorText(error) });
+		let settled = false;
+		for (let attempt = 0; attempt < 5; attempt += 1) {
+			try {
+				const result = await this.#harness().signal(watch.taskId as unknown as TaskId, WakeSignal, watch.key, value as never, this.#context);
+				if (result === "delivered" || result === "duplicate" || result === "closed" || result === "not_found") {
+					settled = true;
+					break;
+				}
+				this.#log.warn("the automation wake signal was not accepted; the watch stays for a retry", { key: watch.key, result });
+			} catch (error) {
+				this.#log.warn("could not signal an automation run when its wake settled; the watch stays for a retry", { key: watch.key, error: errorText(error) });
+			}
+			if (attempt < 4) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); timer.unref?.(); });
+		}
+		if (!settled) {
+			this.#log.warn("an automation wake result could not be delivered; its watch is kept for the next bridge start", { key: watch.key });
+			return;
 		}
 		await this.#harness().commit(async (tx) => {
 			const doc = await tx.doc(WatchesDoc);
 			doc.watches = (doc.watches as unknown as WakeWatch[]).filter((candidate) => candidate.key !== watch.key) as unknown as JsonValue[];
-		}, this.#context).catch(() => {});
+		}, this.#context).catch((error: unknown) => this.#log.warn("could not remove a delivered automation wake watch", { key: watch.key, error: errorText(error) }));
 	}
 
 	// ---- tools ---------------------------------------------------------------------------------------------------
@@ -1152,7 +1310,8 @@ export class Automations {
 				replay: "safe",
 				execute: async (args, toolApi, _context) => {
 					const input = args as { name: string; input?: JsonValue; key?: string };
-					return call(() => this.run(input.name, input.input ?? null, input.key ?? `tool:${String(toolApi.taskId)}:${toolApi.callId}`), (run) => ({ runId: run.runId, automation: run.automation, status: run.status }));
+					const key = input.key === undefined || input.key === "" ? `tool:${String(toolApi.taskId)}:${toolApi.callId}` : input.key;
+					return call(() => this.run(input.name, input.input ?? null, key), (run) => ({ runId: run.runId, automation: run.automation, status: run.status }));
 				},
 			}),
 			defineTool({
@@ -1167,11 +1326,11 @@ export class Automations {
 			defineTool({
 				name: "automation_list_runs",
 				description: "List recent automation runs, newest first.",
-				parameters: object({ limit: opt(jsonAny()) }),
+				parameters: object({ limit: opt(num({ minimum: 1, maximum: RUN_KEEP, description: "How many runs (default 50)" })) }),
 				structuredOutputSchema: jsonAny(),
 				callers: ["model", "tools"],
 				replay: "safe",
-				execute: (args) => call(() => this.listRuns(typeof (args as { limit?: unknown }).limit === "number" ? ((args as { limit?: number }).limit ?? 50) : 50)),
+				execute: (args) => call(() => this.listRuns((args as { limit?: number }).limit ?? 50)),
 			}),
 			defineTool({
 				name: "automation_cancel",
@@ -1188,7 +1347,7 @@ export class Automations {
 				parameters: object({ runId: str(), wait: str(), value: opt(jsonAny()) }),
 				structuredOutputSchema: jsonAny(),
 				callers: ["model", "tools"],
-				replay: "safe",
+				replay: "unsafe",
 				execute: (args) => {
 					const input = args as { runId: string; wait: string; value?: JsonValue };
 					return call(() => this.signal(input.runId, input.wait, input.value ?? null));

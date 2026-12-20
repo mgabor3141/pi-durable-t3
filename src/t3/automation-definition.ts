@@ -57,6 +57,10 @@ export type LoadedAutomations = {
 /** Names a workflow, project or hook can use in a URL; the route quotes it too. */
 export const AUTOMATION_NAME = /^[A-Za-z0-9._-]+$/;
 
+function validUrlName(name: string): boolean {
+	return AUTOMATION_NAME.test(name) && name !== "." && name !== "..";
+}
+
 /** A positive duration: a number of milliseconds, or words such as `"1 day"`, `"2 hours"`, `"500ms"`. */
 export function parseDuration(value: unknown, label: string): number {
 	if (typeof value === "number") {
@@ -101,6 +105,14 @@ export function nextTriggerDue(trigger: AutomationTrigger, from: number): number
 /** T3's grace for a fixed-time schedule missed while the server was off: more than ten minutes late is skipped. */
 export const DAILY_GRACE_MS = 10 * 60_000;
 
+/** The daily slot that `now` is no more than the grace past, if any — a server back after a multi-day outage can still
+ * run today's on-time slot instead of only skipping the old one. */
+export function currentDailySlot(trigger: AutomationTrigger, now: number): number | null {
+	if (trigger.type !== "daily") return null;
+	const slot = nextTriggerDue(trigger, now - DAILY_GRACE_MS - 1);
+	return slot !== null && slot <= now && now - slot <= DAILY_GRACE_MS ? slot : null;
+}
+
 function plainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -119,16 +131,16 @@ function safeRelative(file: string, path: string): string {
 	return path;
 }
 
-function requireFileScript(value: Record<string, unknown>, file: string, tool: string): string {
+function requireFileScript(value: Record<string, unknown>, file: string, tool: string): { readonly kind: "file"; readonly path: string } | { readonly kind: "inline"; readonly text: string } {
 	const fromFile = value.file;
 	const inline = tool === "codemode" ? value.source : value.command;
 	if (fromFile !== undefined) {
 		if (typeof fromFile !== "string" || fromFile.trim() === "") fail(file, "file needs a path.");
 		if (inline !== undefined) fail(file, `give file or ${tool === "codemode" ? "source" : "command"}, not both.`);
-		return `file:${safeRelative(file, fromFile.trim())}`;
+		return { kind: "file", path: safeRelative(file, fromFile.trim()) };
 	}
 	if (typeof inline !== "string" || inline.trim() === "") fail(file, `${tool} step needs source${tool === "bash" ? " or command" : ""} or a file.`);
-	return inline;
+	return { kind: "inline", text: inline };
 }
 
 /** Read every automation folder below `workflowsDir`. Invalid files are reported and skipped, never half-loaded. */
@@ -148,15 +160,19 @@ export async function loadAutomations(env: ExecutionEnv, workflowsDir: string | 
 	for (const entry of listed.value.filter((candidate) => candidate.kind === "directory").toSorted((a, b) => a.name.localeCompare(b.name))) {
 		const folderPath = `${directory.replace(/\/+$/, "")}/${entry.name}`;
 		const manifestPath = `${folderPath}/automation.json`;
+		const file = `${entry.name}/automation.json`;
 		let manifestText: string;
 		try {
 			const read = await env.readTextFile(manifestPath, context);
-			if (!read.ok) continue;
+			if (!read.ok) {
+				if (read.error.code !== "not_found") errors.push({ file, error: `cannot read automation.json: ${read.error.message}` });
+				continue;
+			}
 			manifestText = read.value;
 		} catch (error) {
+			errors.push({ file, error: `cannot read automation.json: ${error instanceof Error ? error.message : String(error)}` });
 			continue;
 		}
-		const file = `${entry.name}/automation.json`;
 		try {
 			let raw: unknown;
 			try {
@@ -166,10 +182,10 @@ export async function loadAutomations(env: ExecutionEnv, workflowsDir: string | 
 			}
 			if (!plainObject(raw)) fail(file, "the manifest must be a JSON object.");
 			const name = requireName(raw.name, file, "automation");
-			if (!AUTOMATION_NAME.test(name)) fail(file, `automation name ${JSON.stringify(name)} needs letters, digits, '.', '_' or '-'.`);
+			if (!validUrlName(name)) fail(file, `automation name ${JSON.stringify(name)} needs letters, digits, '.', '_' or '-', and cannot be "." or "..".`);
 			if (seen.has(name)) fail(file, `automation ${JSON.stringify(name)} is already defined in ${seen.get(name)}`);
-			const version = raw.version === undefined ? 1 : Number(raw.version);
-			if (!Number.isInteger(version) || version < 1) fail(file, "version must be a positive integer.");
+			const version = raw.version === undefined ? 1 : raw.version;
+			if (typeof version !== "number" || !Number.isInteger(version) || version < 1) fail(file, "version must be a positive integer.");
 			const enabled = raw.enabled === undefined ? true : raw.enabled;
 			if (typeof enabled !== "boolean") fail(file, "enabled must be true or false.");
 			const project = raw.project === undefined ? undefined : requireName(raw.project, file, "project");
@@ -183,19 +199,18 @@ export async function loadAutomations(env: ExecutionEnv, workflowsDir: string | 
 				const tool = candidate.tool;
 				if (tool !== "codemode" && tool !== "bash") fail(file, `step ${JSON.stringify(stepName)}: tool must be "codemode" or "bash".`);
 				const timeoutMs = candidate.timeoutMs === undefined ? 30_000 : parseDuration(candidate.timeoutMs, `step ${JSON.stringify(stepName)} timeoutMs`);
-				const retries = candidate.retries === undefined ? 0 : Number(candidate.retries);
-				if (!Number.isInteger(retries) || retries < 0) fail(file, `step ${JSON.stringify(stepName)}: retries must be a non-negative integer.`);
+				const retries = candidate.retries === undefined ? 0 : candidate.retries;
+				if (typeof retries !== "number" || !Number.isInteger(retries) || retries < 0) fail(file, `step ${JSON.stringify(stepName)}: retries must be a non-negative integer.`);
 				const retryDelayMs = candidate.retryDelayMs === undefined ? 1_000 : parseDuration(candidate.retryDelayMs, `step ${JSON.stringify(stepName)} retryDelayMs`);
 				const stepCwd = candidate.cwd === undefined ? undefined : requireName(candidate.cwd, file, `step ${JSON.stringify(stepName)} cwd`);
 				const script = requireFileScript(candidate, file, tool);
-				const source = script.startsWith("file:") ? script.slice(5) : script;
 				let text: string;
-				if (script.startsWith("file:")) {
-					const read = await env.readTextFile(`${folderPath}/${source}`, context);
-					if (!read.ok) fail(file, `step ${JSON.stringify(stepName)}: cannot read ${source}: ${read.error.message}`);
+				if (script.kind === "file") {
+					const read = await env.readTextFile(`${folderPath}/${script.path}`, context);
+					if (!read.ok) fail(file, `step ${JSON.stringify(stepName)}: cannot read ${script.path}: ${read.error.message}`);
 					text = read.value;
 				} else {
-					text = script;
+					text = script.text;
 				}
 				steps.push({ name: stepName, tool, source: text, timeoutMs, retries, retryDelayMs, ...(stepCwd === undefined ? {} : { cwd: stepCwd }) });
 			}
@@ -219,20 +234,22 @@ export async function loadAutomations(env: ExecutionEnv, workflowsDir: string | 
 						triggers.push({ type: "daily", id: `daily:${timeOfDay}:${(weekdays as readonly number[] | undefined ?? []).join(",")}`, timeOfDay, ...(weekdays === undefined ? {} : { weekdays: weekdays as readonly number[] }) });
 					} else if (candidate.type === "webhook") {
 						const hookName = requireName(candidate.name, file, "webhook trigger");
-						if (!AUTOMATION_NAME.test(hookName)) fail(file, `webhook name ${JSON.stringify(hookName)} needs letters, digits, '.', '_' or '-'.`);
+						if (!validUrlName(hookName)) fail(file, `webhook name ${JSON.stringify(hookName)} needs letters, digits, '.', '_' or '-', and cannot be "." or "..".`);
 						if (hookNames.has(hookName)) fail(file, `webhook name ${JSON.stringify(hookName)} is used twice.`);
 						hookNames.add(hookName);
 						const secret = candidate.secret === undefined ? undefined : candidate.secret;
 						if (secret !== undefined && (typeof secret !== "string" || secret === "")) fail(file, `webhook ${JSON.stringify(hookName)} secret must be a non-empty string.`);
-						const signatureHeader = candidate.signatureHeader === undefined ? undefined : candidate.signatureHeader;
-						const signaturePrefix = candidate.signaturePrefix === undefined ? undefined : candidate.signaturePrefix;
+						const signatureHeader = candidate.signatureHeader;
+						if (signatureHeader !== undefined && (typeof signatureHeader !== "string" || signatureHeader.trim() === "")) fail(file, `webhook ${JSON.stringify(hookName)} signatureHeader must be a non-empty string.`);
+						const signaturePrefix = candidate.signaturePrefix;
+						if (signaturePrefix !== undefined && typeof signaturePrefix !== "string") fail(file, `webhook ${JSON.stringify(hookName)} signaturePrefix must be a string.`);
 						triggers.push({
 							type: "webhook",
 							id: `webhook:${hookName}`,
 							name: hookName,
 							...(secret === undefined ? {} : { secret }),
-							...(signatureHeader === undefined ? {} : { signatureHeader: String(signatureHeader) }),
-							...(signaturePrefix === undefined ? {} : { signaturePrefix: String(signaturePrefix) }),
+							...(signatureHeader === undefined ? {} : { signatureHeader: signatureHeader as string }),
+							...(signaturePrefix === undefined ? {} : { signaturePrefix: signaturePrefix as string }),
 						});
 					} else fail(file, `unknown trigger type: ${JSON.stringify(candidate.type)}`);
 				}
@@ -313,6 +330,11 @@ export function validateStepResult(raw: unknown, steps: readonly AutomationStep[
 		if (wake.await !== undefined && typeof wake.await !== "boolean") throw new Error(`${file}: wake.await must be true or false.`);
 		if (wake.model !== undefined && typeof wake.model !== "string") throw new Error(`${file}: wake.model must be a provider/model string.`);
 		if (wake.mode !== undefined && !["start", "queue", "steer"].includes(String(wake.mode))) throw new Error(`${file}: wake.mode must be start, queue or steer.`);
+		if (wake.threadId !== undefined) {
+			if (wake.project !== undefined || wake.title !== undefined || wake.model !== undefined) throw new Error(`${file}: wake.project, wake.title and wake.model shape a new thread; drop them when wake.threadId continues one.`);
+		} else if (wake.mode !== undefined) {
+			throw new Error(`${file}: wake.mode applies to continuing wake.threadId, not a new thread.`);
+		}
 		result.wake = {
 			prompt: prompt.trim(),
 			...(wake.threadId === undefined ? {} : { threadId: wake.threadId }),

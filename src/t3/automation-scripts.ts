@@ -31,19 +31,45 @@ function plainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function automationEnv(context: ScriptContext): Record<string, string> {
+function automationEnv(context: ScriptContext, contextPath: string): Record<string, string> {
 	return {
 		CLAW_AUTOMATION: context.automation,
 		CLAW_AUTOMATION_RUN_ID: context.runId,
 		CLAW_AUTOMATION_STEP: context.step,
 		CLAW_AUTOMATION_OCCURRENCE: String(context.occurrence),
-		CLAW_AUTOMATION_TRIGGER: JSON.stringify(context.trigger),
-		CLAW_AUTOMATION_INPUT: JSON.stringify(context.input),
-		CLAW_AUTOMATION_STATE: JSON.stringify(context.state),
-		CLAW_AUTOMATION_PREVIOUS: JSON.stringify(context.previous),
-		CLAW_AUTOMATION_MODEL: JSON.stringify(context.model),
-		CLAW_AUTOMATION_WAIT: JSON.stringify(context.wait),
+		CLAW_AUTOMATION_CWD: context.cwd,
+		CLAW_AUTOMATION_CONTEXT: contextPath,
 	};
+}
+
+function scriptContextJson(context: ScriptContext): Record<string, JsonValue> {
+	return {
+		runId: context.runId,
+		automation: context.automation,
+		step: context.step,
+		occurrence: context.occurrence,
+		trigger: context.trigger,
+		input: context.input,
+		state: context.state,
+		previous: context.previous,
+		model: context.model,
+		wait: context.wait,
+	};
+}
+
+/** Write the full step context to a temp file instead of repeating JSON in env vars (1 MiB webhook bodies would hit
+ * Linux's argument/env size limits). */
+async function withContextFile(env: ExecutionEnv, context: Context, script: ScriptContext, run: (path: string) => Promise<{ output: string; stdout: string; stderr: string; exitCode: number; truncated: boolean }>): Promise<{ output: string; stdout: string; stderr: string; exitCode: number; truncated: boolean }> {
+	const created = await env.createTempFile({ prefix: "claw-automation-", suffix: ".json" }, context);
+	if (!created.ok) throw new StepFailure(`could not create the step context file: ${created.error.message}`);
+	const path = created.value;
+	try {
+		const written = await env.writeFile(path, JSON.stringify(scriptContextJson(script)), context);
+		if (!written.ok) throw new StepFailure(`could not write the step context file: ${written.error.message}`);
+		return await run(path);
+	} finally {
+		await env.remove(path, { force: true }, context).catch(() => {});
+	}
 }
 
 function workspacePath(cwd: string, path: string): string {
@@ -53,31 +79,33 @@ function workspacePath(cwd: string, path: string): string {
 async function shell(
 	env: ExecutionEnv,
 	command: string,
-	options: { readonly cwd: string; readonly env: Record<string, string>; readonly timeoutMs: number },
+	options: { readonly cwd: string; readonly timeoutMs: number; readonly script: ScriptContext },
 	context: Context,
 ): Promise<{ output: string; stdout: string; stderr: string; exitCode: number; truncated: boolean }> {
-	let output = "";
-	let stdout = "";
-	let stderr = "";
-	let truncated = false;
-	const append = (stream: "stdout" | "stderr", text: string) => {
-		if (output.length < OUTPUT_LIMIT) {
-			const room = OUTPUT_LIMIT - output.length;
-			output += text.slice(0, room);
-			if (text.length > room) truncated = true;
-		}
-		if (stream === "stdout" && stdout.length < OUTPUT_LIMIT) stdout += text.slice(0, OUTPUT_LIMIT - stdout.length);
-		if (stream === "stderr" && stderr.length < OUTPUT_LIMIT) stderr += text.slice(0, OUTPUT_LIMIT - stderr.length);
-	};
-	const run = await env.exec(command, {
-		cwd: options.cwd,
-		env: options.env,
-		inheritEnv: true,
-		timeout: options.timeoutMs,
-		onOutput: (text, _context, info) => append(info.stream, text),
-	}, context);
-	if (!run.ok) throw new StepFailure(`could not run the command (${run.error.code}): ${run.error.message}`);
-	return { output, stdout, stderr, exitCode: run.value.exitCode, truncated };
+	return await withContextFile(env, context, options.script, async (contextPath) => {
+		let output = "";
+		let stdout = "";
+		let stderr = "";
+		let truncated = false;
+		const append = (stream: "stdout" | "stderr", text: string) => {
+			if (output.length < OUTPUT_LIMIT) {
+				const room = OUTPUT_LIMIT - output.length;
+				output += text.slice(0, room);
+				if (text.length > room) truncated = true;
+			}
+			if (stream === "stdout" && stdout.length < OUTPUT_LIMIT) stdout += text.slice(0, OUTPUT_LIMIT - stdout.length);
+			if (stream === "stderr" && stderr.length < OUTPUT_LIMIT) stderr += text.slice(0, OUTPUT_LIMIT - stderr.length);
+		};
+		const run = await env.exec(command, {
+			cwd: options.cwd,
+			env: automationEnv(options.script, contextPath),
+			inheritEnv: true,
+			timeout: options.timeoutMs,
+			onOutput: (text, _context, info) => append(info.stream, text),
+		}, context);
+		if (!run.ok) throw new StepFailure(`could not run the command (${run.error.code}): ${run.error.message}`);
+		return { output, stdout, stderr, exitCode: run.value.exitCode, truncated };
+	});
 }
 
 function parseJsonResult(stdout: string, label: string): Record<string, JsonValue> {
@@ -94,7 +122,7 @@ function parseJsonResult(stdout: string, label: string): Record<string, JsonValu
 }
 
 async function runBashStep(step: AutomationStep, script: ScriptContext, env: ExecutionEnv, context: Context): Promise<Record<string, JsonValue>> {
-	const run = await shell(env, step.source, { cwd: script.cwd, env: automationEnv(script), timeoutMs: step.timeoutMs }, context);
+	const run = await shell(env, step.source, { cwd: script.cwd, timeoutMs: step.timeoutMs, script }, context);
 	if (run.stdout.length >= OUTPUT_LIMIT) throw new StepFailure("the step's stdout is too large for a JSON result");
 	if (run.exitCode !== 0) {
 		const detail = (run.stderr.trim() || run.output.trim()).slice(0, 20_000);
@@ -118,7 +146,7 @@ async function runCodemodeStep(step: AutomationStep, script: ScriptContext, env:
 			const cwd = args.cwd === undefined ? script.cwd : workspacePath(script.cwd, requireString(args.cwd, "cwd"));
 			const timeoutMs = args.timeout === undefined ? TOOL_TIMEOUT_MS : Number(args.timeout);
 			if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new StepFailure("timeout must be a positive number of milliseconds");
-			const run = await shell(env, command, { cwd, env: automationEnv(script), timeoutMs }, context);
+			const run = await shell(env, command, { cwd, timeoutMs, script }, context);
 			return { output: run.output, exitCode: run.exitCode, ...(run.truncated ? { truncated: true } : {}) };
 		},
 	};
