@@ -169,6 +169,17 @@ it("cancelling a run aborts its durable task and leaves the run cancelled", { ti
 	expect((await bridge.automations.show(run.runId)).status).toBe("aborted");
 });
 
+it("an idempotent retry of an existing manual run returns the recorded run without a settled-overlay error", { timeout: 60_000 }, async () => {
+	const { bridge, add, waitForRun } = await setup(10_000);
+	await add({ name: "idempotent", steps: [{ name: "once", tool: "codemode", source: "return { skip: 'ran once' };" }] });
+	const first = await bridge.automations.run("idempotent", { n: 1 }, "same-key");
+	const done = await waitForRun(first.runId, (run) => run.status === "skipped");
+	const again = await bridge.automations.run("idempotent", { n: 1 }, "same-key");
+	expect(again.runId).toBe(first.runId);
+	expect(again.status).toBe(done.status);
+	expect((await bridge.automations.listRuns(50)).filter((run) => run.automation === "idempotent")).toHaveLength(1);
+});
+
 it("two runs of one automation get distinct wake threads and keep their own awaited answers", { timeout: 60_000 }, async () => {
 	const { f, bridge, add, waitForRun } = await setup(10_000);
 	await add({

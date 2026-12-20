@@ -506,7 +506,9 @@ export class Automations {
 		await this.#harness().commit(async (tx) => {
 			const runs = await tx.doc(RunsDoc);
 			const existing = (runs.runs as unknown as AutomationRunRecord[]).find((run) => run.runId === runId);
-			if (existing !== undefined) record = existing;
+			// Copy the record out of the transaction overlay: a reference into tx.doc is settled once the commit ends,
+			// and returning it would throw "Cannot use a settled overlay" on an idempotent retry of an existing run.
+			if (existing !== undefined) record = jsonClone(existing as never) as unknown as AutomationRunRecord;
 			if (options.scheduleUpdate !== undefined) await this.#setScheduleTx(tx, options.scheduleUpdate.key, options.scheduleUpdate.last);
 			if (existing !== undefined) return await options.extraCommit?.(tx);
 			const taskId = await tx.createTask(this.#task, input, { ownership: { kind: "conversation" }, conversationId: conversationId as never, background: true });
