@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { GenerationTask, ProviderDoc } from "@earendil-works/pi-durable";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
-import { promptProgressOf, promptProgressOutput, promptProgressTitle } from "../src/t3/provider-progress.ts";
+import { promptProgressOf, promptProgressOutput, promptProgressPercent, promptProgressTitle, promptProgressVisible } from "../src/t3/provider-progress.ts";
 import { bridgeConfig, createNamed, gated, makeThreads, quietLog } from "./threads-harness.ts";
 
 type ProgressStep = { readonly delay: number; readonly value: { readonly total: number; readonly cache: number; readonly processed: number; readonly time_ms: number } };
@@ -76,6 +76,7 @@ it("shows nothing while a request waits without upstream progress, even long aft
 	await bridge.waitFor("t", (projection) => (projection.runs.every((run) => run.status === "completed") ? projection : undefined), 15_000);
 
 	setProgress([
+		{ delay: 80, value: { total: 200_000, cache: 0, processed: 0, time_ms: 0 } },
 		{ delay: 180, value: { total: 200_000, cache: 0, processed: 30_000, time_ms: 1_200 } },
 		{ delay: 280, value: { total: 200_000, cache: 0, processed: 90_000, time_ms: 3_600 } },
 	]);
@@ -84,7 +85,9 @@ it("shows nothing while a request waits without upstream progress, even long aft
 	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "go", mode: "start" });
 	const running = (await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "running") ? projection : undefined), 10_000))!;
 	await startRequest();
-	// Before the first upstream progress event there is no row.
+	// Before the first upstream progress event, and after the initial 0% report, there is no row.
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	expect((await bridge.projection("t")).projection.turnItems as unknown as Item[]).not.toContainEqual(expect.objectContaining({ toolName: "prompt_processing" }));
 	await new Promise((resolve) => setTimeout(resolve, 60));
 	expect((await bridge.projection("t")).projection.turnItems as unknown as Item[]).not.toContainEqual(expect.objectContaining({ toolName: "prompt_processing" }));
 
@@ -112,6 +115,10 @@ it("reads llama.cpp prompt_progress totals and timed percentages (cache-adjusted
 	expect(promptProgressOutput(progress!)).toBe("39K of 200K tokens read (10K cached) · 1.2s");
 	expect(promptProgressOf({ prompt_progress: { total: 200_000, processed: 200_000, cache: 0 } })?.percent).toBe(1);
 	expect(promptProgressTitle(promptProgressOf({ prompt_progress: { total: 200_000, processed: 200_000, cache: 0 } })!)).toBe("Reading 200K tokens... 99%");
+	const zero = promptProgressOf({ prompt_progress: { total: 200_000, processed: 0, cache: 0 } })!;
+	expect(promptProgressPercent(zero)).toBe(0);
+	expect(promptProgressVisible(zero)).toBe(false);
+	expect(promptProgressVisible(promptProgressOf({ prompt_progress: { total: 200_000, processed: 200_000, cache: 0 } })!)).toBe(false);
 });
 
 it("adds llama.cpp's return_progress field only for a host proven through /props, and never for ordinary providers", { timeout: 60_000 }, async () => {

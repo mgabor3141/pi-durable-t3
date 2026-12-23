@@ -56,7 +56,7 @@ import { ThreadNavigator } from "./thread-navigator.ts";
 import { memoryReport } from "./memory-report.ts";
 import { queuedCommand, QueuedCommands } from "./queued-commands.ts";
 import { PromptProcessing, type PromptProcessingStart } from "./prompt-processing.ts";
-import { type ProviderPromptProgress, isLlamaProviderEvent, promptProgressOf, promptProgressOutput, promptProgressTitle } from "./provider-progress.ts";
+import { type ProviderPromptProgress, isLlamaProviderEvent, promptProgressOf, promptProgressOutput, promptProgressTitle, promptProgressVisible } from "./provider-progress.ts";
 import { Automations } from "./automations.ts";
 import { PreviewThemes } from "./html-render.ts";
 import { HostPressureFeed } from "./host-pressure.ts";
@@ -726,7 +726,7 @@ export class Bridge {
 		if (!this.#waitingForFirstOutput(live)) return undefined;
 		const entry = this.#promptProcessing.get(conversationId);
 		const progress = entry?.progress;
-		if (entry === undefined || progress === undefined || progress.percent >= 1) return undefined;
+		if (entry === undefined || progress === undefined || !promptProgressVisible(progress)) return undefined;
 		return { startedAt: entry.startedAt, title: promptProgressTitle(progress), output: promptProgressOutput(progress) };
 	}
 
@@ -760,7 +760,8 @@ export class Bridge {
 		const entry = this.#promptProcessing.get(conversationId);
 		if (entry === undefined || entry.sessionId !== sessionId) return;
 		const progress = promptProgressOf(event);
-		if (progress === undefined) return;
+		// Ignore a 0% report: it arrives before upstream reports how many tokens need reading. A 100% report is kept so the row disappears.
+		if (progress === undefined || (!promptProgressVisible(progress) && progress.percent < 1)) return;
 		entry.progress = progress;
 		if (entry.refreshTimer === undefined) {
 			entry.refreshTimer = setTimeout(() => {

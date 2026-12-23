@@ -49,10 +49,19 @@ export function formatPromptTokens(count: number): string {
 	return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
+/** The percentage the row shows: rounded to a whole percent, capped at 99 while reading is not done. */
+export function promptProgressPercent(progress: ProviderPromptProgress): number {
+	return Math.min(99, Math.round(progress.percent * 100));
+}
+
+/** Whether upstream progress should show the row: not at 100%, and never 0% (llama.cpp sends an initial 0% report). */
+export function promptProgressVisible(progress: ProviderPromptProgress): boolean {
+	return progress.percent < 1 && promptProgressPercent(progress) > 0;
+}
+
 /** e.g. "Reading 200K tokens... 15%". Progress is not shown at 100% (reading is done). */
 export function promptProgressTitle(progress: ProviderPromptProgress): string {
-	const percent = Math.min(99, Math.round(progress.percent * 100));
-	return `Reading ${formatPromptTokens(progress.total)} tokens... ${percent}%`;
+	return `Reading ${formatPromptTokens(progress.total)} tokens... ${promptProgressPercent(progress)}%`;
 }
 
 /** Expanded-row detail: processed / total tokens, cached count and elapsed reading time. */
