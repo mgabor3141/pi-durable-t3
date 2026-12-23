@@ -83,6 +83,7 @@ const t3 = await attachT3(harness, {
 	stateDir,       // bridge state: t3-settings.json, auth.json, uploads/, pairing store
 	attachmentsDir, // optional: path in env where sent images and files live
 	pastedSecretFilesDir, // optional: path in env (ending secrets/files) for T3 0.1.17's composer-pasted secrets
+	dictation,      // optional: { endpoint, apiKey?, model?, name? } — offer this host as T3's dictation destination
 	workflowsDir,   // optional: path in env for automation manifests and codemode/bash steps
 	scratchDir,     // optional: path in env where "No project" threads run
 	listen,         // optional: { host, port }; default 127.0.0.1:3774

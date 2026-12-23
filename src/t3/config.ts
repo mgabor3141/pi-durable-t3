@@ -15,6 +15,7 @@ import type { Provenance } from "../thread-records.ts";
 import type { SectionChange } from "./prompt-updates.ts";
 import type { NotifyUser } from "./notify-user.ts";
 import type { ReadHostPressure } from "./host-pressure-config.ts";
+import type { DictationConfig } from "../dictation-config.ts";
 
 export type { TitleThread, TitleThreadRequest } from "./title-thread.ts";
 
@@ -33,6 +34,8 @@ interface FacetConfig {
 	readonly attachmentsDir?: string;
 	/** T3 0.1.17's composer-pasted secrets: owner-only files under `<dir>/<32 hex>`; absent: `pastedSecretFiles` is off. */
 	readonly pastedSecretFilesDir?: string;
+	/** T3's dictation destination: an OpenAI-compatible transcription endpoint to forward recordings to. */
+	readonly dictation?: DictationConfig;
 	/** The Scratch project's root, when the feature is on; `undefined` refuses `projects.ensureScratch`. */
 	readonly scratchDir: string | undefined;
 	readonly tokenTtlSeconds: number;

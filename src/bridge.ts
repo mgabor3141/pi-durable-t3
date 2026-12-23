@@ -25,6 +25,7 @@ import { ServerSettingsStore } from "./settings.ts";
 import { type Provenance, type ThreadOrigin, Threads } from "./threads.ts";
 import { AuthStore } from "./t3/auth.ts";
 import type { BridgeConfig } from "./t3/config.ts";
+import type { DictationConfig } from "./dictation-config.ts";
 import type { PreviewBrowserConfig } from "./t3/preview-config.ts";
 import type { HostRoute } from "./t3/host-route.ts";
 import type { HostCommand, HostCommandClient } from "./t3/host-command.ts";
@@ -105,6 +106,12 @@ type AttachT3Options = {
 	 * omitted: the host does not advertise `pastedSecretFiles`, and the composer offers no way to secure a key.
 	 */
 	readonly pastedSecretFilesDir?: string;
+	/**
+	 * T3 0.1.17's dictation destination: forward the microphone recording to an OpenAI-compatible transcription
+	 * endpoint (multipart `file` WAV, `model`, optional `language` and `prompt`; `apiKey` as Bearer). Absent: the host
+	 * is not offered as a dictation environment (`voiceTranscription` is not advertised).
+	 */
+	readonly dictation?: DictationConfig;
 	/**
 	 * Where automation manifests and codemode/bash steps live, an absolute path in `env`. Each automation is a folder
 	 * with `automation.json` (name, triggers, steps) and its script files. Absent: automations are off (the engine still
@@ -454,6 +461,15 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 	for (const route of options.routes ?? []) {
 		if (!/^\/host\/[A-Za-z0-9._~\/-]+$/.test(route.path)) throw new ConfigError(`a host route's path must be a plain path under /host/, not ${JSON.stringify(route.path)}`);
 	}
+	if (options.dictation !== undefined) {
+		let url: URL;
+		try {
+			url = new URL(options.dictation.endpoint);
+		} catch {
+			throw new ConfigError(`dictation.endpoint must be an http(s) URL, not ${JSON.stringify(options.dictation.endpoint)}`);
+		}
+		if (url.protocol !== "http:" && url.protocol !== "https:") throw new ConfigError(`dictation.endpoint must be an http(s) URL, not ${JSON.stringify(options.dictation.endpoint)}`);
+	}
 	const config: BridgeConfig = {
 		registry,
 		settings: ServerSettingsStore.open(options.stateDir),
@@ -466,6 +482,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		scratchDir: options.scratchDir,
 		...(options.attachmentsDir === undefined ? {} : { attachmentsDir: options.attachmentsDir }),
 		...(options.pastedSecretFilesDir === undefined ? {} : { pastedSecretFilesDir: options.pastedSecretFilesDir }),
+		...(options.dictation === undefined ? {} : { dictation: options.dictation }),
 		...(options.workflowsDir === undefined ? {} : { workflowsDir: options.workflowsDir }),
 		tokenTtlSeconds: options.tokenTtlSeconds ?? 90 * 86_400,
 		corsOrigins: options.corsOrigins ?? [DESKTOP_APP_ORIGIN],

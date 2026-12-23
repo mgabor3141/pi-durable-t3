@@ -15,6 +15,7 @@ import {
 	AuthMcpRegistrationError,
 	AuthMcpTokenError,
 	mcpClientScopes,
+	AuthOrchestrationOperateScope,
 	AuthOrchestrationReadScope,
 	AuthPreviewOperateScope,
 	AuthSessionId,
@@ -71,6 +72,8 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
+import type { DictationConfig } from "../dictation-config.ts";
+import { decodeSpeechPcmRequestRaw, dictationModels, dictationStatus, transcribeDictation } from "./dictation.ts";
 import type { PreviewSessions } from "./preview.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ProjectConflict, ProjectIdConflict } from "../registry.ts";
@@ -98,6 +101,8 @@ interface HttpApiDeps {
 	readonly scheduledTasks: ScheduledTasks;
 	/** T3 0.1.17's `/api/preview/open` (terminal browser links); undefined when this host has no preview. */
 	readonly preview?: PreviewSessions;
+	/** T3's dictation destination; undefined when the host is not offered as one. */
+	readonly dictation?: DictationConfig;
 }
 
 /** The web app's page that asks the user to approve an MCP client. */
@@ -550,19 +555,31 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handleRaw("liveActivityPreference", () => unsupported("connect.liveActivityPreference"))
 			.handleRaw("t3MintCredential", () => unsupported("connect.t3MintCredential")),
 	);
-	// Voice input (T3 0.1.9): transcription on this machine or through a cloud key. The descriptor advertises neither
-	// `voiceTranscription` nor `cloudVoiceTranscription`, so T3 does not offer this environment as where audio goes
-	// (its composer shows the microphone all the same, to set one up); the endpoints answer 404.
+	// Voice input (T3 0.1.9): only transcription is supported, forwarding to a configured OpenAI-compatible endpoint.
+	// The descriptor advertises `voiceTranscription`/`voicePcm16` only when `dictation` is configured; cloud speech,
+	// local model management, streaming and transcript post-processing answer 404.
 	const voice = HttpApiBuilder.group(EnvironmentHttpApi, "voice", (handlers) =>
 		handlers
 			.handleRaw("cloudKeys", () => unsupported("voice.cloudKeys"))
 			.handleRaw("setCloudKey", () => unsupported("voice.setCloudKey"))
 			.handleRaw("cloudModels", () => unsupported("voice.cloudModels"))
 			.handleRaw("transcribeCloud", () => unsupported("voice.transcribeCloud"))
-			.handleRaw("status", () => unsupported("voice.status"))
+			.handle("status", () =>
+				Effect.gen(function* () {
+					yield* requireScope(AuthOrchestrationOperateScope);
+					return deps.dictation === undefined
+						? { supported: false as const, reason: "Dictation is not configured on this host." }
+						: dictationStatus(deps.dictation);
+				}),
+			)
 			.handleRaw("prepareModel", () => unsupported("voice.prepareModel"))
 			.handleRaw("unloadModel", () => unsupported("voice.unloadModel"))
-			.handleRaw("models", () => unsupported("voice.models"))
+			.handle("models", () =>
+				Effect.gen(function* () {
+					yield* requireScope(AuthOrchestrationOperateScope);
+					return deps.dictation === undefined ? { models: [] } : dictationModels(deps.dictation);
+				}),
+			)
 			.handleRaw("downloadModel", () => unsupported("voice.downloadModel"))
 			.handleRaw("selectModel", () => unsupported("voice.selectModel"))
 			.handleRaw("cancelModelDownload", () => unsupported("voice.cancelModelDownload"))
@@ -570,7 +587,24 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 			.handleRaw("linkModels", () => unsupported("voice.linkModels"))
 			.handleRaw("updateAcceleration", () => unsupported("voice.updateAcceleration"))
 			.handleRaw("updateModelUnloadTimeout", () => unsupported("voice.updateModelUnloadTimeout"))
-			.handleRaw("transcribe", () => unsupported("voice.transcribe"))
+			.handle("transcribe", ({ payload }) =>
+				Effect.gen(function* () {
+					yield* requireScope(AuthOrchestrationOperateScope);
+					const config = deps.dictation;
+					if (config === undefined) return yield* invalidRequest("speech_unavailable");
+					try {
+						// Validate before calling upstream, so malformed audio is T3's invalid_audio rather than a bad request there.
+						decodeSpeechPcmRequestRaw(payload);
+					} catch {
+						return yield* invalidRequest("invalid_audio");
+					}
+					const text = yield* Effect.tryPromise({
+						try: () => transcribeDictation(config, payload),
+						catch: (error) => error,
+					}).pipe(Effect.catch((error) => internal("internal_error", error)));
+					return { text };
+				}),
+			)
 			.handleRaw("postProcess", () => unsupported("voice.postProcess"))
 			.handleRaw("synthesisModels", () => unsupported("voice.synthesisModels"))
 			.handleRaw("startSynthesis", () => unsupported("voice.startSynthesis"))
@@ -668,8 +702,17 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 
 	return HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
 		Layer.provide([metadata, authGroup, orchestration, projects, pullRequests, mcpOAuth, voice, connect, webhooks, peerLink, previewGroup]),
-		// T3 caps the size of an audio upload with this middleware. No audio is read here, so it passes requests on.
-		Layer.provide(Layer.succeed(EnvironmentVoiceBodyLimit, (httpEffect) => httpEffect)),
+		// T3 caps audio uploads at 1 GiB. The voice middleware raises the body limit for the transcription routes.
+		Layer.provide(
+			Layer.succeed(EnvironmentVoiceBodyLimit, (httpEffect) =>
+				Effect.gen(function* () {
+					const request = yield* HttpServerRequest.HttpServerRequest;
+					const length = Number(request.headers["content-length"] ?? "0");
+					if (Number.isFinite(length) && length > MAX_VOICE_BODY_BYTES) return yield* invalidRequest("invalid_audio");
+					return yield* httpEffect.pipe(Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_VOICE_BODY_BYTES)));
+				}),
+			),
+		),
 		Layer.provide(authenticatedAuth),
 		Layer.provide(layerApiBodyLimit),
 	);
@@ -677,6 +720,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 
 // The default body limit for API routes. Routes that take more set their own limit.
 export const API_MAX_BODY_BYTES = 1024 * 1024;
+const MAX_VOICE_BODY_BYTES = 1024 * 1024 * 1024;
 const layerApiBodyLimit = HttpRouter.middleware(Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(API_MAX_BODY_BYTES))).layer;
 
 /** A refusal of the mutation itself (T3's `ProjectNotFoundError`, `ProjectConflictError`, `ProjectNotEmptyError`). */

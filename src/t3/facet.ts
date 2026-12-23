@@ -134,7 +134,7 @@ export function startFacet(deps: {
 	orchestration.start();
 	const files = new WorkspaceFiles({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots() });
 	const assets = new WorkspaceAssets({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots(), signer: auth, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index), threadFolder: (threadId) => bridge.threadFolder(threadId) });
-	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, automations: bridge.automations, files, preview, secretRequests, userNotifications })) as Effect.Effect<never>);
+	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, automations: bridge.automations, files, preview, ...(config.dictation === undefined ? {} : { dictation: config.dictation }), secretRequests, userNotifications })) as Effect.Effect<never>);
 	let closing = false;
 	// Armed only after `ready` (a bind failure rejects `ready` instead): a server that stops serving is the integrator's
 	// call, never the library's.

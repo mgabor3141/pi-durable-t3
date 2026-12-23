@@ -56,6 +56,7 @@ import { WEBHOOK_MAX_BODY_BYTES } from "./task-webhooks.ts";
 import { CurrentAuthSession } from "./session-context.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import type { PreviewSessions } from "./preview.ts";
+import type { DictationConfig } from "../dictation-config.ts";
 import { makePreviewStreamHandler } from "./preview-http.ts";
 import { McpOAuth } from "./mcp-oauth.ts";
 import { messageOf } from "../host-errors.ts";
@@ -108,7 +109,7 @@ export const SERVER_VERSION = "0.1.17";
 // biome-ignore lint/suspicious/noExplicitAny: wire values
 type Any = any;
 
-function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSessions | undefined, attachments: Attachments | undefined): () => ExecutionEnvironmentDescriptor {
+function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSessions | undefined, attachments: Attachments | undefined, dictation: DictationConfig | undefined): () => ExecutionEnvironmentDescriptor {
 	const os = platform() === "darwin" ? "darwin" : platform() === "linux" ? "linux" : platform() === "win32" ? "windows" : "unknown";
 	const cpu = arch() === "arm64" ? "arm64" : arch() === "x64" ? "x64" : "other";
 	return (): ExecutionEnvironmentDescriptor => ({
@@ -151,6 +152,8 @@ function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSession
 				threadWorkspaceMoves: true,
 				// Attachments only where they can be kept (`attachT3`'s `attachmentsDir`).
 				...(attachments === undefined ? {} : { attachmentUploads: true, fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES } }),
+				// Dictation: T3 offers this environment as a transcription destination only when one is configured.
+				...(dictation === undefined ? {} : { voiceTranscription: true, voicePcm16: true }),
 			},
 		});
 }
@@ -286,11 +289,12 @@ export function makeServerLayer(deps: {
 	automations: Automations;
 	files: WorkspaceFiles;
 	preview: PreviewSessions | undefined;
+	dictation?: DictationConfig;
 	secretRequests: SecretRequests;
 	userNotifications: UserNotifications | undefined;
 }) {
-	const { bridge, auth, log, httpServer, attachments, assets, preview, userNotifications } = deps;
-	const descriptor = makeDescriptor(bridge, auth, preview, attachments);
+	const { bridge, auth, log, httpServer, attachments, assets, preview, dictation, userNotifications } = deps;
+	const descriptor = makeDescriptor(bridge, auth, preview, attachments, dictation);
 	const rpcLayer = makeRpcLayer({ bridge, files: deps.files, catalog: deps.catalog, descriptor, authDescriptor, auth, log, attachments, assets, scheduledTasks: deps.scheduledTasks, preview, secretRequests: deps.secretRequests, userNotifications });
 	const pairingLimit = new PairingRateLimit();
 	// The built web app, when configured. A host that serves none says so to a browser that asks for a page: its own
@@ -365,6 +369,7 @@ export function makeServerLayer(deps: {
 		sessionCookie: sessionCookieHeader,
 		sessionCookieName: SESSION_COOKIE_NAME,
 		preview,
+		...(dictation === undefined ? {} : { dictation }),
 	});
 
 	// T3's orchestrator MCP server over this host's threads (`mcp.ts`).
