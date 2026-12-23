@@ -308,7 +308,7 @@ export type T3Attachment = {
 	 * it on the terminal response (`afterResponse`). The bridge watches raw provider stream events and projects a quiet
 	 * `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run only once upstream reports real prompt
 	 * reading progress (`llama.cpp` `prompt_progress`, requested with `return_progress` for proven hosts); a 0% report
-	 * shows nothing, and the row appears only 2 seconds after the first nonzero report, so a short read never flashes. A
+	 * shows nothing, and the row appears only 5 seconds after the first nonzero report, so a short read never flashes. A
 	 * request with no progress report shows no row, so there is no local timing guess. The progress is in memory only: a restart
 	 * forgets it, and the next request records anew.
 	 */

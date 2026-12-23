@@ -186,7 +186,7 @@ const STOP_ADMIT_MS = 1_000;
 /** How often the memory log is written (`Bridge.memory`); it is also written when a client disconnects. */
 const MEMORY_LOG_MS = 30 * 60_000;
 /** The prompt-reading row appears this long after the first nonzero upstream progress, so a short read never flashes. */
-const PROMPT_PROGRESS_SHOW_DELAY_MS = 2_000;
+const PROMPT_PROGRESS_SHOW_DELAY_MS = 5_000;
 
 /** In-memory prompt-processing record for one conversation's provider request. */
 type PromptProcessingEntry = {

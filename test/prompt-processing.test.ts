@@ -78,19 +78,19 @@ it("shows nothing while a request waits without upstream progress, even long aft
 	setProgress([
 		{ delay: 80, value: { total: 200_000, cache: 0, processed: 0, time_ms: 0 } },
 		{ delay: 180, value: { total: 200_000, cache: 0, processed: 30_000, time_ms: 1_200 } },
-		// After the 2 s delay from the first nonzero report, so the row appears at 15% before this update.
-		{ delay: 2_500, value: { total: 200_000, cache: 0, processed: 90_000, time_ms: 3_600 } },
+		// After the 5 s delay from the first nonzero report, so the row appears at 15% before this update.
+		{ delay: 6_000, value: { total: 200_000, cache: 0, processed: 90_000, time_ms: 3_600 } },
 	]);
 	const held = gated("done");
 	f.model.respond(held.step);
 	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "go", mode: "start" });
 	const running = (await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "running") ? projection : undefined), 10_000))!;
 	await startRequest();
-	// Before the first progress event, after the initial 0%, and during the 2 s delay after the first nonzero report, no row.
-	await new Promise((resolve) => setTimeout(resolve, 500));
+	// Before the first progress event, after the initial 0%, and during the 5 s delay after the first nonzero report, no row.
+	await new Promise((resolve) => setTimeout(resolve, 3_000));
 	expect((await bridge.projection("t")).projection.turnItems as unknown as Item[]).not.toContainEqual(expect.objectContaining({ toolName: "prompt_processing" }));
 
-	const fifteen = (await bridge.waitFor("t", (projection) => (projection.turnItems.find((item) => item.type === "dynamic_tool" && item.toolName === "prompt_processing" && item.title === "Reading 200K tokens... 15%") ? projection : undefined), 5_000))!;
+	const fifteen = (await bridge.waitFor("t", (projection) => (projection.turnItems.find((item) => item.type === "dynamic_tool" && item.toolName === "prompt_processing" && item.title === "Reading 200K tokens... 15%") ? projection : undefined), 8_000))!;
 	const firstRow = (fifteen.turnItems as unknown as Item[]).find((item) => item.toolName === "prompt_processing")!;
 	expect(firstRow).toMatchObject({ title: "Reading 200K tokens... 15%", status: "completed" });
 	expect(firstRow.output).toBe("30K of 200K tokens read · 1.2s");
