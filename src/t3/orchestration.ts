@@ -996,6 +996,7 @@ export class Orchestration {
 		// T3 steers a notice only for tasks that wake their parent while it works, and never into a compaction.
 		const steer = takesSteer(projection) && items.every((item) => item.request.wake !== "settled_only");
 		const single = items.length === 1 ? items[0]!.child : undefined;
+		const origin = single === undefined ? { kind: "agent" as const, key: "thread:multiple", id: "multiple", name: `${items.length} threads` } : undefined;
 		await this.#bridge.sendMessage({
 			threadId: caller,
 			commandId: `notify-${messageId}`,
@@ -1003,6 +1004,7 @@ export class Orchestration {
 			text,
 			mode: steer ? "steer" : "queue",
 			provenance: { createdBy: "agent", creationSource: "server", ...(single === undefined ? {} : { senderThreadId: single }) },
+			...(origin === undefined ? {} : { origin }),
 			automatic: true,
 		});
 		this.#log.info("thread reports delivered", { to: caller, from: items.map((item) => item.child), verdicts: items.map((item) => item.report.verdict), steer });

@@ -3,6 +3,7 @@
 // without holding a process, and restart recovery resumes at the last checkpoint. Model wakeups go through the bridge's
 // ordinary launch/message path; an awaited wake watches the thread from outside the task and is delivered back as a
 // pi-durable signal.
+import type { MessageOrigin } from "./message-origin.ts";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -1161,6 +1162,7 @@ export class Automations {
 	async #dispatchWake(input: { readonly runId: string; readonly definition: LoadedAutomation; readonly checkpoint: AutomationCheckpoint; readonly wake: NonNullable<StepResult["wake"]> }): Promise<{ readonly threadId: string; readonly messageId: string }> {
 		const { runId, definition, checkpoint, wake } = input;
 		await this.#bridge.loaded();
+		const origin: MessageOrigin = { kind: "automation", key: `automation:${definition.name}`, id: definition.name, name: definition.name };
 		// Every run has its own message, command and new-thread identity; a second run of the same automation must not
 		// collide with the first run's durable message dedupe or wake watcher.
 		const base = `${runId}:${definition.name}:${checkpoint.step}:${checkpoint.occurrence}`;
@@ -1174,6 +1176,7 @@ export class Automations {
 				text: wake.prompt,
 				mode: wake.mode ?? "queue",
 				provenance: PROVENANCE,
+				origin,
 				automatic: true,
 			});
 			return { threadId: wake.threadId, messageId };
@@ -1197,6 +1200,7 @@ export class Automations {
 			workspaceStrategy: { type: "root" },
 			initialMessage: { messageId, text: wake.prompt },
 			provenance: PROVENANCE,
+			origin,
 			reuseExistingThread: existing !== undefined && existing.projectId === project.project.id && existing.createdBy === "agent",
 		});
 		return { threadId: launched, messageId };

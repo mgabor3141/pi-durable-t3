@@ -224,10 +224,12 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   a client, never for one an agent, an outside MCP client or a scheduled task sent, so a command may do what only the
   user should. `run` gets the paired `client` (`HostCommandClient`: its auth session id and label when known). A name
   this host answers itself is refused.
-- `messagePrefix` (an `attachT3` option): a hidden text block the model reads before a person's message text, first in
-  the user message's content. It is called at send time with the message's `provenance`, the paired `client`
-  (`HostCommandClient`), the client `messageId` and `at` (epoch ms), so a prefix is fixed when sent and a later rename
-  does not rewrite old messages. Its answer `undefined` writes no prefix. T3 still shows only what the person typed.
+- `messagePrefix` (an `attachT3` option): a hidden text block the model reads before a message's text, first in the
+  user message's content. It is called at send time for person, agent, automation, task and automatic messages with the
+  message's `provenance`, the paired `client` (`HostCommandClient`, when a person sent it), the non-person `origin`
+  (`MessageOrigin`: kind, configuration key, runtime id and default name), `automatic`, the client `messageId` and `at`
+  (epoch ms), so a prefix is fixed when sent and a later rename does not rewrite old messages. An integrator prefix
+  replaces T3's sender note. Its answer `undefined` writes no prefix; T3 still shows only what the person typed.
 - `promptUpdateTitle` (an `attachT3` option): your words for a change of the system prompt while a thread goes on,
   given the sections that differ (`PromptSectionChange`); T3 shows it as a quiet row in the run.
 - `postedText` (an `attachT3` option): your rewrite of every text the host posts into a thread on an agent's behalf (a

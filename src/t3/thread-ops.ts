@@ -56,6 +56,7 @@ import type {
 	ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
 import type { Logger } from "./logging.ts";
+import type { MessageOrigin } from "./message-origin.ts";
 import { isSnoozed } from "./sidebar.ts";
 import { withoutWebhookSigningSecret } from "./thread-log.ts";
 
@@ -65,7 +66,7 @@ import { withoutWebhookSigningSecret } from "./thread-log.ts";
 export type Caller = {
 	readonly threadId?: string;
 	readonly webOrigin?: string;
-	readonly client?: { readonly sessionId: string; readonly access: AuthMcpClientAccess; readonly narrowedTo?: ClientModes };
+	readonly client?: { readonly sessionId: string; readonly label?: string; readonly access: AuthMcpClientAccess; readonly narrowedTo?: ClientModes };
 };
 
 /** A runtime and an interaction mode together (T3's `ClientModes`). */
@@ -656,6 +657,15 @@ export class ThreadOps {
 		});
 		if (!sent) {
 			try {
+				const origin: MessageOrigin | undefined =
+					caller.threadId === undefined && caller.client !== undefined
+						? {
+								kind: "agent",
+								key: `mcp-client:${caller.client.sessionId}`,
+								...(caller.client.label === undefined ? {} : { aliases: [`mcp:${caller.client.label}`], name: caller.client.label }),
+								id: caller.client.sessionId,
+							}
+						: undefined;
 				await this.#bridge.sendFromOutside({
 					threadId: input.threadId,
 					commandId,
@@ -664,6 +674,7 @@ export class ThreadOps {
 					mode: mode === "auto" ? (running === undefined ? "start" : agentQueued ? "queue" : "steer") : mode === "queue" ? (running === undefined ? "start" : "queue") : mode,
 					// T3 names the calling thread as the sender (`senderThreadId`), which the message shows and the model is told.
 					provenance: { createdBy: "agent", creationSource: "mcp", ...(caller.threadId === undefined ? {} : { senderThreadId: caller.threadId }) },
+					...(origin === undefined ? {} : { origin }),
 				});
 			} catch (error) {
 				fail(error instanceof CommandError ? "thread_not_sendable" : "orchestration_error", `Unable to send to thread ${input.threadId}: ${(error as Error).message}`);

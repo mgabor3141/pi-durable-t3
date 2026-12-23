@@ -6,9 +6,11 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { expect, it, onTestFinished } from "vitest";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
+import { Bridge } from "../src/t3/bridge.ts";
+import type { MessageOrigin } from "../src/t3/message-origin.ts";
 import type { HostCommandClient } from "../src/t3/host-command.ts";
 import { connectWs, exitValue, pair, waitListening } from "./ws-rpc.ts";
-import { makeThreads } from "./threads-harness.ts";
+import { bridgeConfig, createNamed, makeThreads, quietLog } from "./threads-harness.ts";
 import { sleep } from "./wait.ts";
 
 const PORT = 5791;
@@ -108,4 +110,63 @@ it("passes the paired client to messagePrefix and HostCommand.run", { timeout: 9
 		hidden: true,
 	});
 	expect(projection!.messages.find((message) => message.role === "user" && message.text === "hello")).toBeDefined();
+});
+
+it("calls messagePrefix for automatic and non-person messages with their origin", { timeout: 60_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const create = createNamed(f.threads, f.harness, f.model);
+	await create({ threadId: "parent", projectId: "p", title: "Parent" });
+	await create({ threadId: "child", projectId: "p", title: "Child thread" });
+	const scratch = join(f.root, "t3-state");
+	const calls: { origin: MessageOrigin | undefined; automatic: boolean; client: unknown }[] = [];
+	const bridge = new Bridge(
+		bridgeConfig({
+			stateDir: scratch,
+			registry: f.registry,
+			messagePrefix({ origin, automatic, client }) {
+				calls.push({ origin, automatic, client });
+				return origin === undefined
+					? undefined
+					: `<sender kind="${origin.kind}" id="${origin.id}"${origin.name === undefined ? "" : ` name="${origin.name}"`} at="2026-01-01T00:00:00Z"/>`;
+			},
+		}),
+		quietLog,
+		f.threads,
+		f.model.models,
+	);
+	bridge.start();
+	onTestFinished(() => bridge.close());
+	await bridge.loaded();
+	f.model.respond(fauxAssistantMessage("from a child"), fauxAssistantMessage("from automation"));
+	// A child's automatic report: the bridge derives the thread origin from provenance.senderThreadId.
+	await bridge.sendMessage({
+		threadId: "parent",
+		commandId: "child-report",
+		messageId: "n-report",
+		text: "child report",
+		mode: "queue",
+		provenance: { createdBy: "agent", creationSource: "server", senderThreadId: "child" },
+		automatic: true,
+	});
+	expect(calls[0]).toEqual({
+		origin: { kind: "agent", key: "thread:child", id: "child", name: "Child thread" },
+		automatic: true,
+		client: undefined,
+	});
+	// An automation wake: its explicit origin reaches the prefix even though it is automatic.
+	await bridge.sendMessage({
+		threadId: "parent",
+		commandId: "automation-wake",
+		messageId: "automation-message",
+		text: "nightly prompt",
+		mode: "queue",
+		provenance: { createdBy: "agent", creationSource: "server" },
+		origin: { kind: "automation", key: "automation:nightly-check", id: "nightly-check", name: "Nightly check" },
+		automatic: true,
+	});
+	expect(calls[1]).toEqual({
+		origin: { kind: "automation", key: "automation:nightly-check", id: "nightly-check", name: "Nightly check" },
+		automatic: true,
+		client: undefined,
+	});
 });

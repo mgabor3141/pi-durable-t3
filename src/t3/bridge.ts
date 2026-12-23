@@ -49,6 +49,7 @@ import type { AgentSearchFilter } from "./agent-search.ts";
 import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { HostError, messageOf } from "../host-errors.ts";
 import type { HostCommandClient } from "./host-command.ts";
+import type { MessageOrigin } from "./message-origin.ts";
 import { undoTarget } from "./undo.ts";
 
 import { CommandError, ThreadIdTakenError, ThreadLaunchRefusedError } from "./errors.ts";
@@ -1570,6 +1571,8 @@ export class Bridge {
 		provenance?: Provenance;
 		/** The paired client that launched it, when a person did in T3. */
 		client?: HostCommandClient;
+		/** Who launched it, when no person did (an automation, a task). */
+		origin?: MessageOrigin;
 		/** T3 0.1.14: launch into the existing empty thread `threadId` instead of making one. */
 		reuseExistingThread?: boolean | undefined;
 	}): Promise<string> {
@@ -1643,6 +1646,7 @@ export class Bridge {
 					mode: "start",
 					provenance,
 					...(input.client === undefined ? {} : { client: input.client }),
+					...(input.origin === undefined ? {} : { origin: input.origin }),
 					...(input.generateTitle === true && input.title !== undefined && input.title.trim() !== "" ? { titleSeed: input.title.trim() } : {}),
 					...(message.attachments === undefined ? {} : { attachments: message.attachments }),
 					...(message.context === undefined ? {} : { context: message.context }),
@@ -1770,6 +1774,21 @@ export class Bridge {
 		return this.config.postedText?.(text) ?? text;
 	}
 
+	/** The non-person origin of a message the caller did not name explicitly: another thread, or a scheduled task. */
+	#messageOrigin(provenance: Provenance, scheduledTaskId: string | undefined): MessageOrigin | undefined {
+		if (provenance.senderThreadId !== undefined) {
+			const title = this.#thread(provenance.senderThreadId)?.title?.trim();
+			return {
+				kind: "agent",
+				key: `thread:${provenance.senderThreadId}`,
+				id: provenance.senderThreadId,
+				...(title === undefined || title === "" ? {} : { name: title }),
+			};
+		}
+		if (scheduledTaskId !== undefined) return { kind: "task", key: `task:${scheduledTaskId}`, id: scheduledTaskId };
+		return undefined;
+	}
+
 	async sendMessage(input: {
 		threadId: string;
 		commandId: string;
@@ -1784,6 +1803,8 @@ export class Bridge {
 		provenance?: Provenance;
 		/** The paired client that sent it, when a person typed it in T3. */
 		client?: HostCommandClient;
+		/** Who sent it, when no person did (another thread's agent, an MCP agent, an automation, a task). */
+		origin?: MessageOrigin;
 		/** Add it without starting a turn (`mode: "notify"`): the next turn sees it. */
 		note?: boolean;
 		/** Sent by the host on its own (a child's report), not by someone: it does not end a snooze (T3's automatic wake). */
@@ -1855,21 +1876,28 @@ export class Bridge {
 							this.#log.warn("pending context could not be built; it waits for the next message", { threadId: input.threadId, error: String(error) });
 							return undefined;
 						});
-			// Who sent it, when no person did. A child's report gets none, as in T3: its wake notices name no sender.
-			const note = input.automatic === true ? undefined : senderNote(input.provenance ?? USER_WEB, input.messageId, input.text);
-			const prefix = input.automatic === true ? undefined : this.config.messagePrefix?.({
-				provenance: input.provenance ?? USER_WEB,
+			const provenance = input.provenance ?? USER_WEB;
+			const scheduledTaskId = SCHEDULED_MESSAGE_ID.exec(input.messageId)?.[1];
+			const origin = input.origin ?? this.#messageOrigin(provenance, scheduledTaskId);
+			const prefix = this.config.messagePrefix?.({
+				provenance,
 				...(input.client === undefined ? {} : { client: input.client }),
+				...(origin === undefined ? {} : { origin }),
+				automatic: input.automatic === true,
 				messageId: input.messageId,
 				at: Date.now(),
 			});
-			const sender: StopBy = { by: (input.provenance ?? USER_WEB).createdBy === "user" ? "user" : "agent" };
+			// Who sent it, when no person did: T3's sender note, unless the integrator's prefix replaces it; a scheduled
+			// task still keeps the silent-finish note.
+			const note = input.automatic === true || prefix !== undefined ? undefined : senderNote(provenance, input.messageId, input.text);
+			const silent = prefix !== undefined && input.automatic !== true && scheduledTaskId !== undefined ? ({ type: "text" as const, text: SILENT_NOTE, hidden: true } as ContentBlock) : undefined;
+			const sender: StopBy = { by: provenance.createdBy === "user" ? "user" : "agent" };
 			// T3 commits a command's receipt with its message, so a command sent again is answered from its receipt
 			// (`dispatchCommandWithReceipt`). Here the receipt is written after the message (`receipted`): a restart sent
 			// again by a client after a host died between the two finds its message admitted, and the run that works is the
 			// one it started. It is not stopped; the submission below admits nothing new.
 			const restarts = input.mode === "restart" && busy && !(await this.#store.queue.admitted(head, input.commandId));
-			const promptBlocks: ContentBlock[] = [...(note === undefined ? [] : [note]), ...(transfer?.block === undefined ? [] : [transfer.block]), ...(attachmentBlocks ?? [])];
+			const promptBlocks: ContentBlock[] = [...(note === undefined ? [] : [note]), ...(silent === undefined ? [] : [silent]), ...(transfer?.block === undefined ? [] : [transfer.block]), ...(attachmentBlocks ?? [])];
 			const request = {
 				threadId: input.threadId,
 				conversationId: head,

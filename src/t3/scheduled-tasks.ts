@@ -14,6 +14,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { Bridge } from "./bridge.ts";
+import type { MessageOrigin } from "./message-origin.ts";
 import type { Provenance } from "../threads.ts";
 import type { Logger } from "./logging.ts";
 import { currentFixedTimeSlot, isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./schedule.ts";
@@ -50,10 +51,10 @@ export type ScheduledRunOutcome = { readonly status: "completed" | "steered" | k
 /** The two dispatch paths a run takes (T3's `threadLaunch.launch` and `threadManagement.sendToThread(mode: "queue")`). */
 export interface ScheduledTaskDispatch {
 	/** Resolves with the new thread's id (a test's dispatch may resolve with nothing). */
-	launch(input: { commandId: string; messageId: string; projectId: string; title: string; text: string; modelSelection: Task["modelSelection"]; provenance: Provenance }): Promise<string | void>;
+	launch(input: { commandId: string; messageId: string; projectId: string; title: string; text: string; modelSelection: Task["modelSelection"]; provenance: Provenance; origin?: MessageOrigin }): Promise<string | void>;
 	/** T3 passes no model to a bound run: it follows the thread's current selection (ScheduledTaskService). `mode`
 	 * `auto` steers a running turn when one exists, else starts a turn (`ScheduledTaskService`'s `sendMode`). */
-	queue(input: { commandId: string; messageId: string; projectId: string; threadId: string; text: string; provenance: Provenance; mode?: Task["sendMode"] }): Promise<void>;
+	queue(input: { commandId: string; messageId: string; projectId: string; threadId: string; text: string; provenance: Provenance; mode?: Task["sendMode"]; origin?: MessageOrigin }): Promise<void>;
 	/** T3's `checkGate` project folder (a thread's worktree, else the project root). */
 	projectRoot(projectId: string): string | undefined;
 	/** A thread's own worktree folder, when it has one (a Scratch thread's folder). */
@@ -443,16 +444,17 @@ export class ScheduledTasks {
 			let lastRunError: string | null = null;
 			let threadId: string | null = null;
 			try {
+				const origin: MessageOrigin = { kind: "task", key: `task:${active.id}`, id: active.id, name: active.title };
 				if (active.threadId === null) {
 					const fallback = this.#fallbackModel(active);
 					if (fallback !== undefined) this.#log?.warn("scheduled task's model is not in the catalog: this run uses the project's default model", { taskId: active.id, model: active.modelSelection.model, fallback: fallback.model });
 					// A run carries the task's provenance, as T3's `ScheduledTaskService` dispatches it.
-					const launched = await this.#dispatch.launch({ commandId, messageId, projectId: active.projectId, title: active.title, text: prompt, modelSelection: fallback ?? active.modelSelection, provenance: { createdBy: active.createdBy, creationSource: active.creationSource } });
+					const launched = await this.#dispatch.launch({ commandId, messageId, projectId: active.projectId, title: active.title, text: prompt, modelSelection: fallback ?? active.modelSelection, provenance: { createdBy: active.createdBy, creationSource: active.creationSource }, origin });
 					threadId = typeof launched === "string" ? launched : null;
 					// A one-thread task keeps the thread its first run made (T3's `bindThread`).
 					if (threadId !== null && scheduledTaskThreadMode(active) !== "new_thread") await this.#bindThread(active, threadId);
 				} else {
-					await this.#dispatch.queue({ commandId, messageId, projectId: active.projectId, threadId: active.threadId, text: prompt, provenance: { createdBy: active.createdBy, creationSource: active.creationSource }, ...(active.sendMode === "auto" ? { mode: "auto" as const } : {}) });
+					await this.#dispatch.queue({ commandId, messageId, projectId: active.projectId, threadId: active.threadId, text: prompt, provenance: { createdBy: active.createdBy, creationSource: active.creationSource }, origin, ...(active.sendMode === "auto" ? { mode: "auto" as const } : {}) });
 					threadId = active.threadId;
 				}
 			} catch (error) {
@@ -821,6 +823,7 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 				workspaceStrategy: { type: "root" },
 				initialMessage: { messageId: input.messageId, text: input.text },
 				provenance: input.provenance,
+				...(input.origin === undefined ? {} : { origin: input.origin }),
 			}),
 		queue: async (input) => {
 			// T3's sendToThread refuses a thread that is gone or belongs to another project; at boot, once the list is in.
@@ -828,7 +831,7 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			if (bridge.threadProjectId(input.threadId) !== input.projectId) throw new Error(`Thread ${input.threadId} was not found in project ${input.projectId}.`);
 			// The commandId is the message's request id: pi-durable queues a retried run's message once. `auto` steers a
 			// running turn (the bridge's steer-or-start path), else starts one.
-			await bridge.sendMessage({ threadId: input.threadId, commandId: input.commandId, messageId: input.messageId, text: input.text, mode: input.mode === "auto" ? "steer" : "queue", provenance: input.provenance });
+			await bridge.sendMessage({ threadId: input.threadId, commandId: input.commandId, messageId: input.messageId, text: input.text, mode: input.mode === "auto" ? "steer" : "queue", provenance: input.provenance, ...(input.origin === undefined ? {} : { origin: input.origin }) });
 		},
 		projectRoot: (projectId) => bridge.config.registry.list().find((project) => project.id === projectId)?.cwd,
 		threadCwd: (threadId) => (bridge.hasThread(threadId) ? (bridge.threadShell(threadId).worktreePath ?? undefined) : undefined),

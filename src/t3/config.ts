@@ -10,6 +10,7 @@ import type { PreviewBrowserConfig } from "./preview-config.ts";
 import type { RpcLog } from "./logging.ts";
 import type { HostRoute } from "./host-route.ts";
 import type { HostCommand, HostCommandClient } from "./host-command.ts";
+import type { MessageOrigin } from "./message-origin.ts";
 import type { Provenance } from "../thread-records.ts";
 import type { SectionChange } from "./prompt-updates.ts";
 import type { NotifyUser } from "./notify-user.ts";
@@ -54,10 +55,12 @@ interface FacetConfig {
 	readonly routes?: readonly HostRoute[];
 	/** Slash commands of the integrator's own (`HostCommand`). */
 	readonly commands?: readonly HostCommand[];
-	/** A hidden block the model reads before a person's message text, first in its content: the integrator's sender block. */
+	/** A hidden block the model reads before a message's text, first in its content: the integrator's sender block. */
 	readonly messagePrefix?: (input: {
 		readonly provenance: Provenance;
 		readonly client?: HostCommandClient;
+		readonly origin?: MessageOrigin;
+		readonly automatic: boolean;
 		readonly messageId?: string;
 		readonly at: number;
 	}) => string | undefined;

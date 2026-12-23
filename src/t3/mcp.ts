@@ -33,7 +33,7 @@ import type { Caller, ClientModes, ThreadOps } from "./thread-ops.ts";
 /** The MCP client a request to `/mcp` authenticated as (provided per request by the auth middleware). */
 class McpSession extends Context.Service<
 	McpSession,
-	{ readonly sessionId: string; readonly scopes: readonly string[]; readonly access: AuthMcpClientAccess; readonly narrowedTo: ClientModes | undefined; readonly webOrigin: string | undefined }
+	{ readonly sessionId: string; readonly label?: string; readonly scopes: readonly string[]; readonly access: AuthMcpClientAccess; readonly narrowedTo: ClientModes | undefined; readonly webOrigin: string | undefined }
 >()("pi-durable-t3/McpSession") {}
 
 /** The protocols `/mcp` speaks: T3's, in T3's order. */
@@ -176,7 +176,7 @@ export function makeMcpLayer(deps: McpDeps) {
 				}
 				if (!session.scopes.includes(scope)) return yield* Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: `This client lacks the ${scope} scope ${name} needs.` }));
 				if (elsewhere) return yield* Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "This environment cannot reach linked environments." }));
-				const caller: Caller = { client: { sessionId: session.sessionId, access: session.access, ...(session.narrowedTo === undefined ? {} : { narrowedTo: session.narrowedTo }) }, ...(session.webOrigin === undefined ? {} : { webOrigin: session.webOrigin }) };
+				const caller: Caller = { client: { sessionId: session.sessionId, ...(session.label === undefined ? {} : { label: session.label }), access: session.access, ...(session.narrowedTo === undefined ? {} : { narrowedTo: session.narrowedTo }) }, ...(session.webOrigin === undefined ? {} : { webOrigin: session.webOrigin }) };
 				return yield* Effect.tryPromise({
 					try: async () => run(caller, input),
 					catch: (error) => (error instanceof OrchestratorMcpFailure ? error : new OrchestratorMcpFailure({ code: "orchestration_error", message: (error as Error).message || String(error) })),
@@ -251,7 +251,7 @@ export function makeMcpLayer(deps: McpDeps) {
 			const access: AuthMcpClientAccess = session.access ?? (session.scopes.includes(AuthOrchestrationOperateScope) ? "approval-required" : "read-only");
 			// A peer link's links open in its own environment; any other client's, in this host's web app.
 			const webOrigin = session.peerLink === true ? undefined : deps.originOf(request);
-			const answer = httpEffect.pipe(Effect.provideService(McpSession, { sessionId: session.id, scopes: session.scopes, access, narrowedTo: limit === undefined ? undefined : Option.getOrUndefined(limit), webOrigin }));
+			const answer = httpEffect.pipe(Effect.provideService(McpSession, { sessionId: session.id, ...(session.label === undefined ? {} : { label: session.label }), scopes: session.scopes, access, narrowedTo: limit === undefined ? undefined : Option.getOrUndefined(limit), webOrigin }));
 			// A peer link is told how long its session now lasts (T3's `t3-link-expires-at`): each use extends it.
 			if (session.peerLink !== true) return yield* answer;
 			return yield* Effect.map(answer, (response) => HttpServerResponse.setHeader(response, "t3-link-expires-at", new Date(session.expiresAt).toISOString()));
