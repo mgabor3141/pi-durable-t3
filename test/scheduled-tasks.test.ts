@@ -86,7 +86,7 @@ afterEach(async () => {
 	for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-type Call = { kind: "launch" | "queue"; commandId: string; messageId: string; text: string; threadId?: string };
+type Call = { kind: "launch" | "queue"; commandId: string; messageId: string; text: string; threadId?: string; mode?: string };
 
 async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTaskDispatch>; log?: Logger } = {}) {
 	const dir = options.dir ?? (await mkdtemp(join(tmpdir(), "pi-durable-t3-sched-")));
@@ -96,6 +96,9 @@ async function fixture(options: { dir?: string; dispatch?: Partial<ScheduledTask
 	const dispatch: ScheduledTaskDispatch = {
 		launch: options.dispatch?.launch ?? (async (input) => void calls.push({ kind: "launch", ...input })),
 		queue: options.dispatch?.queue ?? (async (input) => void calls.push({ kind: "queue", ...input })),
+		projectRoot: options.dispatch?.projectRoot ?? (() => "/repo"),
+		threadCwd: options.dispatch?.threadCwd ?? (() => undefined),
+		runGate: options.dispatch?.runGate ?? (async () => "passed"),
 		isScratchProject: options.dispatch?.isScratchProject ?? ((projectId) => projectId === "scratch"),
 		// Every thread a test names exists in project "p", unarchived, unless the test says otherwise.
 		thread: options.dispatch?.thread ?? (async () => ({ projectId: "p", archived: false })),
@@ -744,6 +747,56 @@ describe("scheduled tasks (T3's ScheduledTaskService)", () => {
 		await expect(tasks.upsert(input({ runtimeMode: "approval-required" }))).rejects.toThrow(FULL_ACCESS_ONLY);
 		await expect(tasks.upsert(input({ interactionMode: "plan" }))).rejects.toThrow(NO_PLAN_MODE);
 		expect(tasks.list().tasks).toHaveLength(0);
+	});
+
+
+	it("sendMode (T3 0.1.17): a bound task defaults to queue, keeps auto, and sends auto as a steer-or-start", async () => {
+		const queued: Call[] = [];
+		const { tasks, advance } = await fixture({
+			dispatch: { queue: async (call) => void queued.push({ kind: "queue", ...call }) },
+		});
+		const plain = (await tasks.upsert(input({ threadId: "t1" as never }))).task;
+		expect(plain.sendMode).toBe("queue");
+		const auto = (await tasks.upsert(input({ threadId: "t1" as never, sendMode: "auto" }))).task;
+		expect(auto.sendMode).toBe("auto");
+		// An edit that omits sendMode keeps the stored mode.
+		expect((await tasks.upsert(input({ id: auto.id, requireExisting: true, title: "Renamed" }))).task.sendMode).toBe("auto");
+		advance(60_000);
+		await tasks.tick();
+		expect(queued.map((call) => call.threadId)).toEqual(["t1", "t1"]);
+		expect(queued.map((call) => call.mode).sort()).toEqual(["auto", undefined]);
+	});
+
+	it("gate script (T3 0.1.17): a skipped or failing gate stops a timed run before dispatch; an exit 0 lets it run", async () => {
+		const calls: Call[] = [];
+		let result: "passed" | "skipped" | string = "skipped";
+		const cwds: string[] = [];
+		const { tasks, advance } = await fixture({
+			dispatch: {
+				runGate: async (_script, cwd) => (cwds.push(cwd), result),
+				launch: async (input) => void calls.push({ kind: "launch", ...input }),
+			},
+		});
+		const task = (await tasks.upsert(input({ gateScript: "test -f ready" }))).task;
+		expect(task.gateScript).toBe("test -f ready");
+		expect((await tasks.upsert(input({ id: task.id, requireExisting: true, title: "Renamed" }))).task.gateScript).toBe("test -f ready");
+		advance(60_000);
+		await tasks.tick();
+		expect(calls).toEqual([]);
+		expect(cwds).toEqual(["/repo"]);
+		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "never", nextRunAt: "2026-07-01T12:02:00.000Z" });
+
+		result = "Gate script timed out after 60 seconds.";
+		advance(60_000);
+		await tasks.tick();
+		expect(calls).toEqual([]);
+		expect(tasks.list().tasks[0]).toMatchObject({ lastRunStatus: "failed", lastRunError: result });
+
+		result = "passed";
+		advance(60_000);
+		await tasks.tick();
+		expect(calls.map((call) => call.kind)).toEqual(["launch"]);
+		expect((await tasks.upsert(input({ id: task.id, requireExisting: true, gateScript: null } as never))).task).not.toHaveProperty("gateScript");
 	});
 
 	it("a delete whose commit fails keeps the task: memory follows the store", async () => {

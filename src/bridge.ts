@@ -97,6 +97,13 @@ type AttachT3Options = {
 	 */
 	readonly attachmentsDir?: string;
 	/**
+	 * T3 0.1.17's composer-pasted secrets (`secrets.storePasted`): keys pasted into chat are written here as owner-only
+	 * files under `secrets/files/<32 hex>` (the shape T3's composer finds in a message), so the agent reads the path
+	 * inside commands and the key never enters the conversation. An absolute path in `env` ending in `secrets/files`;
+	 * omitted: the host does not advertise `pastedSecretFiles`, and the composer offers no way to secure a key.
+	 */
+	readonly pastedSecretFilesDir?: string;
+	/**
 	 * Where automation manifests and codemode/bash steps live, an absolute path in `env`. Each automation is a folder
 	 * with `automation.json` (name, triggers, steps) and its script files. Absent: automations are off (the engine still
 	 * refuses manual runs until `T3Attachment.automations()` is installed and a workflows folder is configured).
@@ -441,6 +448,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.context === undefined ? {} : { context: options.context }),
 		scratchDir: options.scratchDir,
 		...(options.attachmentsDir === undefined ? {} : { attachmentsDir: options.attachmentsDir }),
+		...(options.pastedSecretFilesDir === undefined ? {} : { pastedSecretFilesDir: options.pastedSecretFilesDir }),
 		...(options.workflowsDir === undefined ? {} : { workflowsDir: options.workflowsDir }),
 		tokenTtlSeconds: options.tokenTtlSeconds ?? 90 * 86_400,
 		corsOrigins: options.corsOrigins ?? [DESKTOP_APP_ORIGIN],

@@ -16,6 +16,7 @@ import {
 	AuthMcpTokenError,
 	mcpClientScopes,
 	AuthOrchestrationReadScope,
+	AuthPreviewOperateScope,
 	AuthSessionId,
 	AuthStandardClientScopes,
 	authScopeRequiredResponse,
@@ -70,6 +71,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_ROUTE_PREFIX } from "./task-webhooks.ts";
+import type { PreviewSessions } from "./preview.ts";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ProjectConflict, ProjectIdConflict } from "../registry.ts";
 import { type AuthStore, offersDpop, type PairingRateLimit, type StoredToken, type TicketUse } from "./auth.ts";
@@ -94,6 +96,8 @@ interface HttpApiDeps {
 	readonly sessionCookieName: string;
 	readonly mcpOAuth: McpOAuth;
 	readonly scheduledTasks: ScheduledTasks;
+	/** T3 0.1.17's `/api/preview/open` (terminal browser links); undefined when this host has no preview. */
+	readonly preview?: PreviewSessions;
 }
 
 /** The web app's page that asks the user to approve an MCP client. */
@@ -645,8 +649,25 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 	// `linkClientPairing`, so no linking environment asks.
 	const peerLink = HttpApiBuilder.group(EnvironmentHttpApi, "peerLink", (handlers) => handlers.handleRaw("clientPairing", () => unsupported("peerLink.clientPairing")));
 
+	// T3 0.1.17's terminal browser links: open an http(s) URL in a server-owned tab of the thread's Browser, as a user
+	// opening it would. This host's preview is optional; without it T3 offers no terminal and no Browser panel.
+	const previewGroup = HttpApiBuilder.group(EnvironmentHttpApi, "preview", (handlers) =>
+		handlers.handle("open", ({ payload }) =>
+			Effect.gen(function* () {
+				yield* requireScope(AuthPreviewOperateScope);
+				if (deps.preview === undefined) return yield* internal("preview_open_failed", new Error("Preview is not configured on this host."));
+				try {
+					deps.preview.open({ threadId: payload.threadId, url: payload.url, runtime: "server", reveal: true });
+				} catch (error) {
+					return yield* internal("preview_open_failed", error);
+				}
+				return { target: "app" as const };
+			}),
+		),
+	);
+
 	return HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
-		Layer.provide([metadata, authGroup, orchestration, projects, pullRequests, mcpOAuth, voice, connect, webhooks, peerLink]),
+		Layer.provide([metadata, authGroup, orchestration, projects, pullRequests, mcpOAuth, voice, connect, webhooks, peerLink, previewGroup]),
 		// T3 caps the size of an audio upload with this middleware. No audio is read here, so it passes requests on.
 		Layer.provide(Layer.succeed(EnvironmentVoiceBodyLimit, (httpEffect) => httpEffect)),
 		Layer.provide(authenticatedAuth),

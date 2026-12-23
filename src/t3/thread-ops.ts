@@ -35,7 +35,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink, hasThreadLinks, parseThreadLinkHref, threadLinkCandidates, threadLinkRefs } from "@t3tools/shared/threadLinks";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
-import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type ProviderInteractionMode, type RuntimeMode, scheduledTaskThreadMode } from "@t3tools/contracts";
+import { type AuthMcpClientAccess, idleCompactionOf, ProjectId, type ProviderInteractionMode, type RuntimeMode, scheduledTaskEffectiveSendMode, scheduledTaskThreadMode } from "@t3tools/contracts";
 import { withoutWebhookUrlToken } from "@t3tools/t3-server/webhookUrlToken";
 import * as DateTime from "effect/DateTime";
 import type { Bridge } from "./bridge.ts";
@@ -844,9 +844,12 @@ export class ThreadOps {
 			boundThreadId: task.threadId,
 			// Never true here: a task that asks for it is refused on save (`FRESH_SESSION_UNSUPPORTED`).
 			freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+			// A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
+			sendMode: scheduledTaskEffectiveSendMode(task),
 			schedule: task.schedule,
 			nextRunAt: task.nextRunAt,
-			lastRunStatus: task.lastRunStatus,
+			lastRunStatus: task.lastRunStatus === "succeeded" && (task.lastRunQueued === true || task.lastRunInProgress === true) ? "running" : task.lastRunStatus,
+			...(task.lastRunQueued === true ? { lastRunQueued: true } : {}),
 			...(task.webhook?.url == null || !mayRun ? {} : { webhookUrl: task.webhook.url }),
 			...(task.webhook === undefined ? {} : { webhookSignature: task.webhook.hasSecret ? "set" : "none" }),
 		} as OrchestratorMcpScheduledTask;
@@ -893,6 +896,7 @@ export class ThreadOps {
 							: threadId === null && (input.bindToCurrentThread === false || scheduledTaskThreadMode(existing) === "new_thread")
 								? "new_thread"
 								: "continue",
+					...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
 					workspaceStrategy: { type: "root" },
 					modelSelection: existing.modelSelection,
 					runtimeMode: existing.runtimeMode,
@@ -921,6 +925,7 @@ export class ThreadOps {
 				projectId,
 				threadId: bind && parent !== undefined ? parent.id : null,
 				threadMode: bind ? "continue" : "new_thread",
+				...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
 				workspaceStrategy: { type: "root" },
 				modelSelection,
 				runtimeMode: this.#limits(caller).runtimeMode,

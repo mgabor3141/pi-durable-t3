@@ -20,7 +20,7 @@ mkdir -p "$here/node_modules/@t3tools"
 ln -sfn ../../vendor/contracts "$here/node_modules/@t3tools/contracts"
 ln -sfn ../../vendor/shared "$here/node_modules/@t3tools/shared"
 ln -sfn ../../vendor/t3-server "$here/node_modules/@t3tools/t3-server"
-if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/socketHeartbeat.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/web/index.html" ]; then
+if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/socketHeartbeat.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/vendor/t3-server/LiveStreamBudget.ts" ] && [ -f "$here/vendor/t3-server/graphemePrefix.ts" ] && [ -f "$here/vendor/t3-server/assistantStreaming.ts" ] && [ -f "$here/web/index.html" ]; then
   echo "setup:t3: already at $T3_TAG"
   exit 0
 fi
@@ -93,10 +93,26 @@ cat > "$here/vendor/shared/package.json" <<'JSON'
 JSON
 cp "$here/vendor/contracts/tsconfig.json" "$here/vendor/shared/tsconfig.json"
 ln -sfn ../../vendor/shared "$here/node_modules/@t3tools/shared"
-for file in threadHistoryPaging.ts ThreadStream.ts WireProjection.ts; do
+for file in threadHistoryPaging.ts ThreadStream.ts WireProjection.ts LiveStreamBudget.ts; do
   [ -f "$CACHE/apps/server/src/orchestration-v2/$file" ] || { echo "setup:t3: apps/server/src/orchestration-v2/$file missing"; exit 1; }
   cp "$CACHE/apps/server/src/orchestration-v2/$file" "$here/vendor/t3-server/$file"
 done
+# Since 0.1.17 WireProjection truncates by grapheme prefix, and ThreadStream uses a small slice-prefix fast path from
+# assistantStreaming.ts (the full filter needs provider-core, which this host does not vendor).
+[ -f "$CACHE/apps/server/src/utils/graphemePrefix.ts" ] || { echo "setup:t3: apps/server/src/utils/graphemePrefix.ts missing"; exit 1; }
+cp "$CACHE/apps/server/src/utils/graphemePrefix.ts" "$here/vendor/t3-server/graphemePrefix.ts"
+grep -q '^import { graphemePrefix } from "../utils/graphemePrefix.ts";$' "$here/vendor/t3-server/WireProjection.ts" \
+  || { echo "setup:t3: WireProjection's graphemePrefix import changed; update dev/setup-t3.sh"; exit 1; }
+sed -i 's#^import { graphemePrefix } from "../utils/graphemePrefix.ts";$#import { graphemePrefix } from "./graphemePrefix.ts";#' "$here/vendor/t3-server/WireProjection.ts"
+cat > "$here/vendor/t3-server/assistantStreaming.ts" <<'TS'
+// Written by dev/setup-t3.sh: ThreadStream only uses T3's slice-prefix fast path; the full streaming filter needs
+// provider-core, which this host does not vendor.
+export function extendsPrefix(text: string, prefix: string): boolean {
+  if (prefix.length === 0) return true;
+  if (text.length < prefix.length) return false;
+  return text.length === prefix.length ? text === prefix : text.slice(0, prefix.length) === prefix;
+}
+TS
 # The reducer's one import outside the closure handles pull-request link events, which this host never sends.
 reducer="$CACHE/packages/client-runtime/src/state/orchestrationV2Projection.ts"
 [ -f "$reducer" ] || { echo "setup:t3: packages/client-runtime/src/state/orchestrationV2Projection.ts missing"; exit 1; }

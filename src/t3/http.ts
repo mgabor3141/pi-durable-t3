@@ -103,7 +103,7 @@ export function contentDisposition(fileName: string): Record<string, string> {
 	return { "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}` };
 }
 
-export const SERVER_VERSION = "0.1.16";
+export const SERVER_VERSION = "0.1.17";
 
 // biome-ignore lint/suspicious/noExplicitAny: wire values
 type Any = any;
@@ -136,6 +136,11 @@ function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSession
 				// T3's scheduled task thread modes: a new thread each run, or one thread that continues. A fresh session
 				// each run is refused on save (`scheduled-tasks.ts`).
 				scheduledTaskThreadModes: true,
+				// T3 0.1.17's scheduled task send mode: `queue` asks the thread's current run, `auto` steers a running turn
+				// when there is one, else starts one.
+				scheduledTaskSendMode: true,
+				// T3's gate script: a timed run checks `/bin/sh -c` in the task's folder first; exit 0 starts it, else skips.
+				scheduledTaskGateScripts: true,
 				// T3's preview panel uses the server browser when this is true; the stream route is below.
 				serverBrowser: preview !== undefined,
 				// T3 0.1.14: a client that shows a thread sends its theme (`subscribeHtmlPreviewTheme`) for `html_preview`.
@@ -359,6 +364,7 @@ export function makeServerLayer(deps: {
 		resolveSession,
 		sessionCookie: sessionCookieHeader,
 		sessionCookieName: SESSION_COOKIE_NAME,
+		preview,
 	});
 
 	// T3's orchestrator MCP server over this host's threads (`mcp.ts`).

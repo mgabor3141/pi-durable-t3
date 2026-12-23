@@ -11,6 +11,7 @@ import { afterAll, expect, it } from "vitest";
 import { connectWs, exitValue, pair, waitListening } from "./ws-rpc.ts";
 import { launch, type Launched, pairCode, seedProjects, t3Dir } from "./host-process-harness.ts";
 import { threadToolsExtension } from "../src/t3/thread-tools.ts";
+import { SERVER_VERSION } from "../src/t3/http.ts";
 import { REDIRECT_URI, signInMcpClient } from "./mcp-oauth-client.ts";
 
 const PORT = 4963;
@@ -91,7 +92,7 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	expect(init.status).toBe(200);
 	expect((init.message?.result as { protocolVersion: string }).protocolVersion).toBe("2025-06-18");
 	// T3's server name (McpHttpServer.ts `layerMcpTransport`), at the T3 release this host follows.
-	expect((init.message?.result as { serverInfo: unknown }).serverInfo).toEqual({ name: "T3 Code", version: "0.1.16" });
+	expect((init.message?.result as { serverInfo: unknown }).serverInfo).toEqual({ name: "T3 Code", version: SERVER_VERSION });
 	const session = init.session;
 	await rpc(token, session, { jsonrpc: "2.0", method: "notifications/initialized" });
 

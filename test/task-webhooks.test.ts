@@ -40,6 +40,9 @@ async function fixture(options: { dir?: string; launch?: ScheduledTaskDispatch["
 	const dispatch: ScheduledTaskDispatch = {
 		launch: options.launch ?? (async (input) => void calls.push({ kind: "launch", ...input })),
 		queue: async (input) => void calls.push({ kind: "queue", ...input }),
+		projectRoot: () => "/repo",
+		threadCwd: () => undefined,
+		runGate: async () => "passed",
 		isScratchProject: () => false,
 		thread: async () => ({ projectId: "p", archived: false }),
 		queuedOccurrence: async () => null,

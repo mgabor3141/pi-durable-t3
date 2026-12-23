@@ -24,7 +24,7 @@ The build on install needs the package's own devDependencies, so `pnpm install -
 That reuses the built package from the store and drops the dev tools. Once published, `pnpm add
 @mgabor3141/pi-durable-t3` needs neither.
 
-The pi packages are `^1.10.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.16**) ships in the package, and the bridge serves
+The pi packages are `^1.11.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.17**) ships in the package, and the bridge serves
 it. Node `>=22.19.0`. The public API is [listed below](#public-api); how to use it is
 [here](#attach-it-to-your-own-agent). For a
 whole agent to start from, copy the [example agent](examples/coding-agent/#use-it-as-a-template).
@@ -43,6 +43,7 @@ const t3 = await attachT3(harness, {
 	env,           // REQUIRED: the ExecutionEnv T3 reads, writes and runs in; its cwd is the path root
 	stateDir,      // the bridge's own files: t3-settings.json, auth.json, uploads/ (attachments not yet sent)
 	attachmentsDir, // optional: absolute path in `env` where sent images and files live; omit to take no attachments
+	pastedSecretFilesDir, // optional: absolute path in `env` ending `/secrets/files` for T3's composer-pasted secrets; omit to hide the chips
 	webApp,        // optional: another built T3 web app folder to serve at `/` (default: the one in the package), or false to serve none
 	scratchDir,    // optional: absolute path in `env` where "No project" threads run; omit to turn it off
 	listen,        // optional: { host, port }, default 127.0.0.1:3774
@@ -62,6 +63,7 @@ await t3.close();
 
 - Set the Harness's `settings.steeringMode` to `"all"`: every steer that waits reaches the model at the run's next boundary, together, as T3's providers take steers. pi-durable's default places one a boundary.
 - `env` is required: T3's file panel, project picker, project roots, Scratch folders and scripts use it. Its `cwd` is the root of every absolute path in the protocol. There is no harness-filesystem fallback. `stateDir` stays on the host: it holds bridge state, not workspace files.
+- `pastedSecretFilesDir` enables T3 0.1.17's `secrets.storePasted` composer chips: a pasted key is written to an owner-only file `<dir>/<32 hex>` in `env`, and the composer puts that path in the message instead of the key. Omitted, `pastedSecretFiles` is not advertised and T3 hides the chips.
 - `workflowsDir` is the folder in `env` whose automation folders (each `automation.json` + codemode/bash scripts) install the automation engine describes in [automations.md](automations.md). Omitted: automations are off. Install `T3Attachment.automations()` for its task and tools; the engine's webhook route `/api/automation-hooks/…` is served alongside the bridge.
 - `preview` points at a Chromium CDP endpoint (Browserless, or any Chromium speaking the same protocol) and turns on T3's server browser: `preview.*`, `subscribePreviewEvents`, `/api/preview-stream/ws` and the `serverBrowser` capability. The bridge owns the tab bookkeeping and the screencast; the browser process lives outside the bridge. Without it, the preview calls are refused. A host that keeps its own connection to the browser passes it as `source` (`PreviewBrowserSource`: the browser, the context to open tabs in, and optionally `adoptPage` and `restart`) instead of `cdpUrl`: the preview then opens its tabs in that context, hands each page to `adoptPage` before its first navigation, and never closes the browser or the context; a crashed tab, or an agent page that would not open, asks `restart`, and the host decides whether the browser needs it. All preview tabs share the browser's own context, so what they keep (cookies, localStorage, cache) is the browser profile's and lasts as long as it does: mount a profile directory in the browser (Browserless) to keep it across restarts. `userAgent` and `initScript` (optional) set the identity every tab presents. With preview, `T3Attachment.previewBrowser.open(conversationId, url)` returns the Playwright page of a newly revealed preview tab for that conversation's thread, so an agent's browser tools can drive the exact page T3 streams; `undefined` means the conversation is not a thread head and the caller should use a private browser.
 - `rpcLog` is the low-noise way to see what T3 is calling. `onSuccess` fires for a request handler that succeeds or a stream that opens, `onFailure` carries the method, kind, duration and error message, and `onStubbed` names a method this host does not implement (every invocation, with the refusal reason). Callback exceptions are caught and logged as warnings, so a debug sink never breaks a call.
@@ -186,7 +188,7 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   the message goes on without it.
 - `updates` (an `attachT3` option): your host's own versions and how it moves between them (`check`, `install`,
   `restart`, the `command` a person would run, and your host's `name`). T3 then shows the `pi` provider's version
-  as "claw 680f25f, pi 1.10.0, t3 0.1.16" (your name and version, then what the host is built on), says when a newer
+  as "claw 680f25f, pi 1.11.0, t3 0.1.17" (your name and version, then what the host is built on), says when a newer
   one is available, and offers Update, in the web app and the desktop app: on this host the provider is your
   agent, and T3's provider update is the one update button both apps have. `install` resolves before any restart;
   the bridge answers T3 and then calls `restart`. A `note` from `check` is shown where T3 says an update is available.

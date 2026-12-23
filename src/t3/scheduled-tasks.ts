@@ -40,6 +40,8 @@ const UNSUCCESSFUL_RUN_ERRORS = {
 const POLL_INTERVAL_MS = 5_000;
 /** T3's `RUN_OUTCOME_WAIT_MS`: how long a dispatched run is followed to its end. */
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
+/** T3's `GATE_TIMEOUT`: seconds a scheduled task's gate script may run. */
+const GATE_TIMEOUT_SECONDS = 60;
 
 /** How a dispatched run ended, and the message of its provider's failure when it left one. */
 /** `steered`: the message joined another run as a steer, so its own run has nothing to record. */
@@ -49,8 +51,15 @@ export type ScheduledRunOutcome = { readonly status: "completed" | "steered" | k
 export interface ScheduledTaskDispatch {
 	/** Resolves with the new thread's id (a test's dispatch may resolve with nothing). */
 	launch(input: { commandId: string; messageId: string; projectId: string; title: string; text: string; modelSelection: Task["modelSelection"]; provenance: Provenance }): Promise<string | void>;
-	/** T3 passes no model to a bound run: it follows the thread's current selection (ScheduledTaskService). */
-	queue(input: { commandId: string; messageId: string; projectId: string; threadId: string; text: string; provenance: Provenance }): Promise<void>;
+	/** T3 passes no model to a bound run: it follows the thread's current selection (ScheduledTaskService). `mode`
+	 * `auto` steers a running turn when one exists, else starts a turn (`ScheduledTaskService`'s `sendMode`). */
+	queue(input: { commandId: string; messageId: string; projectId: string; threadId: string; text: string; provenance: Provenance; mode?: Task["sendMode"] }): Promise<void>;
+	/** T3's `checkGate` project folder (a thread's worktree, else the project root). */
+	projectRoot(projectId: string): string | undefined;
+	/** A thread's own worktree folder, when it has one (a Scratch thread's folder). */
+	threadCwd(threadId: string): string | undefined;
+	/** T3's gate script: `/bin/sh -c script` in `cwd`, 60 s; passed on exit 0, skipped on another exit, else the error. */
+	runGate(script: string, cwd: string): Promise<"passed" | "skipped" | string>;
 	/** T3's `ManagedProjectFolders.isScratchProject`. */
 	isScratchProject(projectId: string): boolean;
 	/** A live thread's project and whether it is archived (T3's `threadManagement.getThreadShell`); none when it is gone. */
@@ -345,6 +354,25 @@ export class ScheduledTasks {
 		await this.#write({ ...current, nextRunAt: next, ...(runError === undefined || !unchanged ? {} : { lastRunStatus: "failed" as const, lastRunError: runError }), updatedAt: now.toISOString() });
 	}
 
+	/** T3's `checkGate`: `passed` on exit 0, `skipped` on any other exit, else an error string. */
+	async #checkGate(task: Task, script: string): Promise<"passed" | "skipped" | string> {
+		let projectId: string = task.projectId;
+		let worktreePath: string | undefined;
+		if (task.threadId !== null) {
+			const thread = await this.#dispatch.thread(task.threadId);
+			if (thread === undefined) return "Could not find the thread for the gate script.";
+			projectId = thread.projectId;
+			worktreePath = this.#dispatch.threadCwd(task.threadId);
+		}
+		const root = this.#dispatch.projectRoot(projectId);
+		const cwd = worktreePath ?? root;
+		if (cwd === undefined) return "Could not find the project folder for the gate script.";
+		const first = await this.#dispatch.runGate(script, cwd);
+		// T3 retries a spawn error in the project root when a worktree folder is gone.
+		if (first.startsWith("Gate script could not run:") && root !== undefined && root !== cwd) return this.#dispatch.runGate(script, root);
+		return first;
+	}
+
 	/** Run `task`: the task as the run left it, and the thread the run went to (null when none started). */
 	async #runTask(task: Task, trigger: "scheduled" | "manual" | "webhook", webhook?: { readonly deliveryId: string; readonly prompt: string }, slot?: Date): Promise<{ task: Task; threadId: string | null }> {
 		if (this.#activeRuns.has(task.id)) {
@@ -375,6 +403,19 @@ export class ScheduledTasks {
 					await this.#reschedule(active, startedAt, "previous occurrence still queued", occurrence === "held" ? HELD_OCCURRENCE : undefined);
 					return { task: this.#tasks.get(task.id) ?? active, threadId: null };
 				}
+			}
+
+			// T3 0.1.17's gate script: only a timed run checks it. A skipped slot is skipped, not failed; an error is recorded.
+			if (trigger === "scheduled" && active.gateScript !== undefined) {
+				const gate = await this.#checkGate(active, active.gateScript);
+				if (gate !== "passed") {
+					const after = this.#now();
+					await this.#reschedule(active, new Date(Math.max(startedAt.getTime(), after.getTime())), "gate script did not pass", gate === "skipped" ? undefined : gate);
+					return { task: this.#tasks.get(task.id) ?? active, threadId: null };
+				}
+				// A pause or edit while the gate ran wins over this run.
+				const current = this.#tasks.get(task.id);
+				if (current === undefined || current.updatedAt !== active.updatedAt) return { task: current ?? active, threadId: null };
 			}
 
 			// T3's `WebhookDeliverySkipped`: a delivery that waited is skipped, before anything is written about a run, when the
@@ -411,7 +452,7 @@ export class ScheduledTasks {
 					// A one-thread task keeps the thread its first run made (T3's `bindThread`).
 					if (threadId !== null && scheduledTaskThreadMode(active) !== "new_thread") await this.#bindThread(active, threadId);
 				} else {
-					await this.#dispatch.queue({ commandId, messageId, projectId: active.projectId, threadId: active.threadId, text: prompt, provenance: { createdBy: active.createdBy, creationSource: active.creationSource } });
+					await this.#dispatch.queue({ commandId, messageId, projectId: active.projectId, threadId: active.threadId, text: prompt, provenance: { createdBy: active.createdBy, creationSource: active.creationSource }, ...(active.sendMode === "auto" ? { mode: "auto" as const } : {}) });
 					threadId = active.threadId;
 				}
 			} catch (error) {
@@ -594,6 +635,8 @@ export class ScheduledTasks {
 		const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
 		// An unchanged destination is not rechecked, so a task on an archived thread stays editable.
 		if (threadId !== null && threadId !== existing?.threadId) await this.#requireDestinationThread(threadId, input.projectId, id);
+		// Omitted keeps the stored gate; null clears it (T3's upsert).
+		const gateScript = input.gateScript === undefined ? existing?.gateScript : input.gateScript;
 		// A one-time run's time is stored as UTC ISO, as T3 stores it.
 		const stored = existing?.schedule.type === "webhook" ? existing.schedule : undefined;
 		const schedule: Task["schedule"] =
@@ -622,6 +665,7 @@ export class ScheduledTasks {
 			projectId: input.projectId,
 			threadId,
 			threadMode,
+			sendMode: input.sendMode ?? existing?.sendMode ?? "queue",
 			workspaceStrategy,
 			modelSelection: input.modelSelection,
 			runtimeMode: input.runtimeMode,
@@ -637,6 +681,7 @@ export class ScheduledTasks {
 			lastRunStatus: existing?.lastRunStatus ?? "never",
 			lastRunError: existing?.lastRunError ?? null,
 			runCount: existing?.runCount ?? 0,
+			...(gateScript == null ? {} : { gateScript }),
 		};
 		// A webhook task's URL and secret, before the task that shows them; a task that stops being one loses them.
 		if (input.schedule.type === "webhook") {
@@ -781,8 +826,16 @@ export function scheduledTaskDispatch(bridge: Bridge): ScheduledTaskDispatch {
 			// T3's sendToThread refuses a thread that is gone or belongs to another project; at boot, once the list is in.
 			await bridge.loaded();
 			if (bridge.threadProjectId(input.threadId) !== input.projectId) throw new Error(`Thread ${input.threadId} was not found in project ${input.projectId}.`);
-			// The commandId is the message's request id: pi-durable queues a retried run's message once.
-			await bridge.sendMessage({ threadId: input.threadId, commandId: input.commandId, messageId: input.messageId, text: input.text, mode: "queue", provenance: input.provenance });
+			// The commandId is the message's request id: pi-durable queues a retried run's message once. `auto` steers a
+			// running turn (the bridge's steer-or-start path), else starts one.
+			await bridge.sendMessage({ threadId: input.threadId, commandId: input.commandId, messageId: input.messageId, text: input.text, mode: input.mode === "auto" ? "steer" : "queue", provenance: input.provenance });
+		},
+		projectRoot: (projectId) => bridge.config.registry.list().find((project) => project.id === projectId)?.cwd,
+		threadCwd: (threadId) => (bridge.hasThread(threadId) ? (bridge.threadShell(threadId).worktreePath ?? undefined) : undefined),
+		runGate: async (script, cwd) => {
+			const run = await bridge.config.env.exec(["/bin/sh", "-c", script], { cwd, timeout: GATE_TIMEOUT_SECONDS }, bridge.config.context ?? BACKGROUND_CONTEXT);
+			if (!run.ok) return run.error.code === "timeout" ? `Gate script timed out after ${GATE_TIMEOUT_SECONDS} seconds.` : `Gate script could not run: ${run.error.message}`;
+			return run.value.exitCode === 0 ? "passed" : "skipped";
 		},
 		isScratchProject: (projectId) => bridge.isScratchProject(projectId),
 		thread: async (threadId) => {

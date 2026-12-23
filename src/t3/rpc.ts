@@ -67,6 +67,7 @@ import type { SecretRequests } from "./secret-requests.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import { messageOf } from "../host-errors.ts";
 import { redactServerSettingsForClient } from "../settings-secrets.ts";
+import { savePastedSecret } from "./pasted-secrets.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: handler payloads are decoded by the RPC schemas
 type Any = any;
@@ -156,6 +157,8 @@ function serverConfig(deps: RpcDeps): ServerConfig {
 		// (`availableScratchWorkspaceRoot`), and the same config answers `projects.ensureScratch` for it (rpc.ts). A host
 		// with no scratch dir advertises nothing, and the client offers no such thread.
 		...(deps.bridge.scratchRoot === undefined ? {} : { scratchWorkspaceRoot: deps.bridge.scratchRoot }),
+		// T3 0.1.17: a key pasted into the composer can be stored by `secrets.storePasted` and mentioned by its file path.
+		...(deps.bridge.config.pastedSecretFilesDir === undefined ? {} : { pastedSecretFiles: true }),
 		// T3 0.1.12: the host's clock, which the client's timers (snoozes, "5m ago") follow when the two disagree.
 		serverTime: new Date().toISOString(),
 	};
@@ -437,6 +440,17 @@ export function makeRpcLayer(deps: RpcDeps) {
 		"secrets.answerRequest": (input) =>
 			Effect.tryPromise({
 				try: () => deps.secretRequests.answer(input),
+				catch: (error) => (error instanceof SecretRequestError ? error : new SecretRequestError({ reason: "store_failed", cause: error })),
+			}),
+		// T3 0.1.17's composer-pasted secrets: an owner-only file under `pastedSecretFilesDir`, returned as its path.
+		"secrets.storePasted": (input) =>
+			Effect.tryPromise({
+				try: async () => {
+					const dir = deps.bridge.config.pastedSecretFilesDir;
+					if (dir === undefined) throw new Error("pasted secret files are not configured");
+					const file = await savePastedSecret(deps.bridge.config.env, dir, input.value, deps.bridge.config.context ?? BACKGROUND_CONTEXT);
+					return { file };
+				},
 				catch: (error) => (error instanceof SecretRequestError ? error : new SecretRequestError({ reason: "store_failed", cause: error })),
 			}),
 		// T3's usage view. `server.getUsageSummary` is answered from what pi-durable records per turn (tokens, cost,

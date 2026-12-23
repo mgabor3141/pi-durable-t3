@@ -65,7 +65,7 @@ pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/p
 ```
 
 Append `#v<version>` to pin a release tag. npm builds git dependencies by default; npm 12 also needs `--allow-git=root`.
-Node `>=22.19.0` is required; the pi packages are `^1.10.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.16**) ships in
+Node `>=22.19.0` is required; the pi packages are `^1.11.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.17**) ships in
 the package and the bridge serves it. Production-image install and build details are in
 [`docs/api.md`](docs/api.md#install-details).
 
@@ -82,6 +82,7 @@ const t3 = await attachT3(harness, {
 	env,            // REQUIRED: ExecutionEnv T3 reads, writes and runs in; its cwd is the path root
 	stateDir,       // bridge state: t3-settings.json, auth.json, uploads/, pairing store
 	attachmentsDir, // optional: path in env where sent images and files live
+	pastedSecretFilesDir, // optional: path in env (ending secrets/files) for T3 0.1.17's composer-pasted secrets
 	workflowsDir,   // optional: path in env for automation manifests and codemode/bash steps
 	scratchDir,     // optional: path in env where "No project" threads run
 	listen,         // optional: { host, port }; default 127.0.0.1:3774

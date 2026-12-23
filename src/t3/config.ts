@@ -29,6 +29,8 @@ interface FacetConfig {
 	readonly context?: Context;
 	/** Where sent attachments live in `env`, each named to the model by path; `undefined` takes no attachments. */
 	readonly attachmentsDir?: string;
+	/** T3 0.1.17's composer-pasted secrets: owner-only files under `<dir>/<32 hex>`; absent: `pastedSecretFiles` is off. */
+	readonly pastedSecretFilesDir?: string;
 	/** The Scratch project's root, when the feature is on; `undefined` refuses `projects.ensureScratch`. */
 	readonly scratchDir: string | undefined;
 	readonly tokenTtlSeconds: number;
