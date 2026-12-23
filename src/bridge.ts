@@ -15,18 +15,18 @@ import type { SecretSink } from "./t3/secret-sink.ts";
 export type { SecretSink } from "./t3/secret-sink.ts";
 export type { HostRoute } from "./t3/host-route.ts";
 export type { PreviewBrowserConfig, PreviewBrowserSource } from "./t3/preview-config.ts";
-export type { HostCommand } from "./t3/host-command.ts";
+export type { HostCommand, HostCommandClient } from "./t3/host-command.ts";
 export type { ApprovalAsk, ApprovalDecision, ApprovalOption, ApprovalOutcome } from "./t3/approvals.ts";
 export type { SectionChange as PromptSectionChange } from "./t3/prompt-updates.ts";
 import type { SectionChange as PromptSectionChange } from "./t3/prompt-updates.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { ServerSettingsStore } from "./settings.ts";
-import { type ThreadOrigin, Threads } from "./threads.ts";
+import { type Provenance, type ThreadOrigin, Threads } from "./threads.ts";
 import { AuthStore } from "./t3/auth.ts";
 import type { BridgeConfig } from "./t3/config.ts";
 import type { PreviewBrowserConfig } from "./t3/preview-config.ts";
 import type { HostRoute } from "./t3/host-route.ts";
-import type { HostCommand } from "./t3/host-command.ts";
+import type { HostCommand, HostCommandClient } from "./t3/host-command.ts";
 import type { ApprovalAsk, ApprovalOutcome } from "./t3/approvals.ts";
 import type { HookApi, SignalKey } from "@earendil-works/pi-durable";
 import type { TextGenerationModel } from "./t3/title-thread.ts";
@@ -186,6 +186,17 @@ type AttachT3Options = {
 	 * thread they are sent in, shown there only. A name this host answers itself is refused.
 	 */
 	readonly commands?: readonly HostCommand[];
+	/**
+	 * A hidden text block the model reads before a person's message text, first in its content (claw's `<sender/>`).
+	 * Called at send time with the provenance, this paired client and the time, so a rename never rewrites old messages.
+	 * Absent, or answering undefined: the message carries no prefix.
+	 */
+	readonly messagePrefix?: (input: {
+		readonly provenance: Provenance;
+		readonly client?: HostCommandClient;
+		readonly messageId?: string;
+		readonly at: number;
+	}) => string | undefined;
 	/**
 	 * Tell a user who is not looking: called once when a thread needs them (an approval, a question, a secret), fails
 	 * or finishes its run, and no T3 client has shown them so. You deliver it (a push to a phone, say). The same threads
@@ -465,6 +476,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.hostPressure === undefined ? {} : { hostPressure: options.hostPressure }),
 		...(options.routes === undefined ? {} : { routes: options.routes }),
 		...(options.commands === undefined ? {} : { commands: options.commands }),
+		...(options.messagePrefix === undefined ? {} : { messagePrefix: options.messagePrefix }),
 	};
 	const facet = startFacet({ threads, models: options.models, catalog, log, config });
 	// Resolve only once LISTENING and loaded: a bind failure (a port in use) or unreadable tasks reject here, after the

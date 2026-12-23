@@ -52,7 +52,7 @@ const t3 = await attachT3(harness, {
 	webhookOrigin, // optional: () => "https://host", where a webhook's sender reaches this host: the URL a webhook task shows
 	preview,       // optional: { cdpUrl, token?, userAgent?, initScript? } or { source, userAgent?, initScript? } for T3's Browser panel; absent = preview.* stays unsupported
 	rpcLog,        // optional: { onSuccess, onFailure, onStubbed } per-call debug sink for the T3 wire
-	// optional: context, label, corsOrigins, tokenTtlSeconds, log, maxRetries, updates, promptUpdateTitle, postedText, hostPressure, routes, commands (below)
+	// optional: context, label, corsOrigins, tokenTtlSeconds, log, maxRetries, updates, promptUpdateTitle, postedText, hostPressure, routes, commands, messagePrefix (below)
 });
 await t3.setTitle(threadId, "Release notes");   // a user rename: durable, cancels a pending generation
 harness.resume();                            // yours to call, after attaching
@@ -221,7 +221,12 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
 - `commands` (an `attachT3` option, `HostCommand`): slash commands of your own, listed in T3's composer after this
   host's and answered in the thread they are sent in, shown there only. They run only for a message a person typed in
   a client, never for one an agent, an outside MCP client or a scheduled task sent, so a command may do what only the
-  user should. A name this host answers itself is refused.
+  user should. `run` gets the paired `client` (`HostCommandClient`: its auth session id and label when known). A name
+  this host answers itself is refused.
+- `messagePrefix` (an `attachT3` option): a hidden text block the model reads before a person's message text, first in
+  the user message's content. It is called at send time with the message's `provenance`, the paired `client`
+  (`HostCommandClient`), the client `messageId` and `at` (epoch ms), so a prefix is fixed when sent and a later rename
+  does not rewrite old messages. Its answer `undefined` writes no prefix. T3 still shows only what the person typed.
 - `promptUpdateTitle` (an `attachT3` option): your words for a change of the system prompt while a thread goes on,
   given the sections that differ (`PromptSectionChange`); T3 shows it as a quiet row in the run.
 - `postedText` (an `attachT3` option): your rewrite of every text the host posts into a thread on an agent's behalf (a

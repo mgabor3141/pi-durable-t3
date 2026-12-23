@@ -48,6 +48,7 @@ import { type LogEntry, logEntry } from "./thread-log.ts";
 import type { AgentSearchFilter } from "./agent-search.ts";
 import { SCHEDULED_MESSAGE_ID } from "./scheduled-message.ts";
 import { HostError, messageOf } from "../host-errors.ts";
+import type { HostCommandClient } from "./host-command.ts";
 import { undoTarget } from "./undo.ts";
 
 import { CommandError, ThreadIdTakenError, ThreadLaunchRefusedError } from "./errors.ts";
@@ -1547,6 +1548,8 @@ export class Bridge {
 		initialMessage?: { messageId?: string; text: string; context?: OrchestrationMessageContext | undefined; attachments?: readonly AttachmentRecord[] | undefined } | undefined;
 		/** Who launched it: the thread and its first message carry it (T3's `ThreadLaunchService`). */
 		provenance?: Provenance;
+		/** The paired client that launched it, when a person did in T3. */
+		client?: HostCommandClient;
 		/** T3 0.1.14: launch into the existing empty thread `threadId` instead of making one. */
 		reuseExistingThread?: boolean | undefined;
 	}): Promise<string> {
@@ -1619,6 +1622,7 @@ export class Bridge {
 					text: message.text,
 					mode: "start",
 					provenance,
+					...(input.client === undefined ? {} : { client: input.client }),
 					...(input.generateTitle === true && input.title !== undefined && input.title.trim() !== "" ? { titleSeed: input.title.trim() } : {}),
 					...(message.attachments === undefined ? {} : { attachments: message.attachments }),
 					...(message.context === undefined ? {} : { context: message.context }),
@@ -1758,6 +1762,8 @@ export class Bridge {
 		titleSeed?: string | undefined;
 		/** Who sent it (absent: a person in the web app). */
 		provenance?: Provenance;
+		/** The paired client that sent it, when a person typed it in T3. */
+		client?: HostCommandClient;
 		/** Add it without starting a turn (`mode: "notify"`): the next turn sees it. */
 		note?: boolean;
 		/** Sent by the host on its own (a child's report), not by someone: it does not end a snooze (T3's automatic wake). */
@@ -1795,7 +1801,7 @@ export class Bridge {
 			// carries the provenance of whoever made the task, so a person's task is told by its message's id. A sending
 			// thread and the host's own messages are an agent's today as well; they are named so that it stays so.
 			const typed = (input.provenance ?? USER_WEB).createdBy === "user" && input.provenance?.senderThreadId === undefined && input.automatic !== true && !SCHEDULED_MESSAGE_ID.test(input.messageId);
-			if (await this.#commands.run(input.threadId, input.messageId, input.text.trim(), state, head, typed)) return;
+			if (await this.#commands.run(input.threadId, input.messageId, input.text.trim(), state, head, typed, input.client)) return;
 			const busy = state.view?.docs["pi.live"]?.run !== undefined;
 			// T3's Orchestrator: the first message's `titleSeed` sets the title and starts an "initial" generation on it.
 			const seed = input.titleSeed?.trim();
@@ -1831,6 +1837,12 @@ export class Bridge {
 						});
 			// Who sent it, when no person did. A child's report gets none, as in T3: its wake notices name no sender.
 			const note = input.automatic === true ? undefined : senderNote(input.provenance ?? USER_WEB, input.messageId, input.text);
+			const prefix = input.automatic === true ? undefined : this.config.messagePrefix?.({
+				provenance: input.provenance ?? USER_WEB,
+				...(input.client === undefined ? {} : { client: input.client }),
+				messageId: input.messageId,
+				at: Date.now(),
+			});
 			const sender: StopBy = { by: (input.provenance ?? USER_WEB).createdBy === "user" ? "user" : "agent" };
 			// T3 commits a command's receipt with its message, so a command sent again is answered from its receipt
 			// (`dispatchCommandWithReceipt`). Here the receipt is written after the message (`receipted`): a restart sent
@@ -1845,6 +1857,7 @@ export class Bridge {
 				message: input.text,
 				messageId: input.messageId,
 				...(input.provenance === undefined ? {} : { provenance: input.provenance }),
+				...(prefix === undefined ? {} : { prefix }),
 				...(promptBlocks.length === 0 ? {} : { blocks: promptBlocks }),
 				...(attachments === undefined || attachments.length === 0 ? {} : { attachments: [...attachments] }),
 				// T3's composer context is JSON by construction: the contract decoded it from the wire.

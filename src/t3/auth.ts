@@ -360,6 +360,12 @@ export class AuthStore {
 		return this.#read().tokens.filter((token) => token.expiresAt > now).sort((left, right) => right.createdAt - left.createdAt);
 	}
 
+	/** One live client session by the id its socket carries, if it is still active. */
+	sessionById(sessionId: string): StoredToken | undefined {
+		const now = Date.now();
+		return this.#read().tokens.find((token) => token.id === sessionId && token.expiresAt > now);
+	}
+
 	/** Revoke one client session. Its live WebSocket closes on the bridge's next token check (`./http.ts`). */
 	revokeClientSession(sessionId: string): boolean {
 		const data = this.#read();

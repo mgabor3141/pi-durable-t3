@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { HostError } from "../host-errors.ts";
 import type { BridgeCore } from "./bridge-core.ts";
+import type { HostCommandClient } from "./host-command.ts";
 import { contextReport, type ContextReportView } from "./context-report.ts";
 import { CommandError } from "./errors.ts";
 import { modelSlug } from "./model-types.ts";
@@ -32,7 +33,7 @@ export class ThreadCommands {
 	 * outside client or a scheduled task is a message like any other. This host's own commands act on the thread's
 	 * conversation alone and are answered whoever sends them, as T3 leaves a provider's slash command to the provider.
 	 */
-	async run(threadId: string, messageId: string, text: string, state: ThreadView, head: number, typed: boolean): Promise<boolean> {
+	async run(threadId: string, messageId: string, text: string, state: ThreadView, head: number, typed: boolean, client?: HostCommandClient): Promise<boolean> {
 		// T3's slash command: `/compact` (with optional guidance) is a compaction task, not a prompt.
 		const compact = /^\/compact(?:\s+([\s\S]*))?$/.exec(text);
 		// `/undo` and `/redo`: the thread's head moves back to before a turn or a step, and forward again.
@@ -53,7 +54,7 @@ export class ThreadCommands {
 			const named = /^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/.exec(text);
 			const command = named === null ? undefined : this.#bridge.config.commands?.find((candidate) => candidate.name === named[1]);
 			if (command === undefined || !typed) return false;
-			const answer = await command.run({ threadId, argument: named![2]?.trim() ?? "" }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+			const answer = await command.run({ threadId, argument: named![2]?.trim() ?? "", ...(client === undefined ? {} : { client }) }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
 			this.show(threadId, state, { messageId, command: text, answer });
 		}
 		return true;

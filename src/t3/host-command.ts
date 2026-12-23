@@ -7,6 +7,12 @@
  * message a person typed in a client: from an agent, an outside client or a scheduled task the same text is a message
  * for the model. A command that throws is answered with its error's message.
  */
+/** The paired client a command or message came from: its session id, and its label when T3 recorded one. */
+export type HostCommandClient = {
+	readonly sessionId: string;
+	readonly label?: string;
+};
+
 export type HostCommand = {
 	/** Without the slash: lowercase letters, digits and dashes. */
 	readonly name: string;
@@ -14,5 +20,5 @@ export type HostCommand = {
 	/** What may follow the name, for the composer's hint. */
 	readonly hint?: string;
 	/** The answer, as Markdown, for the thread the command was sent in; `argument` is what followed the name, trimmed. */
-	run(input: { readonly threadId: string; readonly argument: string }): Promise<string>;
+	run(input: { readonly threadId: string; readonly argument: string; readonly client?: HostCommandClient }): Promise<string>;
 };

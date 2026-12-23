@@ -7,6 +7,7 @@ import { DateTime } from "effect";
 import type { Bridge } from "./bridge.ts";
 import { CommandError } from "./bridge.ts";
 import type { Logger } from "./logging.ts";
+import type { HostCommandClient } from "./host-command.ts";
 import { automaticDelivery } from "./notices.ts";
 import { unsupportedMessage } from "./unsupported.ts";
 import type { WsPayload } from "./ws-types.ts";
@@ -56,7 +57,7 @@ function automaticQueued(projection: Pick<OrchestrationV2ThreadProjection, "runs
 	return run !== undefined && automaticDelivery(projection, run);
 }
 
-export function dispatchCommand(bridge: Bridge, command: DispatchCommand, provenance: Provenance, log: Logger): Promise<number> {
+export function dispatchCommand(bridge: Bridge, command: DispatchCommand, provenance: Provenance, log: Logger, client?: HostCommandClient): Promise<number> {
 	return bridge.receipted(command.commandId, async () => {
 		switch (command.type) {
 			case "message.dispatch": {
@@ -85,6 +86,7 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 					text: command.text,
 					mode,
 					provenance,
+					...(client === undefined ? {} : { client }),
 					...(typeof command.titleSeed === "string" ? { titleSeed: command.titleSeed } : {}),
 					...(attachments === undefined ? {} : { attachments }),
 					...(command.context === undefined ? {} : { context: command.context }),

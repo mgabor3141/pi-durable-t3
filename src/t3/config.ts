@@ -9,7 +9,8 @@ import type { TitleThread } from "./title-thread.ts";
 import type { PreviewBrowserConfig } from "./preview-config.ts";
 import type { RpcLog } from "./logging.ts";
 import type { HostRoute } from "./host-route.ts";
-import type { HostCommand } from "./host-command.ts";
+import type { HostCommand, HostCommandClient } from "./host-command.ts";
+import type { Provenance } from "../thread-records.ts";
 import type { SectionChange } from "./prompt-updates.ts";
 import type { NotifyUser } from "./notify-user.ts";
 import type { ReadHostPressure } from "./host-pressure-config.ts";
@@ -53,6 +54,13 @@ interface FacetConfig {
 	readonly routes?: readonly HostRoute[];
 	/** Slash commands of the integrator's own (`HostCommand`). */
 	readonly commands?: readonly HostCommand[];
+	/** A hidden block the model reads before a person's message text, first in its content: the integrator's sender block. */
+	readonly messagePrefix?: (input: {
+		readonly provenance: Provenance;
+		readonly client?: HostCommandClient;
+		readonly messageId?: string;
+		readonly at: number;
+	}) => string | undefined;
 	/** Optional per-call RPC observation for debugging the wire. Absent: nothing is called. */
 	readonly rpcLog?: RpcLog;
 	/** Tells a user who is not looking (`user-notifications.ts`). Absent: nobody is told. */

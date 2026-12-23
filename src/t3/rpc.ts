@@ -269,15 +269,21 @@ export function makeRpcLayer(deps: RpcDeps) {
 		log.info("stubbed RPC called", { method: tag });
 	};
 
+	const clientOf = (sessionId: string) => {
+		const session = deps.auth.sessionById(sessionId);
+		return { sessionId, ...(session?.label === undefined ? {} : { label: session.label }) };
+	};
 	const dispatch = (command: WsPayload<"orchestration.dispatchCommand">) =>
-		toPromiseEffect(
-			() => dispatchCommand(bridge, command, clientProvenance(command), log),
-			(message) => new OrchestrationV2DispatchCommandError({ commandId: command.commandId, commandType: command.type, message }),
-		).pipe(
-			// What a client does says where its user is: whether a notification is still needed turns on it.
-			Effect.tap(() => (deps.userNotifications === undefined ? Effect.void : Effect.map(CurrentAuthSession, ({ connectionId }) => deps.userNotifications?.command(connectionId, command)))),
-			Effect.map((sequence) => ({ sequence })),
-			Effect.tapError((error) => Effect.sync(() => log.warn("command failed", { type: command.type, error: error.message }))),
+		Effect.flatMap(CurrentAuthSession, ({ sessionId }) =>
+			toPromiseEffect(
+				() => dispatchCommand(bridge, command, clientProvenance(command), log, clientOf(sessionId)),
+				(message) => new OrchestrationV2DispatchCommandError({ commandId: command.commandId, commandType: command.type, message }),
+			).pipe(
+				// What a client does says where its user is: whether a notification is still needed turns on it.
+				Effect.tap(() => (deps.userNotifications === undefined ? Effect.void : Effect.map(CurrentAuthSession, ({ connectionId }) => deps.userNotifications?.command(connectionId, command)))),
+				Effect.map((sequence) => ({ sequence })),
+				Effect.tapError((error) => Effect.sync(() => log.warn("command failed", { type: command.type, error: error.message }))),
+			),
 		);
 
 	const handlers: WsHandlers = {
@@ -668,37 +674,41 @@ export function makeRpcLayer(deps: RpcDeps) {
 				(message) => new OrchestrationV2GetThreadProjectionError({ threadId: input.threadId, message }),
 			).pipe(Effect.map((result) => result.projection)),
 		[`orchestration.launchThread`]: (input) =>
-			toPromiseEffect(
-				async () => {
-					const message = input.initialMessage;
-					const threadId = await bridge.launchThread({
-						commandId: input.commandId,
-						threadId: input.threadId,
-						projectId: input.projectId,
-						title: input.title,
-						generateTitle: input.generateTitle === true,
-						modelSelection: input.modelSelection,
-						workspaceStrategy: input.workspaceStrategy,
-						reuseExistingThread: input.reuseExistingThread,
-						provenance: { createdBy: "user", creationSource: input.creationSource ?? "web" },
-						initialMessage:
-							message === undefined
-								? undefined
-								: {
-										messageId: message.messageId,
-										text: message.text,
-										...(message.context === undefined ? {} : { context: message.context }),
-										attachments: attachmentRecords(message.attachments),
-									},
-					});
-					const { projection } = await bridge.projection(threadId);
-					return { threadId: ThreadId.make(threadId), projection, resumed: false };
-				},
-				// The declared failure is `OrchestrationV2ThreadLaunchError`, and its payload names the project the client
-				// asked about — the whole point of the field (design.md, Invariants).
-				// T3 0.1.14: a launch whose thread id was taken says so, and T3's web app gives the draft a new thread id.
-				(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}), ...(error instanceof ThreadLaunchRefusedError && error.cause !== undefined ? { cause: error.cause } : {}) }),
-			),
+			Effect.flatMap(CurrentAuthSession, ({ sessionId }) => {
+				const client = clientOf(sessionId);
+				return toPromiseEffect(
+					async () => {
+						const message = input.initialMessage;
+						const threadId = await bridge.launchThread({
+							commandId: input.commandId,
+							threadId: input.threadId,
+							projectId: input.projectId,
+							title: input.title,
+							generateTitle: input.generateTitle === true,
+							modelSelection: input.modelSelection,
+							workspaceStrategy: input.workspaceStrategy,
+							reuseExistingThread: input.reuseExistingThread,
+							provenance: { createdBy: "user", creationSource: input.creationSource ?? "web" },
+							client,
+							initialMessage:
+								message === undefined
+									? undefined
+									: {
+											messageId: message.messageId,
+											text: message.text,
+											...(message.context === undefined ? {} : { context: message.context }),
+											attachments: attachmentRecords(message.attachments),
+										},
+						});
+						const { projection } = await bridge.projection(threadId);
+						return { threadId: ThreadId.make(threadId), projection, resumed: false };
+					},
+					// The declared failure is `OrchestrationV2ThreadLaunchError`, and its payload names the project the client
+					// asked about — the whole point of the field (design.md, Invariants).
+					// T3 0.1.14: a launch whose thread id was taken says so, and T3's web app gives the draft a new thread id.
+					(message, error) => new OrchestrationV2ThreadLaunchError({ commandId: input.commandId, projectId: input.projectId, message, ...(error instanceof ThreadIdTakenError ? { threadIdTaken: true as const } : {}), ...(error instanceof ThreadLaunchRefusedError && error.cause !== undefined ? { cause: error.cause } : {}) }),
+				);
+			}),
 		// T3's scheduled tasks (`scheduled-tasks.ts`); a refusal is the contract's typed error, which the edit dialog
 		// shows as a toast.
 		// T3's `subscribeList`: subscribed before the snapshot, so no change falls between; then a fresh list per change.

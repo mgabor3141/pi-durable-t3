@@ -147,6 +147,8 @@ export type MessageInput = {
 	readonly provenance?: Provenance;
 	/** Extra content blocks (an image) appended after the text block, so the model receives the image inline. */
 	readonly blocks?: readonly ContentBlock[];
+	/** A hidden text block before the message text, first in its content: the integrator's sender block. */
+	readonly prefix?: string;
 	/** The message's persisted images and files, placed in the entry's `data` (the projection shows them after a restart). */
 	readonly attachments?: readonly { type?: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number }[];
 	/** T3's structured composer context: the records its text references resolve against. Placed in the entry's `data`. */
@@ -846,11 +848,13 @@ export class Threads {
 	/** A message's model content and its entry's data. */
 	#prompt(input: MessageInput): { content: UserInput; data: Record<string, JsonValue> } {
 		// Text-only keeps a plain-string content (unchanged prompt-cache shape); an image appends its block after the
-		// text block, so the model receives [text, image] exactly as pi-ai's user content carries an image.
+		// text block, so the model receives [text, image] exactly as pi-ai's user content carries an image. A prefix is a
+		// hidden block first, so T3 still shows only what the person typed.
+		const extra = input.blocks ?? [];
 		const content: UserInput =
-			input.blocks === undefined || input.blocks.length === 0
-				? input.message
-				: ([{ type: "text", text: input.message }, ...input.blocks] as UserInput);
+			input.prefix === undefined
+				? (extra.length === 0 ? input.message : ([{ type: "text", text: input.message }, ...extra] as UserInput))
+				: ([{ type: "text", text: input.prefix, hidden: true }, { type: "text", text: input.message }, ...extra] as UserInput);
 		// The entry's data carries the message id and the message's images (state.md: no side store — the entry is the record).
 		const data: Record<string, JsonValue> = {};
 		if (input.messageId !== undefined) data.messageId = input.messageId;
