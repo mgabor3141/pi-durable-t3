@@ -1237,6 +1237,30 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 	}
 	pushShown(Infinity);
 	pushApprovals(Infinity);
+	// Prompt processing: upstream says the provider is reading the prompt, and no output has arrived yet. It is placed
+	// above pending steers (and the timeline footer's queued messages) so it stays where reading began.
+	// A quiet tool row (not model text) with the live token count and percentage; gone when reading finishes (100%),
+	// the first output lands or the request ends. The host keeps the progress in memory only.
+	const processing = meta.promptProcessing;
+	if (
+		processing !== undefined &&
+		running &&
+		live?.run !== undefined &&
+		live.generation !== undefined &&
+		live.generation.message === undefined &&
+		live.generation.retry === undefined &&
+		live.generation.deferred === undefined
+	) {
+		turnItems.push({
+			...base(`ti-processing-${runId}`, processing.startedAt, "completed", true),
+			title: processing.title,
+			type: "dynamic_tool",
+			toolName: "prompt_processing",
+			input: {},
+			output: processing.output,
+		} as Any);
+	}
+
 	// The steers pi has not placed yet: in the run they steer, waiting to be read, as T3 shows a steer its provider
 	// holds until the agent reads it (`steer.updated` pending). pi reads one at the run's next boundary: after the tool
 	// calls in flight, or at the end of the answer. The row is the one the placed steer keeps (`userItemId`), so it
@@ -1261,28 +1285,6 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 			} as Any);
 			messages.push({ ...author, ...sender, id: id(steer.messageId), threadId: id(threadId), runId: id(runId), nodeId: id(nodeId), role: "user", text: steer.text, attachments: [...steer.attachments], ...(context === undefined ? {} : { context }), streaming: false, createdAt: time(at), updatedAt: time(at) } as Any);
 		}
-	}
-	// Prompt processing: upstream says the provider is reading the prompt, and no output has arrived yet.
-	// A quiet tool row (not model text) with the live token count and percentage; gone when reading finishes (100%),
-	// the first output lands or the request ends. The host keeps the progress in memory only.
-	const processing = meta.promptProcessing;
-	if (
-		processing !== undefined &&
-		running &&
-		live?.run !== undefined &&
-		live.generation !== undefined &&
-		live.generation.message === undefined &&
-		live.generation.retry === undefined &&
-		live.generation.deferred === undefined
-	) {
-		turnItems.push({
-			...base(`ti-processing-${runId}`, processing.startedAt, "completed", true),
-			title: processing.title,
-			type: "dynamic_tool",
-			toolName: "prompt_processing",
-			input: {},
-			output: processing.output,
-		} as Any);
 	}
 	// A Stop the run has not answered yet: its end removes this, as a run that ends removes T3's banner.
 	const stop = running ? meta.stop : undefined;

@@ -58,7 +58,7 @@ async function setup() {
 	return { f, bridge, thread, startRequest, setProgress: (steps: ProgressStep[]) => { progressSteps = steps; } };
 }
 
-type Item = { id: string; type: string; title?: string; output?: string; toolName?: string; runId: string | null; status?: string };
+type Item = { id: string; type: string; title?: string; output?: string; toolName?: string; runId: string | null; status?: string; text?: string; ordinal: number };
 
 it("shows nothing while a request waits without upstream progress, even long after the old threshold, and shows Reading progress only once it arrives", { timeout: 60_000 }, async () => {
 	const { f, bridge, startRequest, setProgress } = await setup();
@@ -105,6 +105,36 @@ it("shows nothing while a request waits without upstream progress, even long aft
 	held.release();
 	const done = (await bridge.waitFor("t", (projection) => (projection.messages.some((message) => message.role === "assistant" && message.text === "done") && projection.runs.every((run) => run.status === "completed") ? projection : undefined), 15_000))!;
 	expect((done.turnItems as unknown as Item[]).some((item) => item.toolName === "prompt_processing"), "gone once output arrived").toBe(false);
+});
+
+it("keeps the reading row above pending steering and queued messages", { timeout: 60_000 }, async () => {
+	const { f, bridge, startRequest, setProgress } = await setup();
+	setProgress([{ delay: 20, value: { total: 200_000, cache: 0, processed: 30_000, time_ms: 1_000 } }]);
+	const held = gated("done");
+	f.model.respond(held.step);
+	await bridge.sendMessage({ threadId: "t", commandId: "c0", messageId: "m0", text: "go", mode: "start" });
+	await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "running") ? projection : undefined), 10_000);
+	await startRequest();
+	await bridge.waitFor("t", (projection) => (projection.turnItems.some((item) => item.type === "dynamic_tool" && item.toolName === "prompt_processing") ? projection : undefined), 10_000);
+
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "steer now", mode: "steer" });
+	await bridge.sendMessage({ threadId: "t", commandId: "c2", messageId: "m2", text: "queue now", mode: "queue" });
+	const after = (await bridge.waitFor("t", (projection) => {
+		const items = projection.turnItems as unknown as Item[];
+		const steer = items.find((item) => item.type === "user_message" && item.text === "steer now");
+		const queued = projection.runs.find((run) => projection.messages.find((message) => message.id === run.userMessageId)?.text === "queue now");
+		return steer !== undefined && queued !== undefined ? projection : undefined;
+	}, 10_000))!;
+	const items = after.turnItems as unknown as (Item & { ordinal: number })[];
+	const reading = items.find((item) => item.toolName === "prompt_processing")!;
+	const steer = items.find((item) => item.type === "user_message" && item.text === "steer now")!;
+	expect(reading, "still shown while the request waits").toBeDefined();
+	expect(reading.ordinal).toBeLessThan(steer.ordinal);
+	expect(items.indexOf(reading)).toBeLessThan(items.indexOf(steer));
+	const queued = after.runs.find((run) => after.messages.find((message) => message.id === run.userMessageId)?.text === "queue now")!;
+	expect(queued.status).toBe("queued");
+	await bridge.interrupt("t");
+	held.release();
 });
 
 it("reads llama.cpp prompt_progress totals and timed percentages (cache-adjusted) and formats the progress row", () => {
