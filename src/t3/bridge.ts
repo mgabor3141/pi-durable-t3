@@ -185,13 +185,18 @@ export type ProjectMutation = {
 const STOP_ADMIT_MS = 1_000;
 /** How often the memory log is written (`Bridge.memory`); it is also written when a client disconnects. */
 const MEMORY_LOG_MS = 30 * 60_000;
+/** The prompt-reading row appears this long after the first nonzero upstream progress, so a short read never flashes. */
+const PROMPT_PROGRESS_SHOW_DELAY_MS = 2_000;
 
 /** In-memory prompt-processing record for one conversation's provider request. */
 type PromptProcessingEntry = {
 	readonly startedAt: number;
 	readonly sessionId?: string;
 	progress?: ProviderPromptProgress;
+	/** When the row may first appear: the first nonzero progress time + delay. */
+	visibleAt?: number;
 	refreshTimer?: NodeJS.Timeout;
+	showTimer?: NodeJS.Timeout;
 };
 /** Whether a provider host is known to be llama.cpp (for `return_progress` injection). */
 type LlamaHostState = { state: "llama" | "unknown" | "probing"; probe?: Promise<void> };
@@ -727,7 +732,7 @@ export class Bridge {
 		if (!this.#waitingForFirstOutput(live)) return undefined;
 		const entry = this.#promptProcessing.get(conversationId);
 		const progress = entry?.progress;
-		if (entry === undefined || progress === undefined || !promptProgressVisible(progress)) return undefined;
+		if (entry === undefined || progress === undefined || !promptProgressVisible(progress) || entry.visibleAt === undefined || Date.now() < entry.visibleAt) return undefined;
 		return { startedAt: entry.startedAt, title: promptProgressTitle(progress), output: promptProgressOutput(progress) };
 	}
 
@@ -735,6 +740,7 @@ export class Bridge {
 	async #promptProcessingStarted(input: PromptProcessingStart): Promise<unknown | undefined> {
 		const prior = this.#promptProcessing.get(input.conversationId);
 		if (prior?.refreshTimer !== undefined) clearTimeout(prior.refreshTimer);
+		if (prior?.showTimer !== undefined) clearTimeout(prior.showTimer);
 		const hadRow = prior?.progress !== undefined && prior.progress.percent < 1;
 		const entry: PromptProcessingEntry = {
 			startedAt: Date.now(),
@@ -764,6 +770,19 @@ export class Bridge {
 		// Ignore a 0% report: it arrives before upstream reports how many tokens need reading. A 100% report is kept so the row disappears.
 		if (progress === undefined || (!promptProgressVisible(progress) && progress.percent < 1)) return;
 		entry.progress = progress;
+		if (progress.percent < 1 && entry.visibleAt === undefined) {
+			entry.visibleAt = Date.now() + PROMPT_PROGRESS_SHOW_DELAY_MS;
+			entry.showTimer = setTimeout(() => {
+				const current = this.#promptProcessing.get(conversationId);
+				if (current !== entry) return;
+				entry.showTimer = undefined;
+				this.#refreshPromptProcessingViews(conversationId);
+			}, PROMPT_PROGRESS_SHOW_DELAY_MS);
+			entry.showTimer.unref();
+		} else if (progress.percent >= 1 && entry.showTimer !== undefined) {
+			clearTimeout(entry.showTimer);
+			entry.showTimer = undefined;
+		}
 		if (entry.refreshTimer === undefined) {
 			entry.refreshTimer = setTimeout(() => {
 				const current = this.#promptProcessing.get(conversationId);
@@ -778,6 +797,7 @@ export class Bridge {
 	#promptProcessingEnded(conversationId: number): void {
 		const entry = this.#promptProcessing.get(conversationId);
 		if (entry?.refreshTimer !== undefined) clearTimeout(entry.refreshTimer);
+		if (entry?.showTimer !== undefined) clearTimeout(entry.showTimer);
 		this.#promptProcessing.delete(conversationId);
 		if (entry?.sessionId !== undefined && this.#promptSessions.get(entry.sessionId) === conversationId) {
 			this.#promptSessions.delete(entry.sessionId);
@@ -2325,7 +2345,10 @@ export class Bridge {
 		this.#stops.close();
 		clearInterval(this.#memoryTimer);
 		await this.automations.close();
-		for (const entry of this.#promptProcessing.values()) if (entry.refreshTimer !== undefined) clearTimeout(entry.refreshTimer);
+		for (const entry of this.#promptProcessing.values()) {
+			if (entry.refreshTimer !== undefined) clearTimeout(entry.refreshTimer);
+			if (entry.showTimer !== undefined) clearTimeout(entry.showTimer);
+		}
 		this.#promptProcessing.clear();
 		this.#promptSessions.clear();
 		this.#llamaHosts.clear();

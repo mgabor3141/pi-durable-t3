@@ -143,7 +143,8 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   other way, each is answered at once. It relies on pi-durable placing queued messages one at a time (`followUpMode`,
   the default). The other commands (`/context`, `/undo`, `/redo`, `/tree`, `/continue`) are answered when they arrive.
 - `t3.promptProcessing()` (an extension to install on the Harness's registry): a provider request that is reading its
-  prompt shows a quiet `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run, updating as
+  prompt shows a quiet `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run 2 seconds after the
+  first nonzero upstream `prompt_progress` report (a 0% report shows nothing, so short reads never flash), updating as
   upstream progress arrives; it disappears once reading finishes (100%), output arrives, or the request ends. Only
   real upstream progress is shown: llama.cpp's `prompt_progress` stream chunks (the bridge adds `return_progress` to a
   host proven as llama.cpp, and wraps the raw `Models.streamSimple` to see raw provider stream events); a provider that
