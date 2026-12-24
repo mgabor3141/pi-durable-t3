@@ -60,7 +60,8 @@ it("builds T3's ready status and forwards PCM16 as multipart WAV, model, languag
 		state: "ready",
 		modelId: "whisper-large-v3",
 		model: "Local Whisper",
-		supportsStreaming: false,
+		supportsStreaming: true,
+		supportsStreamPcm16: true,
 		supportsBufferedStreaming: false,
 		supportsTranslation: false,
 		supportsLanguageDetection: true,
@@ -140,6 +141,36 @@ it("T3 can choose the host as a dictation destination and transcribe through its
 		});
 		expect(transcribed.status).toBe(200);
 		expect(await transcribed.json()).toEqual({ text: "hi from claw" });
+
+		// T3's live speech socket: media ticket, start options, PCM16 chunks, update acks, finish -> finished text.
+		const ticketResponse = await fetch(`http://127.0.0.1:${PORT}/api/auth/websocket-ticket/media`, { method: "POST", headers });
+		expect(ticketResponse.status).toBe(200);
+		const { ticket } = (await ticketResponse.json()) as { ticket: string };
+		const events: Record<string, unknown>[] = [];
+		const socket = new WebSocket(`ws://127.0.0.1:${PORT}/ws/voice?wsTicket=${encodeURIComponent(ticket)}`);
+		const finished = new Promise<void>((resolve, reject) => {
+			socket.addEventListener("message", (event) => {
+				const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+				events.push(parsed);
+				if (parsed.type === "finished" || parsed.type === "error") resolve();
+			});
+			socket.addEventListener("error", () => reject(new Error("voice socket failed")));
+			socket.addEventListener("close", () => resolve());
+		});
+		await new Promise<void>((resolve, reject) => {
+			socket.addEventListener("open", () => resolve());
+			socket.addEventListener("error", () => reject(new Error("voice socket did not open")));
+		});
+		socket.send(JSON.stringify({ type: "start", options, audioEncoding: "pcm16", partialText: true }));
+		socket.send(new Uint8Array([0, 0, 0, 64]));
+		socket.send(new Uint8Array([0, 0, 0, 64]));
+		socket.send(JSON.stringify({ type: "finish" }));
+		await finished;
+		expect(events.map((event) => event.type)).toEqual(["ready", "update", "update", "finished"]);
+		expect(events[1]).toMatchObject({ revision: 1, text: null });
+		expect(events[2]).toMatchObject({ revision: 2, text: null });
+		expect(events[3]).toMatchObject({ text: "hi from claw" });
+		socket.close();
 	} finally {
 		await t3.close();
 	}

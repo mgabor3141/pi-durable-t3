@@ -19,6 +19,7 @@ import {
 	ORCHESTRATION_PROTOCOL_HEADER,
 	ORCHESTRATION_PROTOCOL_QUERY_PARAM,
 	ORCHESTRATION_PROTOCOL_VERSION,
+	SPEECH_STREAM_PATH,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
@@ -57,6 +58,7 @@ import { CurrentAuthSession } from "./session-context.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import type { PreviewSessions } from "./preview.ts";
 import type { DictationConfig } from "../dictation-config.ts";
+import { runDictationSocket } from "./dictation-socket.ts";
 import { makePreviewStreamHandler } from "./preview-http.ts";
 import { McpOAuth } from "./mcp-oauth.ts";
 import { messageOf } from "../host-errors.ts";
@@ -516,6 +518,16 @@ export function makeServerLayer(deps: {
 			}),
 		),
 		...(preview === undefined ? [] : [HttpRouter.add("GET", "/api/preview-stream/*", makePreviewStreamHandler({ auth, preview, resolveSession: resolveMediaSession, sessionCookieName: SESSION_COOKIE_NAME, log }))]),
+		...(dictation === undefined ? [] : [HttpRouter.add("GET", SPEECH_STREAM_PATH, Effect.gen(function* () {
+			const request = yield* HttpServerRequest.HttpServerRequest;
+			const url = new URL(request.url, "http://bridge");
+			const tokenHash = auth.consumeTicket(url.searchParams.get("wsTicket"), "media") ?? resolveSession(request)?.hash;
+			const session = tokenHash === undefined ? undefined : auth.sessionOfTokenHash(tokenHash);
+			if (session === undefined || !session.scopes.includes(AuthOrchestrationOperateScope)) return HttpServerResponse.empty({ status: 401 });
+			const socket = yield* request.upgrade;
+			yield* runDictationSocket(socket, dictation).pipe(Effect.scoped);
+			return HttpServerResponse.empty();
+		}))]),
 		HttpRouter.add(
 			"GET",
 			"/ws",

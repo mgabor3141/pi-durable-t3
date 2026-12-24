@@ -38,7 +38,8 @@ export function dictationStatus(config: DictationConfig): EnvironmentSpeechStatu
 		modelId,
 		model: config.name?.trim() || modelId,
 		size: 0,
-		supportsStreaming: false,
+		supportsStreaming: true,
+		supportsStreamPcm16: true,
 		supportsBufferedStreaming: false,
 		supportsTranslation: false,
 		supportsLanguageDetection: true,
@@ -100,9 +101,14 @@ function promptOf(options: SpeechTranscriptionOptions): string | undefined {
 	return unique.length === 0 ? undefined : unique.join(", ").slice(0, 2_000);
 }
 
-/** Forward one T3 framed PCM request to the configured endpoint; resolves with the transcription text. */
-export async function transcribeDictation(config: DictationConfig, payload: Uint8Array, timeoutMs = 130_000): Promise<string> {
-	const { audio, encoding, options } = decodeSpeechPcmRequestRaw(payload);
+/** Forward raw PCM (float32 bytes or 16-bit little-endian samples) to the configured endpoint. */
+export async function transcribeAudio(
+	config: DictationConfig,
+	audio: Uint8Array,
+	encoding: "float32" | "pcm16",
+	options: SpeechTranscriptionOptions,
+	timeoutMs = 120_000,
+): Promise<string> {
 	const form = new FormData();
 	form.set("file", new Blob([wavFile(audio, encoding)], { type: "audio/wav" }), "audio.wav");
 	form.set("model", dictationModelId(config));
@@ -126,4 +132,10 @@ export async function transcribeDictation(config: DictationConfig, payload: Uint
 	const text = typeof parsed === "object" && parsed !== null ? (parsed as { text?: unknown }).text : undefined;
 	if (typeof text !== "string") throw new Error("dictation endpoint returned no text");
 	return text;
+}
+
+/** Forward one T3 framed PCM request to the configured endpoint; resolves with the transcription text. */
+export async function transcribeDictation(config: DictationConfig, payload: Uint8Array, timeoutMs = 130_000): Promise<string> {
+	const { audio, encoding, options } = decodeSpeechPcmRequestRaw(payload);
+	return transcribeAudio(config, audio, encoding, options, timeoutMs);
 }
