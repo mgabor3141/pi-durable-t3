@@ -68,8 +68,13 @@ function float32ToPcm16(audio: Uint8Array): Uint8Array {
 	return out;
 }
 
+/** PCM16 bytes for audio in either format T3's speech requests carry. */
+export function pcm16Of(audio: Uint8Array, encoding: "float32" | "pcm16"): Uint8Array {
+	return encoding === "pcm16" ? audio : float32ToPcm16(audio);
+}
+
 function wavFile(audio: Uint8Array, encoding: "float32" | "pcm16"): Uint8Array {
-	const pcm = encoding === "pcm16" ? audio : float32ToPcm16(audio);
+	const pcm = pcm16Of(audio, encoding);
 	if (pcm.byteLength % 2 !== 0) throw new Error("Invalid 16-bit PCM audio length.");
 	const out = new Uint8Array(44 + pcm.byteLength);
 	const view = new DataView(out.buffer);

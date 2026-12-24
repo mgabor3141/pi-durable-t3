@@ -1,6 +1,7 @@
 // Dictation: T3's voice transcription endpoint forwards T3's framed PCM request to a configured OpenAI-compatible
 // transcription endpoint and returns its text; the host is selectable in T3 only when configured.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { WebSocketServer } from "ws";
 import { join } from "node:path";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { expect, it, onTestFinished } from "vitest";
@@ -39,6 +40,51 @@ async function upstream(answer: (request: IncomingMessage, body: Buffer, respons
 	const address = server.address();
 	if (typeof address !== "object" || address === null) throw new Error("upstream did not bind");
 	return `http://127.0.0.1:${address.port}/v1/audio/transcriptions`;
+}
+
+/** A fake OpenAI-realtime transcription endpoint: session.update, append (base64 PCM16) and commit. */
+async function realtimeUpstream() {
+	const server = createServer();
+	const wss = new WebSocketServer({ server });
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	onTestFinished(async () => {
+		for (const client of wss.clients) client.terminate();
+		await new Promise<void>((resolve) => wss.close(() => resolve()));
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	});
+	const address = server.address();
+	if (typeof address !== "object" || address === null) throw new Error("realtime upstream did not bind");
+	const audio: Buffer[] = [];
+	wss.on("connection", (socket) => {
+		socket.on("message", (raw) => {
+			const message = JSON.parse(raw.toString()) as Record<string, unknown>;
+			if (message.type === "session.update") {
+				socket.send(JSON.stringify({ type: "session.updated", session: { type: "transcription" } }));
+			} else if (message.type === "input_audio_buffer.append" && typeof message.audio === "string") {
+				audio.push(Buffer.from(message.audio, "base64"));
+				socket.send(JSON.stringify({
+					type: "conversation.item.input_audio_transcription.delta",
+					item_id: "item_0",
+					content_index: 0,
+					delta: "hel",
+					committed: "hello",
+					tentative: " wor",
+				}));
+			} else if (message.type === "input_audio_buffer.commit") {
+				socket.send(JSON.stringify({
+					type: "conversation.item.input_audio_transcription.completed",
+					item_id: "item_0",
+					content_index: 0,
+					transcript: "hello world",
+				}));
+			}
+		});
+	});
+	const address2 = server.address() as { port: number };
+	return {
+		endpoint: `http://127.0.0.1:${address2.port}/v1/audio/transcriptions`,
+		audio,
+	};
 }
 
 function formField(body: Buffer, name: string): string | undefined {
@@ -102,6 +148,96 @@ it("widens Float32 PCM to a 16-bit WAV and rejects a failed upstream answer", as
 	const config: DictationConfig = { endpoint };
 	await expect(transcribeDictation(config, payload)).rejects.toThrow("dictation endpoint answered 500");
 	expect(wavSize).toBe(floats.length * 2);
+});
+
+it("forwards live PCM chunks to the realtime endpoint, exposes partial text, and finishes with the final transcript", { timeout: 60_000 }, async () => {
+	const PORT = 4986;
+	const upstream = await realtimeUpstream();
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const stateDir = join(f.root, "t3-state");
+	const t3 = await attachT3(f.harness, {
+		models: f.model.models,
+		stateDir,
+		env: new NodeExecutionEnv({ cwd: f.root }),
+		listen: { host: "127.0.0.1", port: PORT },
+		dictation: { endpoint: upstream.endpoint, model: "nemotron-3.5-asr-streaming-0.6b" },
+	});
+	try {
+		expect(await waitListening(PORT)).toBe(true);
+		const token = await pair(PORT, mintPairingCode(stateDir).code);
+		const ticket = (await (await fetch(`http://127.0.0.1:${PORT}/api/auth/websocket-ticket/media`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).json()) as { ticket: string };
+		const socket = new WebSocket(`ws://127.0.0.1:${PORT}/ws/voice?wsTicket=${encodeURIComponent(ticket.ticket)}`);
+		const events: Record<string, unknown>[] = [];
+		const waiters: ((event: Record<string, unknown>) => void)[] = [];
+		socket.addEventListener("message", (event) => {
+			const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+			const waiter = waiters.shift();
+			if (waiter !== undefined) waiter(parsed);
+			else events.push(parsed);
+		});
+		const next = () => new Promise<Record<string, unknown>>((resolve, reject) => {
+			if (events.length > 0) resolve(events.shift()!);
+			else waiters.push(resolve);
+			setTimeout(() => reject(new Error("voice event timed out")), 5_000);
+		});
+		await new Promise<void>((resolve, reject) => {
+			socket.addEventListener("open", () => resolve());
+			socket.addEventListener("error", () => reject(new Error("voice socket did not open")));
+		});
+		socket.send(JSON.stringify({ type: "start", options, audioEncoding: "pcm16", partialText: true }));
+		expect(await next()).toEqual({ type: "ready" });
+		socket.send(new Uint8Array([0, 0, 10, 0]));
+		expect(await next()).toMatchObject({ type: "update", revision: 1, text: null });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		socket.send(new Uint8Array([0, 0, 20, 0]));
+		expect(await next()).toMatchObject({ type: "update", revision: 2, text: { committed: "hello", tentative: " wor" } });
+		socket.send(JSON.stringify({ type: "finish" }));
+		expect(await next()).toMatchObject({ type: "finished", text: "hello world" });
+		expect(Buffer.concat(upstream.audio).byteLength).toBe(8);
+		socket.close();
+	} finally {
+		await t3.close();
+	}
+});
+
+it("respects partialText:false on the voice socket, acknowledging chunks with null text", { timeout: 60_000 }, async () => {
+	const PORT = 4987;
+	const upstream = await realtimeUpstream();
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const stateDir = join(f.root, "t3-state");
+	const t3 = await attachT3(f.harness, {
+		models: f.model.models,
+		stateDir,
+		env: new NodeExecutionEnv({ cwd: f.root }),
+		listen: { host: "127.0.0.1", port: PORT },
+		dictation: { endpoint: upstream.endpoint },
+	});
+	try {
+		expect(await waitListening(PORT)).toBe(true);
+		const token = await pair(PORT, mintPairingCode(stateDir).code);
+		const ticket = (await (await fetch(`http://127.0.0.1:${PORT}/api/auth/websocket-ticket/media`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).json()) as { ticket: string };
+		const socket = new WebSocket(`ws://127.0.0.1:${PORT}/ws/voice?wsTicket=${encodeURIComponent(ticket.ticket)}`);
+		const events: Record<string, unknown>[] = [];
+		socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data)) as Record<string, unknown>));
+		await new Promise<void>((resolve, reject) => {
+			socket.addEventListener("open", () => resolve());
+			socket.addEventListener("error", () => reject(new Error("voice socket did not open")));
+		});
+		socket.send(JSON.stringify({ type: "start", options, audioEncoding: "pcm16", partialText: false }));
+		socket.send(new Uint8Array([0, 0, 10, 0]));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		socket.send(new Uint8Array([0, 0, 20, 0]));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		socket.send(JSON.stringify({ type: "finish" }));
+		for (let i = 0; i < 100 && !events.some((event) => event.type === "finished"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(events.map((event) => event.type)).toEqual(["ready", "update", "update", "finished"]);
+		expect(events[1]).toMatchObject({ revision: 1, text: null });
+		expect(events[2]).toMatchObject({ revision: 2, text: null });
+		expect(events[3]).toMatchObject({ text: "hello world" });
+		socket.close();
+	} finally {
+		await t3.close();
+	}
 });
 
 it("T3 can choose the host as a dictation destination and transcribe through its HTTP API", { timeout: 60_000 }, async () => {
