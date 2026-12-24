@@ -525,7 +525,7 @@ export function makeServerLayer(deps: {
 			const session = tokenHash === undefined ? undefined : auth.sessionOfTokenHash(tokenHash);
 			if (session === undefined || !session.scopes.includes(AuthOrchestrationOperateScope)) return HttpServerResponse.empty({ status: 401 });
 			const socket = yield* request.upgrade;
-			yield* runDictationSocket(socket, dictation).pipe(Effect.scoped);
+			yield* runDictationSocket(socket, dictation).pipe(Effect.scoped, Effect.catch(() => Effect.void));
 			return HttpServerResponse.empty();
 		}))]),
 		HttpRouter.add(

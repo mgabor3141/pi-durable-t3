@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
 import { transcribeAudio, type DictationConfig } from "./dictation.ts";
 
@@ -24,7 +25,7 @@ type StreamState = {
 };
 
 /** One socket owns one stream. Audio is accumulated in arrival order; finish sends the transcription. */
-export function runDictationSocket(socket: Socket.Socket, config: DictationConfig) {
+export function runDictationSocket(socket: Socket.Socket, config: DictationConfig): Effect.Effect<void, Socket.SocketError, Scope.Scope> {
 	return Effect.gen(function* () {
 		const writer = yield* socket.writer;
 		const reader = yield* socket.reader;
