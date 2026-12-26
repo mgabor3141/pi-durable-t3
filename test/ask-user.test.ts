@@ -54,10 +54,10 @@ async function open(f: Pick<ThreadsFixture, "threads" | "registry" | "model">, s
 	return bridge;
 }
 
-async function setup() {
+async function setup(options: { tokensPerSecond?: number } = {}) {
 	runs = 0;
 	const asking = { current: undefined as Extension | undefined };
-	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const f = await makeThreads({ projects: [{ id: "p" }], ...(options.tokensPerSecond === undefined ? {} : { tokensPerSecond: options.tokensPerSecond }) });
 	const thread = await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p" });
 	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-ask-"));
 	onTestFinished(() => rm(scratch, { recursive: true, force: true }));
@@ -82,6 +82,35 @@ async function setup() {
 }
 
 const ask = (callId: string, questions: unknown[]) => fauxAssistantMessage([fauxToolCall("ask_user", { questions: questions as never }, { id: callId })], { stopReason: "toolUse" });
+
+
+it("does not show the question card or its request while the ask_user arguments are still streaming", { timeout: 60_000 }, async () => {
+	const { f, bridge, thread, card } = await setup({ tokensPerSecond: 30 });
+	f.model.respond(
+		ask("call-slow", [{ header: "Area", question: "Which area should we work on? " + "detail ".repeat(60), options: [{ label: "One", description: "First" }] }]),
+		fauxAssistantMessage("done"),
+	);
+	await bridge.sendMessage({ threadId: "t", commandId: "c-slow", messageId: "m-slow", text: "Set up.", mode: "start" });
+	// Catch the partial tool call once its first question text has begun to stream; the card must not exist yet.
+	let sawPartial = false;
+	for (let tries = 0; tries < 1000; tries++) {
+		const live = await f.harness.snapshot(LiveDoc, thread.head as ConversationId, BACKGROUND_CONTEXT);
+		const message = (live?.generation?.message ?? undefined) as { content?: { type?: string; name?: string; arguments?: { questions?: unknown[] } }[] } | undefined;
+		const block = message?.content?.find((candidate) => candidate.type === "toolCall" && candidate.name === "ask_user");
+		if (Array.isArray(block?.arguments?.questions) && block.arguments.questions.length > 0) {
+			sawPartial = true;
+			const { projection } = await bridge.projection("t");
+			expect((projection.turnItems as unknown as Card[]).some((candidate) => candidate.type === "user_input_request")).toBe(false);
+			expect((projection.runtimeRequests as unknown as Request[]).some((request) => request.kind === "user_input")).toBe(false);
+			break;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	expect(sawPartial, "the ask_user arguments streamed partially").toBe(true);
+	const waiting = await card("pending");
+	expect(waiting, "the card appears once the call has started").toBeDefined();
+	expect(waiting!.item.questions[0]!.question).toContain("detail");
+});
 
 it("asks with T3's card, and the answer is what the call returns", { timeout: 60_000 }, async () => {
 	const { f, bridge, thread, command, card, result } = await setup();

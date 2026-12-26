@@ -884,9 +884,13 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 						: "interrupted";
 			const resultAt = resultMessage?.timestamp ?? at;
 			const common = base(`ti-t${block.id}`, resultAt, itemStatus, result !== undefined);
+			// A card is the call, not its streamed arguments: T3 creates a request only when the tool starts (its
+			// arguments are complete), and a partial tool call in the live response is not a request yet.
+			const started = result !== undefined || (liveSlot !== undefined && liveSlot.status !== "pending");
 			// T3's secret card: the call is the request (`secret-requests.ts`). Its outcome is in the result's details; a
 			// call still running waits for the user, and one that ended without a result was stopped.
 			if (block.name === REQUEST_SECRET_TOOL) {
+				if (!started) continue;
 				const outcome = (resultMessage?.role === "toolResult" ? (resultMessage.details as { secretRequest?: { status?: string } } | undefined) : undefined)?.secretRequest?.status;
 				const secretStatus = itemStatus === "running" ? "pending" : outcome === "saved" || outcome === "declined" ? outcome : "cancelled";
 				const label = typeof block.arguments["label"] === "string" && block.arguments["label"].trim() !== "" ? block.arguments["label"].trim() : "Secret";
@@ -911,6 +915,7 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 			// T3's question card: the call is the request (`user-input.ts`). T3 reads whether it still waits, and the
 			// answers once it does not, from the runtime request beside the item.
 			if (block.name === ASK_USER_TOOL) {
+				if (!started) continue;
 				const requestId = userInputRequestId(block.id);
 				const questions = userInputQuestions(block.arguments);
 				const outcome = (resultMessage?.role === "toolResult" ? (resultMessage.details as { userInput?: { status?: string; answers?: Answers } } | undefined) : undefined)?.userInput;
