@@ -457,12 +457,12 @@ class PreviewTab {
 		}
 	}
 
-	async #sendStill(viewer: PreviewViewerImpl): Promise<void> {
+	async #sendStill(viewer: PreviewViewerImpl, force = false): Promise<void> {
 		const cdp = this.cdp;
-		if (cdp === undefined || this.#closed || viewer.closed || viewer.hasFrame()) return;
+		if (cdp === undefined || this.#closed || viewer.closed || (!force && viewer.hasFrame())) return;
 		try {
 			const { data } = await withTimeout(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }), CDP_TIMEOUT_MS, "preview still");
-			if (this.#closed || viewer.closed || viewer.hasFrame()) return;
+			if (this.#closed || viewer.closed || (!force && viewer.hasFrame())) return;
 			viewer.sendFrame(Buffer.from(data, "base64"));
 		} catch {
 			// The page may still be loading its first frame; the screencast will carry the next paint.
@@ -470,9 +470,12 @@ class PreviewTab {
 	}
 
 	async #restartScreencast(): Promise<void> {
-		if (!this.#screencastStarted || this.cdp === undefined) return;
-		this.#screencastStarted = false;
-		await withTimeout(this.cdp.send("Page.stopScreencast"), CDP_TIMEOUT_MS, "preview screencast stop").catch(() => undefined);
+		const cdp = this.cdp;
+		if (cdp === undefined) return;
+		if (this.#screencastStarted) {
+			this.#screencastStarted = false;
+			await withTimeout(cdp.send("Page.stopScreencast"), CDP_TIMEOUT_MS, "preview screencast stop").catch(() => undefined);
+		}
 		await this.#startScreencast();
 	}
 
@@ -565,7 +568,7 @@ class PreviewTab {
 				if (![...this.viewers].some((candidate) => !candidate.paused)) await this.#stopScreencast();
 			} else {
 				await this.#restartScreencast();
-				void this.#sendStill(viewer);
+				void this.#sendStill(viewer, true);
 			}
 			return;
 		}
@@ -575,6 +578,7 @@ class PreviewTab {
 			if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
 			viewer.setFrameCap(Math.min(7_680, Math.round(width)), Math.min(4_320, Math.round(height)));
 			await this.#restartScreencast();
+			void this.#sendStill(viewer, true);
 			return;
 		}
 		if (!viewer.canOperate) return;

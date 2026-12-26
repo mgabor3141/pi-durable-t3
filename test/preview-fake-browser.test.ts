@@ -80,7 +80,7 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 	const emitPage = (event: string, ...args: unknown[]) => {
 		for (const handler of listeners.get(event) ?? []) handler(...args);
 	};
-	return { calls, source, emitPage, setUrl: (url: string) => (currentUrl = url), page: () => lastPage };
+	return { calls, source, emitPage, setUrl: (url: string) => { currentUrl = url; }, page: () => lastPage };
 }
 
 const sink = { frame: () => undefined, json: () => undefined, close: () => undefined };
@@ -349,6 +349,10 @@ describe("a preview tab on a recording browser", () => {
 			expect(calls).toContain("cdp Page.captureScreenshot");
 			expect(frames).toHaveLength(1);
 			expect(json).toContainEqual({ type: "frameCapSupported" });
+			const viewer = await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+			await viewer.input({ type: "pause" });
+			await viewer.input({ type: "resume" });
+			expect(calls.filter((call) => call === "cdp Page.startScreencast")).toHaveLength(2);
 		} finally {
 			await preview.closeAll();
 		}
