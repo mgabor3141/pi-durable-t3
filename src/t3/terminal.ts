@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts/terminal";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import type { Logger } from "./logging.ts";
+import type { TerminalBackend, TerminalBackendInput, TerminalBackendProcess, TerminalCwdCheck } from "./terminal-backend.ts";
 
 const MAX_HISTORY_BYTES = 512 * 1024;
 const PERSIST_DEBOUNCE_MS = 250;
@@ -60,7 +61,7 @@ interface Session {
 	worktreePath: string | null;
 	status: TerminalSessionStatus;
 	pid: number | null;
-	process: IPty | null;
+	process: TerminalBackendProcess | null;
 	history: string;
 	eventSequence: number;
 	sessionGeneration: string;
@@ -74,6 +75,8 @@ interface Session {
 	runtimeEnv: Record<string, string>;
 	listeners: Set<Listener>;
 	persistTimer: NodeJS.Timeout | undefined;
+	/** Bumped whenever the backend process is replaced or stopped; stale callbacks are ignored. */
+	generation: number;
 }
 
 const sessionKey = (threadId: string, terminalId: string) => `${threadId}\u0000${terminalId}`;
@@ -149,6 +152,76 @@ function shellCandidates(env: NodeJS.ProcessEnv): ShellCandidate[] {
 	return candidates;
 }
 
+/** Local PTYs in this process's container: the default backend when the integrator supplies none. */
+export class LocalTerminalBackend implements TerminalBackend {
+	readonly #baseEnv: NodeJS.ProcessEnv;
+
+	constructor(baseEnv: NodeJS.ProcessEnv = process.env) {
+		this.#baseEnv = baseEnv;
+	}
+
+	async checkCwd(cwd: string): Promise<TerminalCwdCheck> {
+		try {
+			const info = statSync(cwd);
+			return info.isDirectory() ? { ok: true } : { ok: false, reason: "not-directory" };
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT" || code === "ENOTDIR") return { ok: false, reason: "not-found" };
+			return { ok: false, reason: "stat", cause: error };
+		}
+	}
+
+	async open(input: TerminalBackendInput): Promise<TerminalBackendProcess> {
+		const env = spawnEnvironment(this.#baseEnv, { ...input.env }, input.threadId);
+		let lastError: unknown;
+		let started: { process: IPty } | undefined;
+		const candidates = shellCandidates({ ...this.#baseEnv, ...env });
+		for (const candidate of candidates) {
+			if (candidate.shell.includes("/") && !existsSync(candidate.shell)) continue;
+			try {
+				const process = spawnPty(candidate.shell, candidate.args, {
+					name: "xterm-256color",
+					cwd: input.cwd,
+					cols: input.cols,
+					rows: input.rows,
+					env,
+				});
+				started = { process };
+				break;
+			} catch (error) {
+				lastError = error;
+			}
+		}
+		if (started === undefined) {
+			throw new Error(lastError instanceof Error ? lastError.message : `Could not start a shell in ${input.cwd}.`);
+		}
+		const process = started.process;
+		process.onData((data) => input.onData(data));
+		process.onExit(({ exitCode, signal }) =>
+			input.onExit({
+				exitCode: Number.isInteger(exitCode) ? exitCode : null,
+				exitSignal: Number.isInteger(signal) ? (signal as number) : null,
+			}),
+		);
+		return {
+			pid: process.pid,
+			write(data) {
+				process.write(typeof data === "string" ? data : Buffer.from(data));
+			},
+			resize(cols, rows) {
+				process.resize(cols, rows);
+			},
+			close() {
+				try {
+					process.kill();
+				} catch {
+					// already gone
+				}
+			},
+		};
+	}
+}
+
 export class TerminalSessions {
 	readonly managerId = randomUUID();
 	readonly #sessions = new Map<string, Session>();
@@ -156,14 +229,14 @@ export class TerminalSessions {
 	readonly #metadataListeners = new Set<MetadataListener>();
 	readonly #historyDir: string;
 	readonly #log: Logger;
-	readonly #baseEnv: NodeJS.ProcessEnv;
+	readonly #backend: TerminalBackend;
 	#disposed = false;
 
-	constructor(options: { readonly stateDir: string; readonly log: Logger; readonly env?: NodeJS.ProcessEnv }) {
+	constructor(options: { readonly stateDir: string; readonly log: Logger; readonly env?: NodeJS.ProcessEnv; readonly backend?: TerminalBackend }) {
 		this.#historyDir = join(options.stateDir, "terminal-history");
 		mkdirSync(this.#historyDir, { recursive: true });
 		this.#log = options.log;
-		this.#baseEnv = options.env ?? process.env;
+		this.#backend = options.backend ?? new LocalTerminalBackend(options.env ?? process.env);
 	}
 
 	// ---- persistence -------------------------------------------------------------------------------------------
@@ -318,30 +391,33 @@ export class TerminalSessions {
 	}
 
 	#stopProcess(session: Session): void {
+		session.generation += 1;
 		const process = session.process;
-		if (process === null) return;
 		session.process = null;
+		if (process === null) return;
 		try {
-			process.kill();
+			process.close();
 		} catch {
 			// already gone
 		}
 	}
 
-	#validateCwd(cwd: string): void {
+	async #validateCwd(cwd: string): Promise<void> {
+		let check: TerminalCwdCheck;
 		try {
-			const info = statSync(cwd);
-			if (!info.isDirectory()) throw new TerminalCwdNotDirectoryErrorClass({ cwd });
+			check = await this.#backend.checkCwd(cwd);
 		} catch (error) {
-			if (error instanceof TerminalCwdNotDirectoryErrorClass) throw error;
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === "ENOENT" || code === "ENOTDIR") throw new TerminalCwdNotFoundErrorClass({ cwd });
-			throw new TerminalCwdStatErrorClass({ cwd, cause: error });
+			check = { ok: false, reason: "stat", cause: error };
 		}
+		if (check.ok) return;
+		if (check.reason === "not-found") throw new TerminalCwdNotFoundErrorClass({ cwd });
+		if (check.reason === "not-directory") throw new TerminalCwdNotDirectoryErrorClass({ cwd });
+		throw new TerminalCwdStatErrorClass({ cwd, cause: check.cause });
 	}
 
-	#startSession(session: Session, kind: "started" | "restarted"): void {
+	async #startSession(session: Session, kind: "started" | "restarted"): Promise<void> {
 		this.#stopProcess(session);
+		const generation = session.generation;
 		session.status = "starting";
 		session.error = undefined;
 		session.pid = null;
@@ -350,60 +426,78 @@ export class TerminalSessions {
 		session.updatedAt = isoNow();
 		this.#metadataChanged(session);
 
-		const env = spawnEnvironment(this.#baseEnv, session.runtimeEnv, session.threadId);
-		let lastError: unknown;
-		let started: { process: IPty; shell: ShellCandidate } | undefined;
-		const candidates = shellCandidates({ ...env, ...this.#baseEnv });
-		for (const candidate of candidates) {
-			if (candidate.shell.includes("/") && !existsSync(candidate.shell)) continue;
-			try {
-				const process = spawnPty(candidate.shell, candidate.args, {
-					name: "xterm-256color",
-					cwd: session.cwd,
-					cols: session.cols,
-					rows: session.rows,
-					env,
-				});
-				started = { process, shell: candidate };
-				break;
-			} catch (error) {
-				lastError = error;
-			}
-		}
-
-		if (started === undefined) {
-			const message = lastError instanceof Error ? lastError.message : `Could not start a shell in ${session.cwd}.`;
+		let ended = false;
+		let process: TerminalBackendProcess;
+		try {
+			process = await this.#backend.open({
+				threadId: session.threadId,
+				terminalId: session.terminalId,
+				cwd: session.cwd,
+				cols: session.cols,
+				rows: session.rows,
+				env: session.runtimeEnv,
+				onData: (data) => {
+					if (session.generation !== generation || this.#disposed) return;
+					session.history = trimHistory(`${session.history}${data}`);
+					const sequence = this.#bump(session);
+					this.#emit(session, { type: "output", ...this.#baseEvent(session, sequence), data });
+					this.#persist(session);
+				},
+				onExit: (exit) => {
+					if (session.generation !== generation || this.#disposed) return;
+					ended = true;
+					session.process = null;
+					session.pid = null;
+					if (exit.error !== undefined) {
+						session.status = "error";
+						session.error = exit.error;
+						session.exitCode = null;
+						session.exitSignal = null;
+						const sequence = this.#bump(session);
+						this.#emit(session, { type: "error", ...this.#baseEvent(session, sequence), message: exit.error });
+					} else {
+						session.status = "exited";
+						session.error = undefined;
+						session.exitCode = exit.exitCode;
+						session.exitSignal = exit.exitSignal;
+						const sequence = this.#bump(session);
+						this.#emit(session, { type: "exited", ...this.#baseEvent(session, sequence), exitCode: exit.exitCode, exitSignal: exit.exitSignal });
+					}
+					this.#metadataChanged(session);
+					this.#persist(session, true);
+				},
+			});
+		} catch (error) {
+			if (session.generation !== generation || this.#disposed) return;
+			const message = error instanceof Error ? error.message : `Could not start a shell in ${session.cwd}.`;
 			session.status = "error";
 			session.error = message;
+			session.pid = null;
 			const sequence = this.#bump(session);
 			this.#emit(session, { type: "error", ...this.#baseEvent(session, sequence), message });
 			this.#metadataChanged(session);
 			return;
 		}
 
-		const process = started.process;
+		if (session.generation !== generation || this.#disposed) {
+			try {
+				process.close();
+			} catch {
+				// gone with the session
+			}
+			return;
+		}
+		if (ended) {
+			try {
+				process.close();
+			} catch {
+				// already exited
+			}
+			return;
+		}
 		session.process = process;
 		session.pid = process.pid;
 		session.status = "running";
-		session.process.onData((data) => {
-			if (session.process !== process || session.status !== "running") return;
-			session.history = trimHistory(`${session.history}${data}`);
-			const sequence = this.#bump(session);
-			this.#emit(session, { type: "output", ...this.#baseEvent(session, sequence), data });
-			this.#persist(session);
-		});
-		process.onExit(({ exitCode, signal }) => {
-			if (session.process !== process) return;
-			session.process = null;
-			session.pid = null;
-			session.status = "exited";
-			session.exitCode = Number.isInteger(exitCode) ? exitCode : null;
-			session.exitSignal = Number.isInteger(signal) ? (signal as number) : null;
-			const sequence = this.#bump(session);
-			this.#emit(session, { type: "exited", ...this.#baseEvent(session, sequence), exitCode: session.exitCode, exitSignal: session.exitSignal });
-			this.#metadataChanged(session);
-			this.#persist(session, true);
-		});
 		const sequence = this.#bump(session);
 		const snapshot = this.#snapshot(session);
 		if (kind === "restarted") this.#emit(session, { type: "restarted", ...this.#baseEvent(session, sequence), snapshot });
@@ -436,6 +530,7 @@ export class TerminalSessions {
 			runtimeEnv: { ...(input.env ?? {}) },
 			listeners: new Set(),
 			persistTimer: undefined,
+			generation: 0,
 		};
 		this.#sessions.set(key, session);
 		this.#closed.delete(key);
@@ -444,12 +539,12 @@ export class TerminalSessions {
 
 	async open(input: TerminalOpenInput): Promise<TerminalSessionSnapshot> {
 		if (this.#disposed) throw new Error("terminal manager is closed");
-		this.#validateCwd(input.cwd);
+		await this.#validateCwd(input.cwd);
 		const key = sessionKey(input.threadId, input.terminalId);
 		const existing = this.#sessions.get(key);
 		if (existing === undefined) {
 			const session = this.#createSession(input);
-			this.#startSession(session, "started");
+			await this.#startSession(session, "started");
 			return this.#snapshot(session);
 		}
 		const session = existing;
@@ -470,7 +565,7 @@ export class TerminalSessions {
 			session.cols = targetCols;
 			session.rows = targetRows;
 			this.#persist(session, true);
-			this.#startSession(session, "started");
+			await this.#startSession(session, "started");
 		} else {
 			if (session.process !== null && session.status === "running" && (session.cols !== targetCols || session.rows !== targetRows)) {
 				this.#resizeSession(session, targetCols, targetRows);
@@ -490,7 +585,7 @@ export class TerminalSessions {
 				return () => {};
 			}
 			if (input.cwd === undefined) throw new TerminalSessionLookupError({ threadId: input.threadId, terminalId: input.terminalId });
-			this.#validateCwd(input.cwd);
+			await this.#validateCwd(input.cwd);
 			session = this.#createSession({
 				threadId: input.threadId,
 				terminalId: input.terminalId,
@@ -502,27 +597,27 @@ export class TerminalSessions {
 				...(input.stopOnSettle === undefined ? {} : { stopOnSettle: input.stopOnSettle }),
 			});
 			session.listeners.add(emit);
-			this.#startSession(session, "started");
+			await this.#startSession(session, "started");
 			return () => session?.listeners.delete(emit);
 		}
 		session = existing;
 		const targetCols = input.cols ?? session.cols;
 		const targetRows = input.rows ?? session.rows;
 		if (input.resume !== true && session.process === null && input.cwd !== undefined && input.restartIfNotRunning === true) {
-			this.#validateCwd(input.cwd);
+			await this.#validateCwd(input.cwd);
 			session.cwd = input.cwd;
 			session.worktreePath = input.worktreePath !== undefined ? (input.worktreePath ?? null) : session.worktreePath;
 			session.runtimeEnv = { ...(input.env ?? {}) };
 			session.cols = targetCols;
 			session.rows = targetRows;
 			session.listeners.add(emit);
-			this.#startSession(session, "started");
+			await this.#startSession(session, "started");
 			return () => session?.listeners.delete(emit);
 		}
 		if (input.resume !== true && input.stopOnSettle !== undefined) session.stopOnSettle = input.stopOnSettle;
 		if (input.resume !== true) {
 			if (input.cwd !== undefined && input.cwd !== session.cwd) {
-				this.#validateCwd(input.cwd);
+				await this.#validateCwd(input.cwd);
 				session.cwd = input.cwd;
 				session.worktreePath = input.worktreePath !== undefined ? (input.worktreePath ?? null) : session.worktreePath;
 				session.runtimeEnv = { ...(input.env ?? {}) };
@@ -530,7 +625,7 @@ export class TerminalSessions {
 				session.sessionGeneration = randomUUID();
 				this.#persist(session, true);
 				session.listeners.add(emit);
-				this.#startSession(session, "started");
+				await this.#startSession(session, "started");
 				return () => session?.listeners.delete(emit);
 			}
 			if (input.env !== undefined) {
@@ -542,7 +637,7 @@ export class TerminalSessions {
 					session.sessionGeneration = randomUUID();
 					this.#persist(session, true);
 					session.listeners.add(emit);
-					this.#startSession(session, "started");
+					await this.#startSession(session, "started");
 					return () => session?.listeners.delete(emit);
 				}
 			}

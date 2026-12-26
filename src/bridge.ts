@@ -15,6 +15,7 @@ import type { SecretSink } from "./t3/secret-sink.ts";
 export type { SecretSink } from "./t3/secret-sink.ts";
 export type { HostRoute } from "./t3/host-route.ts";
 export type { PreviewBrowserConfig, PreviewBrowserSource } from "./t3/preview-config.ts";
+export type { TerminalBackend, TerminalBackendExit, TerminalBackendInput, TerminalBackendProcess, TerminalCwdCheck } from "./t3/terminal-backend.ts";
 export type { HostCommand, HostCommandClient } from "./t3/host-command.ts";
 export type { MessageOrigin, MessageOriginKind } from "./t3/message-origin.ts";
 export type { ApprovalAsk, ApprovalDecision, ApprovalOption, ApprovalOutcome } from "./t3/approvals.ts";
@@ -27,6 +28,7 @@ import { AuthStore } from "./t3/auth.ts";
 import type { BridgeConfig } from "./t3/config.ts";
 import type { DictationConfig } from "./dictation-config.ts";
 import type { PreviewBrowserConfig } from "./t3/preview-config.ts";
+import type { TerminalBackend } from "./t3/terminal-backend.ts";
 import type { HostRoute } from "./t3/host-route.ts";
 import type { HostCommand, HostCommandClient } from "./t3/host-command.ts";
 import type { MessageOrigin } from "./t3/message-origin.ts";
@@ -188,6 +190,8 @@ type AttachT3Options = {
 	readonly updates?: HostUpdates;
 	/** The browser for T3's server preview panel: a CDP endpoint, or a connection the host owns (`source`). Absent: `preview.*` stays unsupported. */
 	readonly preview?: PreviewBrowserConfig;
+	/** Where T3's integrated terminal shells run. Absent: local PTYs in this process's container (the bridge's own). */
+	readonly terminal?: TerminalBackend;
 	/** HTTP routes of your own on the host's listener (an OAuth callback): public, so they check their callers. */
 	readonly routes?: readonly HostRoute[];
 	/**
@@ -493,6 +497,7 @@ export async function attachT3(harness: Harness, options: AttachT3Options): Prom
 		...(options.promptUpdateTitle === undefined ? {} : { promptUpdateTitle: options.promptUpdateTitle }),
 		...(options.remoteAccess === undefined ? {} : { remoteAccess: options.remoteAccess }),
 		...(options.preview === undefined ? {} : { preview: options.preview }),
+		...(options.terminal === undefined ? {} : { terminal: options.terminal }),
 		...(options.rpcLog === undefined ? {} : { rpcLog: options.rpcLog }),
 		...(options.notifyUser === undefined ? {} : { notifyUser: options.notifyUser }),
 		...(options.postedText === undefined ? {} : { postedText: options.postedText }),

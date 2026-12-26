@@ -100,7 +100,7 @@ export function startFacet(deps: {
 	// Listening before the bridge reads its threads: what each says at its first sight is what was told before.
 	const userNotifications = config.notifyUser === undefined ? undefined : new UserNotifications(bridge, auth.environmentId, config.notifyUser, log);
 	const preview = config.preview === undefined ? undefined : new PreviewSessions(config.preview, log);
-	const terminal = new TerminalSessions({ stateDir: config.stateDir, log });
+	const terminal = new TerminalSessions({ stateDir: config.stateDir, log, ...(config.terminal === undefined ? {} : { backend: config.terminal }) });
 	// Read before the host is ready (tasks the host cannot read stop it), polled while the facet runs.
 	const scheduledTasks = new ScheduledTasks({ harness: deps.threads.harness, dispatch: scheduledTaskDispatch(bridge), log, ...(bridge.config.webhookOrigin === undefined ? {} : { webhookOrigin: bridge.config.webhookOrigin }) });
 	bridge.start();

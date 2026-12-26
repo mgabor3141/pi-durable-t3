@@ -7,6 +7,7 @@ import type { ProjectRegistry } from "../registry.ts";
 import type { ServerSettingsStore } from "../settings.ts";
 import type { TitleThread } from "./title-thread.ts";
 import type { PreviewBrowserConfig } from "./preview-config.ts";
+import type { TerminalBackend } from "./terminal-backend.ts";
 import type { RpcLog } from "./logging.ts";
 import type { HostRoute } from "./host-route.ts";
 import type { HostCommand, HostCommandClient } from "./host-command.ts";
@@ -55,6 +56,8 @@ interface FacetConfig {
 	readonly promptUpdateTitle?: (changes: readonly SectionChange[]) => string | undefined;
 	/** The browser for T3's server preview panel: a CDP endpoint, or a connection the host owns (`source`). Absent: `preview.*` stays unsupported. */
 	readonly preview?: PreviewBrowserConfig;
+	/** Where T3's integrated terminal shells run. Absent: local PTYs in the bridge's container. */
+	readonly terminal?: TerminalBackend;
 	readonly routes?: readonly HostRoute[];
 	/** Slash commands of the integrator's own (`HostCommand`). */
 	readonly commands?: readonly HostCommand[];
