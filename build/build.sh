@@ -7,6 +7,10 @@ cd "$(dirname "$0")/.."
 
 command -v tsdown >/dev/null || { echo "build: tsdown is missing: the build needs this package's devDependencies (installing from git with --prod skips them: install once without --prod, then run 'pnpm install --prod')"; exit 1; }
 tsdown -c build/tsdown.config.mjs
+# Raw assets: rawAsset reads its page beside the bundle, not from src/ or vendor/. Keep it in dist/ so a git install
+# and the packed tarball carry it too.
+mkdir -p dist/auth
+cp vendor/t3-server/auth/mcpOAuthError.raw.html dist/auth/mcpOAuthError.raw.html
 # Declarations: tsc over src/, then keep only the files reachable from bridge.d.ts, with `.ts` specifiers rewritten
 # to `.js`. (tsc 7 does not rewrite them.) Any type error fails the build.
 # tsc writes a declaration for every export, also in files pruned below, and must name each inferred type. It cannot
