@@ -549,6 +549,7 @@ export class Threads {
 		for (const thread of await this.list()) {
 			heads.add(thread.head);
 			if (options.threadId !== undefined && thread.threadId !== options.threadId) continue;
+			if (options.projectId !== undefined && thread.projectId !== options.projectId) continue;
 			const read = await this.#searchable(thread);
 			candidates.push(...(read?.candidates ?? []), ...(read?.summaries ?? []), ...(read?.calls ?? []));
 		}

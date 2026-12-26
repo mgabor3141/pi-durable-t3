@@ -142,7 +142,7 @@ export function startFacet(deps: {
 		{ onSaved: (threadId) => bridge.sidebar.wakeForSavedSecret(threadId) },
 	);
 	// Threads that drive threads (`thread_prompt` and the rest); its followers deliver the reports the last process owed.
-	const orchestration = new Orchestration(bridge, log);
+	const orchestration = new Orchestration(bridge, log, auth.environmentId);
 	orchestration.start();
 	const files = new WorkspaceFiles({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots() });
 	const assets = new WorkspaceAssets({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots(), signer: auth, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index), threadFolder: (threadId) => bridge.threadFolder(threadId) });

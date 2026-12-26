@@ -39,22 +39,12 @@ import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
 import { awaitsChildren, exchanges, isActiveIn, isActiveRun, isActiveShell, isBusy, type Report, report, settledReport, takesSteer, type Verdict, worstVerdict } from "./reports.ts";
 import { subagentThreadTitle } from "./child-title.ts";
-import { noWords, onlyShortWords, QUERY_CHARS, QUERY_SHORT_WORDS, QUERY_WORDS, type SearchKind, shortWords } from "./agent-search.ts";
+import type { SearchKind } from "./agent-search.ts";
+import { dateOf, logThread, searchThreads, ThreadReadingError, threadNotFoundMessage } from "./thread-reading.ts";
 import { messageOf } from "../host-errors.ts";
 
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
 export class ThreadToolError extends Error {}
-
-/** The most characters of entries one `thread_log` call returns, as T3's `t3_thread_read` caps a page at 30,000 bytes. */
-const LOG_BUDGET = 30_000;
-
-/** An ISO date or time a tool was given, in ms. It must start with the date: `Date.parse` also reads "December 1" or
- * "7", as some year's. */
-function dateOf(value: string | undefined): number | undefined {
-	const at = value === undefined ? undefined : /^\d{4}-\d{2}-\d{2}/.test(value) ? Date.parse(value) : NaN;
-	if (Number.isNaN(at)) throw new ThreadToolError(`Not a date: ${value}.`);
-	return at;
-}
 
 /** How deep children may nest under a thread that is not a child, and how many may be busy under one parent. */
 export const MAX_DEPTH = 3;
@@ -138,6 +128,9 @@ type OutboxItem = { readonly child: string; readonly request: NotifyRequest; rea
 export class Orchestration {
 	readonly #bridge: Bridge;
 	readonly #log: Logger;
+	/** This host's environment id, when the caller gave it: a thread link naming another environment is answered by
+	 * pointing at that environment's MCP namespace (`thread-reading.ts`). */
+	readonly #environmentId: string | undefined;
 	/** Reports ready for each caller, by request id, until its deliverer posts them. */
 	readonly #outbox = new Map<string, Map<string, OutboxItem>>();
 	/** Requests taken from an outbox and not yet dropped from their records: handed over, so not followed again. */
@@ -165,10 +158,19 @@ export class Orchestration {
 	/** Requests made for a message that is still being sent: not lost for not showing yet (`#lost`). */
 	readonly #sending = new Set<string>();
 
-	constructor(bridge: Bridge, log: Logger) {
+	constructor(bridge: Bridge, log: Logger, environmentId?: string) {
 		this.#bridge = bridge;
 		this.#log = log;
+		this.#environmentId = environmentId;
 		this.#questions = new ChildQuestions(bridge, log, (parent, child) => (this.#awaited.get(parent)?.get(child) ?? 0) > 0);
+	}
+
+	/** A reading refusal as the tool's own error. */
+	#reading<T>(run: () => Promise<T>): Promise<T> {
+		return run().catch((error: unknown) => {
+			if (error instanceof ThreadReadingError) throw new ThreadToolError(error.message);
+			throw error;
+		});
 	}
 
 	/** Resume delivering what the last process owed: every thread whose record keeps a request to be answered. */
@@ -252,8 +254,9 @@ export class Orchestration {
 		return { threadId, messageId, report: answer ?? this.#activeReport(await this.#projection(threadId), messageId, caller), notify };
 	}
 
+	/** A thread id, required to be one of this host's; a link naming another environment says where its threads are read. */
 	#existing(threadId: string, caller: string | undefined): string {
-		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(`No thread ${threadId}.`);
+		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(threadNotFoundMessage(threadId, this.#environmentId, `No thread ${threadId}.`));
 		if (threadId === caller) throw new ThreadToolError("A thread cannot prompt itself.");
 		return threadId;
 	}
@@ -543,7 +546,7 @@ export class Orchestration {
 	async read(caller: string | undefined, input: { readonly threadId?: string; readonly last?: number; readonly before?: number }): Promise<{ readonly threadId: string; readonly title: string; readonly text: string; readonly earlier: number; readonly oldestOrdinal: number | null }> {
 		const threadId = input.threadId ?? caller;
 		if (threadId === undefined) throw new ThreadToolError("Name a threadId: this call is not inside a thread.");
-		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(`No thread ${threadId}.`);
+		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(threadNotFoundMessage(threadId, this.#environmentId, `No thread ${threadId}.`));
 		const projection = await this.#projection(threadId);
 		const read = exchanges(projection, { count: Math.min(50, Math.max(1, input.last ?? 1)), ...(input.before === undefined ? {} : { before: input.before }), ...(caller === undefined ? {} : { reader: caller }), label: (id) => this.#label(id) });
 		// Reading a child's latest exchange collects its report, as a wait does.
@@ -553,87 +556,32 @@ export class Orchestration {
 		return { threadId, title: projection.thread.title, text: parts.join("\n\n") || "[No exchanges yet]", earlier: read.earlier, oldestOrdinal: read.reports[0]?.ordinal ?? null };
 	}
 
-	/**
-	 * A window of a thread's log (`thread-log.ts`): `before` entries before `at` (default: the newest entry), and the
-	 * entry at it with `after` more. Each text and call is cut at `maxChars`, and one call holds at most
-	 * `LOG_BUDGET` characters (at least one entry), as T3's thread read caps a page, filled from `at` outwards; what
-	 * did not fit is `earlier` or `later`.
-	 */
+	/** A window of a thread's log (`thread-log.ts`, `thread-reading.ts`): `before` entries before `at` (default: the
+	 * newest entry), and the entry at it with `after` more; each cut at `maxChars` within `LOG_BUDGET`; what did not fit
+	 * is `earlier` or `later`. */
 	async log(input: { readonly threadId: string; readonly at?: number; readonly before?: number; readonly after?: number; readonly maxChars?: number }) {
-		const threadId = input.threadId;
-		if (!this.#bridge.hasThread(threadId)) throw new ThreadToolError(`No thread ${threadId}.`);
-		const title = this.#bridge.threadRecord(threadId)?.title ?? "";
-		const count = (value: number | undefined, fallback: number) => Math.min(50, Math.max(0, Math.floor(value ?? fallback)));
-		const [before, after] = [count(input.before, 2), count(input.after, 8)];
-		const maxChars = Math.min(50_000, Math.max(1, Math.floor(input.maxChars ?? 2_000)));
-		// Looking back (`after` 0), an `at` the log shows no entry at means the nearest shown before it, so paging back
-		// with `at` one before the first entry shown moves on, across entries the log does not show too.
-		const back = input.at === undefined || after === 0;
-		const at = back ? ((await this.#bridge.threadLog(threadId, { ...(input.at === undefined ? {} : { maxEntryId: input.at }), order: "descending" }, 1))[0]?.entry ?? input.at) : input.at;
-		if (at === undefined) return { threadId, title, entries: [], earlier: false, later: false };
-		// One more each way says whether there is more.
-		const earlier = await this.#bridge.threadLog(threadId, { maxEntryId: at - 1, order: "descending" }, before + 1);
-		const later = await this.#bridge.threadLog(threadId, { minEntryId: at, order: "ascending" }, after + 2);
-		let total = 0;
-		// An entry as shown, if it fits in what is left of the budget (the first always does).
-		const fits = ({ entry, at: time, kind, tool, error, text, calls }: (typeof later)[number]) => {
-			const shownCalls = calls?.map((call) => ({ tool: call.tool, input: call.input.slice(0, maxChars) }));
-			const chars = Math.min(text.length, maxChars) + (shownCalls ?? []).reduce((sum, call) => sum + call.input.length, 0);
-			if (total > 0 && total + chars > LOG_BUDGET) return undefined;
-			total += chars;
-			const cut = text.length + (calls ?? []).reduce((sum, call) => sum + call.input.length, 0) - chars;
-			return { entry, at: time === null ? null : new Date(time).toISOString(), kind, ...(tool === undefined ? {} : { tool }), ...(error === undefined ? {} : { error }), text: text.slice(0, maxChars), ...(shownCalls === undefined ? {} : { calls: shownCalls }), ...(cut > 0 ? { cut } : {}) };
-		};
-		// From the entry asked for outwards: it, then the nearest after and before in turn. A side ends at its first entry
-		// that does not fit, so what is shown has no gap.
-		const [wantedBefore, wantedAfter] = [earlier.slice(0, before), later.slice(0, after + 1)];
-		const [shownBefore, shownAfter]: NonNullable<ReturnType<typeof fits>>[][] = [[], []];
-		if (wantedAfter[0] !== undefined) shownAfter.push(fits(wantedAfter[0])!);
-		for (let more = true; more; ) {
-			more = false;
-			for (const [wanted, shown] of [[wantedAfter, shownAfter], [wantedBefore, shownBefore]] as const) {
-				const next = wanted[shown.length];
-				if (next === undefined) continue;
-				const row = fits(next);
-				// This side ends here.
-				if (row === undefined) wanted.length = shown.length;
-				else {
-					shown.push(row);
-					more = true;
-				}
-			}
-		}
-		return { threadId, title, entries: [...shownBefore.reverse(), ...shownAfter], earlier: earlier.length > shownBefore.length, later: later.length > shownAfter.length };
+		return this.#reading(() => logThread(this.#bridge, this.#environmentId, input));
 	}
 
-	/** An agent's search (`agent-search.ts`): `limit` threads (default 10, at most 50) from `offset` on; in one thread,
-	 * `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
+	/** An agent's search (`agent-search.ts`, `thread-reading.ts`): `limit` threads (default 10, at most 50) from `offset`
+	 * on; in one thread, `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
 	async search(input: { readonly query: string; readonly threadId?: string; readonly after?: string; readonly before?: string; readonly kinds?: readonly SearchKind[]; readonly limit?: number; readonly offset?: number }) {
-		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) throw new ThreadToolError(`No thread ${input.threadId}.`);
-		if (input.query.length > QUERY_CHARS || input.query.split(/\s+/).filter((word) => word !== "").length > QUERY_WORDS || shortWords(input.query) > QUERY_SHORT_WORDS) {
-			throw new ThreadToolError(`The query is too long: at most ${QUERY_WORDS} words (no more than ${QUERY_SHORT_WORDS} of them under three letters) and ${QUERY_CHARS.toLocaleString("en")} characters.`);
-		}
-		if (noWords(input.query)) throw new ThreadToolError("The query has no words to search.");
-		if (onlyShortWords(input.query)) throw new ThreadToolError("Every word of the query is under three letters: add a longer word, or put the words in double quotes to find them as written.");
-		const [after, before] = [dateOf(input.after), dateOf(input.before)];
-		const [limit, most] = input.threadId === undefined ? [10, 50] : [20, 100];
-		const found = await this.#bridge.searchForAgent(input.query, {
-			...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-			...(after === undefined ? {} : { after }),
-			...(before === undefined ? {} : { before }),
-			...(input.kinds === undefined ? {} : { kinds: input.kinds }),
-			limit: Math.min(most, Math.max(1, Math.floor(input.limit ?? limit))),
-			offset: Math.max(0, Math.floor(input.offset ?? 0)),
-		});
-		const matches = found.matches.map((match) => ({ threadId: match.threadId, title: this.#bridge.threadRecord(match.threadId)?.title ?? "", snippet: match.snippet, at: match.at === null ? null : new Date(match.at).toISOString(), kind: match.kind, ...(match.tool === undefined ? {} : { tool: match.tool }), entry: match.entry, hits: match.hits }));
-		return { matches, more: found.more };
+		return this.#reading(() => searchThreads(this.#bridge, this.#environmentId, input));
 	}
 
 	/** Threads by last activity, newest first; `before` and `after` (ISO) by last activity, so `before` the last row's
 	 * `updatedAt` pages on. A page takes in every thread active at its last row's time, so it may hold more than `limit`. */
 	list(caller: string | undefined, filter: { readonly parent?: string; readonly status?: "active" | "idle"; readonly projectId?: string; readonly before?: string; readonly after?: string; readonly limit?: number }): ThreadSummaryRow[] {
 		const parent = filter.parent === "self" ? caller : filter.parent;
-		const [before, after] = [dateOf(filter.before), dateOf(filter.after)];
+		const date = (value: string | undefined) => {
+			try {
+				return dateOf(value);
+			} catch (error) {
+				if (error instanceof ThreadReadingError) throw new ThreadToolError(error.message);
+				throw error;
+			}
+		};
+		const [before, after] = [date(filter.before), date(filter.after)];
 		const rows: ThreadSummaryRow[] = [];
 		for (const thread of [...this.#bridge.threadRecords()].reverse()) {
 			// Side chats live inside their main thread's view, never in lists (T3's `isListedThreadLineage`).

@@ -95,7 +95,7 @@ const brain: FauxResponseStep = (context, options) => {
 async function setup(options: { readonly webhookOrigin?: () => string; readonly codemode?: boolean; readonly postedText?: (text: string) => string } = {}) {
 	let bridge: Bridge | undefined;
 	const late = new Proxy({} as Bridge, { get: (_target, key) => (bridge as unknown as Record<string | symbol, unknown>)[key] instanceof Function ? (bridge as never as Record<string | symbol, (...args: unknown[]) => unknown>)[key]!.bind(bridge) : (bridge as unknown as Record<string | symbol, unknown>)[key] });
-	const orchestration = new Orchestration(late, log);
+	const orchestration = new Orchestration(late, log, "env-1");
 	let tasks: ScheduledTasks | undefined;
 	const lateTasks = new Proxy({} as ScheduledTasks, { get: (_target, key) => { const value = (tasks as unknown as Record<string | symbol, unknown>)[key]; return value instanceof Function ? value.bind(tasks) : value; } });
 	const ops = new ThreadOps(late, "env-1", log, lateTasks);
@@ -348,6 +348,22 @@ it("thread_search refuses a date it cannot read, and a thread that is not there"
 	expect(await orchestration.search({ query: Array.from({ length: 64 }, () => "which").join("  ") })).toEqual({ matches: [], more: false });
 	await expect(orchestration.search({ query: "tea", threadId: "nope" })).rejects.toThrow("No thread nope.");
 	expect(await orchestration.search({ query: "tea", after: "2026-12-01", before: "2026-12-02T12:00:00Z" })).toEqual({ matches: [], more: false });
+});
+
+it("a thread link that names another environment is answered by pointing at that environment's MCP namespace, not a generic not-found", { timeout: 60_000 }, async () => {
+	const { ask, sawAll } = await setup();
+	const link = "t3-thread://v2/env-2/b";
+	const hint = (threadId: string, other: string) => `\`${threadId}\` names environment \`${other}\`, not this host (\`env-1\`): its threads are not local here. Read them through that environment's MCP namespace — its own MCP server, whose tools take \`environmentId: "${other}"\`, e.g. \`t3_thread_read\` — not through this host's local thread tools.`;
+	for (const [name, args] of [["thread_read", { threadId: link }], ["thread_log", { threadId: link }], ["thread_search", { query: "tea", threadId: link }]] as const) await ask("a", { name, args: { ...args } });
+	const results = await sawAll(3);
+	for (const result of results) expect(result.error).toBe(hint(link, "env-2"));
+	// The web app's link to another environment's thread too; an unknown id stays as it was: the local tools read this host
+	// only, and a link elsewhere says where its threads are read.
+	await ask("a", { name: "thread_read", args: { threadId: "https://claw.example/env-2/b" } });
+	await ask("a", { name: "thread_read", args: { threadId: "nope" } });
+	const [, , , web, unknown] = await sawAll(5);
+	expect(web.error).toBe(hint("https://claw.example/env-2/b", "env-2"));
+	expect(unknown.error).toBe("No thread nope.");
 });
 
 it("thread_list lists by last activity, and pages to the end with before; after keeps the recent ones; a row says when the thread was made", { timeout: 60_000 }, async () => {

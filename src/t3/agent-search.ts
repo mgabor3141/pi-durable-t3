@@ -123,9 +123,10 @@ type Candidate = SearchCandidate | SummaryCandidate | CallCandidate;
 
 const kindOf = (candidate: Candidate): SearchKind => (candidate.source === "call" ? "assistant" : candidate.source === "assistant" || candidate.source === "summary" ? candidate.source : "byAgent" in candidate && candidate.byAgent === true ? "prompt" : "user");
 
-/** What a search looks in: one thread, entries written at or after `after` and before `before` (ms), these kinds. */
+/** What a search looks in: one thread, one project, entries written at or after `after` and before `before` (ms), these kinds. */
 export interface AgentSearchFilter {
 	readonly threadId?: string;
+	readonly projectId?: string;
 	readonly after?: number;
 	readonly before?: number;
 	readonly kinds?: readonly SearchKind[];
@@ -140,10 +141,10 @@ export function searchForAgent(candidates: readonly Candidate[], query: string, 
 	if (tokens.long.length === 0 && phrases.length === 0 && !(tokens.exact && tokens.words.length > 0)) return { matches: [], more: false };
 	// `words`: how many of the query's words the entry holds.
 	type Hit = { readonly row: Candidate; readonly quality: number; readonly words: number; readonly snippet: string };
-	const { threadId, after, before, kinds } = options;
+	const { threadId, projectId, after, before, kinds } = options;
 	// An entry with no time is outside every range.
 	const inRange = (at: number | null) => (after === undefined && before === undefined) || (at !== null && at >= (after ?? -Infinity) && at < (before ?? Infinity));
-	const wanted = candidates.filter((row) => (threadId === undefined || row.threadId === threadId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt));
+	const wanted = candidates.filter((row) => (threadId === undefined || row.threadId === threadId) && (projectId === undefined || row.projectId === projectId) && (kinds === undefined || kinds.includes(kindOf(row))) && inRange(row.messageCreatedAt));
 	const newest = (left: { row: Candidate }, right: { row: Candidate }) => (right.row.messageCreatedAt ?? -Infinity) - (left.row.messageCreatedAt ?? -Infinity) || right.row.entryId - left.row.entryId;
 	const pass = (match: (text: string) => { readonly quality: number; readonly offset: number; readonly words: number } | null, rows: readonly Candidate[] = wanted): Hit[] =>
 		rows
