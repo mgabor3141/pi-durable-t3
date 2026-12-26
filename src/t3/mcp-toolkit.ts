@@ -35,6 +35,8 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
+  OrchestrationSearchThreadsInput,
+  OrchestrationThreadSearchMatch,
   ThreadMetadataMcpUpdateInput,
   ThreadMetadataMcpUpdateResult,
   TrimmedNonEmptyString,
@@ -366,10 +368,88 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 
 export const ProjectToolkit = Toolkit.make(ProjectListTool, ProjectReadTool, ProjectCreateTool, ProjectUpdateTool, ProjectDeleteTool);
 
-// From T3's thread toolkit (apps/server/src/mcp/toolkits/thread/tools.ts at v0.1.13), the same way: the four tools this
-// host does, `t3_thread_organize`, `t3_pending_request`, `t3_queue` and `run_scheduled_task_now`. Left out:
-// `t3_thread_search` (an agent here has `thread_search`), `t3_thread_configure` (its values come from
-// `orchestrator_capabilities`, not served) and `t3_thread_transfer` (fork and merge-back).
+// From T3's thread toolkit (apps/server/src/mcp/toolkits/thread/tools.ts at v0.1.13), the same way: the five tools this
+// host does, `t3_thread_search` (T3 v0.1.18's shape: `vendor/contracts/threadSearch.ts`'s input, the tool's success
+// struct, with this host's own fields beside it, as its search is the `agent-search.ts` one the local `thread_search`
+// uses), `t3_thread_organize`, `t3_pending_request`, `t3_queue` and `run_scheduled_task_now`. Left out:
+// `t3_thread_configure` (its values come from `orchestrator_capabilities`, not served) and `t3_thread_transfer` (fork
+// and merge-back). `t3_thread_log` is this host's own tool, beside T3's toolkit, shaped as the local `thread_log`.
+const threadSearchKind = Schema.Literals(["user", "prompt", "assistant", "summary"]);
+const ThreadSearchTool = Tool.make("t3_thread_search", {
+  description:
+    "Search every thread's messages (full text): this host's search. A word matches words that start with it; \"in quotes\" is an exact phrase. A hit names its `entry` (open it with `t3_thread_log`), its T3 `source` (`user` or `assistant`) and this host's `kind` (`user`, `prompt` for a message an agent, a child's report or a scheduled task wrote, `assistant`, `summary` for a compaction's); `tool` is a tool call's tool. Up to three hits a thread, `hits` how many of the thread's entries matched; `offset` pages on (`more`). `projectId`: one project, else all. `threadId`: every row of one thread, oldest first. `after`/`before`: ISO dates; `kinds`: kinds. `limit`: at most 50. Not exhaustive.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...OrchestrationSearchThreadsInput.fields,
+    projectId: Schema.optional(ProjectId),
+    threadId: Schema.optional(ThreadId),
+    after: Schema.optional(Schema.String),
+    before: Schema.optional(Schema.String),
+    kinds: Schema.optional(Schema.Array(threadSearchKind)),
+    offset: Schema.optional(NonNegativeInt),
+  }),
+  success: Schema.Struct({
+    currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    matches: Schema.Array(
+      Schema.Struct({
+        threadId: OrchestrationThreadSearchMatch.fields.threadId,
+        projectId: OrchestrationThreadSearchMatch.fields.projectId,
+        title: Schema.String,
+        link: Schema.optional(Schema.String),
+        source: Schema.Literals(["title", "user", "assistant"]),
+        snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
+        messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
+        kind: Schema.optional(threadSearchKind),
+        tool: Schema.optional(Schema.String),
+        entry: Schema.optional(Schema.Int),
+        hits: Schema.optional(Schema.Int),
+      }),
+    ),
+    more: Schema.optional(Schema.Boolean),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const logEntry = Schema.Struct({
+  entry: Schema.Int,
+  at: Schema.NullOr(Schema.String),
+  kind: Schema.Literals(["user", "prompt", "assistant", "tool", "summary"]),
+  tool: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.Boolean),
+  text: Schema.String,
+  calls: Schema.optional(Schema.Array(Schema.Struct({ tool: Schema.String, input: Schema.String }))),
+  cut: Schema.optional(Schema.Int),
+});
+/** This host's own tool: an agent's `thread_log` (`thread-log.ts`), its output as `thread_log` returns it. */
+const ThreadLogTool = Tool.make("t3_thread_log", {
+  description:
+    "Read a thread's log around a point: messages, tool calls and tool results in order, as written, and compaction summaries. `at`: an `entry` from `t3_thread_search` (default: the newest); `before`/`after`: how many entries around it; `maxChars`: per entry. Page back with `at`: the first entry shown − 1 and `after`: 0; forward with `at`: the last + 1 and `before`: 0. Each entry is cut at `maxChars` (`cut` says how much was cut), at most 30,000 characters a call. Not system entries, reasoning, hidden blocks or images; webhook tokens and signing secrets are withheld. Reading never starts anything.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: ThreadId.annotate({ description: "Thread id (last segment of `t3-thread://v2/<envId>/<threadId>`), or its link." }),
+    at: Schema.optional(Schema.Int),
+    before: Schema.optional(NonNegativeInt),
+    after: Schema.optional(NonNegativeInt),
+    maxChars: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  }),
+  success: Schema.Struct({
+    threadId: Schema.String,
+    title: Schema.String,
+    entries: Schema.Array(logEntry),
+    earlier: Schema.Boolean,
+    later: Schema.Boolean,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+})
+  .annotate(Tool.Title, "Read a thread's log")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
     "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
@@ -478,4 +558,4 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
-export const ThreadToolkit = Toolkit.make(ScheduledTaskRunTool, ThreadOrganizeTool, PendingRequestTool, QueueTool);
+export const ThreadToolkit = Toolkit.make(ThreadSearchTool, ThreadLogTool, ScheduledTaskRunTool, ThreadOrganizeTool, PendingRequestTool, QueueTool);

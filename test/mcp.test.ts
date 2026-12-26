@@ -101,7 +101,7 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	// T3 0.1.11 hides the tools for an agent inside a thread (delegation, secrets, create_threads, background waits) from a
 	// client outside one.
 	expect(names).toEqual(
-		["delete_scheduled_task", "list_scheduled_tasks", "schedule_task", "t3_thread_interrupt", "t3_thread_list", "t3_thread_read", "t3_thread_send", "t3_thread_update", "t3_thread_wait", "t3_workflow_stop", "t3_project_list", "t3_project_read", "t3_project_create", "t3_project_update", "t3_project_delete", "t3_thread_organize", "t3_pending_request", "t3_queue", "run_scheduled_task_now"].sort(),
+		["delete_scheduled_task", "list_scheduled_tasks", "schedule_task", "t3_thread_interrupt", "t3_thread_list", "t3_thread_read", "t3_thread_log", "t3_thread_search", "t3_thread_send", "t3_thread_update", "t3_thread_wait", "t3_workflow_stop", "t3_project_list", "t3_project_read", "t3_project_create", "t3_project_update", "t3_project_delete", "t3_thread_organize", "t3_pending_request", "t3_queue", "run_scheduled_task_now"].sort(),
 	);
 
 	// An agent's own T3 tools give a script the value /mcp gives as structuredContent, with the output schema /mcp lists.
@@ -149,6 +149,45 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 	const undeclared = await rpc(token, session, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "t3_thread_update", arguments: { threadId: "mcp-b", action: "rename", title: "Not renamed", timeout: 5_000 } } });
 	expect(JSON.stringify(undeclared.message)).toContain('Unknown argument \\"timeout\\". Accepted arguments: ');
 	expect(JSON.stringify((await call(10, "t3_thread_read", { threadId: "mcp-b" })).structuredContent)).not.toContain("Not renamed");
+
+	// `t3_thread_search` and `t3_thread_log`: this host's own search and log, what an agent has as `thread_search` and
+	// `thread_log`, in T3's thread-search shape (with this host's `kind`, `entry` and `hits` beside T3's fields).
+	const sent = await call(11, "t3_thread_send", { threadId: "mcp-a", message: "Tell me about walrus", clientRequestId: "search-1" });
+	expect(sent.isError).toBe(false);
+	expect((await call(12, "t3_thread_wait", { threadId: "mcp-a", timeoutMs: 10_000 })).isError).toBe(false);
+	const search = await call(13, "t3_thread_search", { query: "walrus" });
+	expect(search.isError, JSON.stringify(search)).toBe(false);
+	type Found = { threadId: string; projectId: string; title: string; link?: string; source: string; kind?: string; snippet?: string; messageCreatedAt?: string | null; entry?: number; hits?: number };
+	const found = search.structuredContent as { currentThreadId: string | null; matches: Found[]; more: boolean };
+	expect(found.currentThreadId).toBeNull();
+	const hits = found.matches.filter((match) => match.threadId === "mcp-a");
+	// Only the message that says "walrus" matched: one hit in the thread, T3's `source` is its role (`user`), this
+	// host's `kind` says an agent's message (`prompt`).
+	expect(hits).toEqual([expect.objectContaining({ threadId: "mcp-a", projectId, title: "mcp-a", source: "user", kind: "prompt", snippet: "Tell me about walrus", entry: expect.any(Number), hits: 1, messageCreatedAt: expect.any(String) })]);
+	expect(hits[0]!.link, "links open in this host's web app").toMatch(new RegExp(`^${origin}/`));
+	// A hit's `entry` is where `t3_thread_log` opens: the entries around it, cut at `maxChars`, with `cut` saying how much.
+	const log = await call(14, "t3_thread_log", { threadId: "mcp-a", at: hits[0]!.entry, before: 1, after: 1 });
+	expect(log.isError, JSON.stringify(log)).toBe(false);
+	expect(log.structuredContent).toMatchObject({
+		threadId: "mcp-a",
+		title: "mcp-a",
+		entries: [expect.objectContaining({ kind: "prompt", text: "Tell me about walrus" }), expect.objectContaining({ kind: "assistant", text: "OK — this is the offline reply model." })],
+		earlier: false,
+		later: false,
+	});
+	const cut = await call(15, "t3_thread_log", { threadId: "mcp-a", at: hits[0]!.entry, before: 0, after: 0, maxChars: 5 });
+	expect(cut.structuredContent).toMatchObject({ entries: [expect.objectContaining({ kind: "prompt", text: "Tell ", cut: 15 })] });
+	// A thread that is not here is the contract's `thread_not_found`; a link naming another environment points at that
+	// environment's MCP namespace instead.
+	const missingLog = await call(16, "t3_thread_log", { threadId: "nope" });
+	expect(missingLog.isError).toBe(true);
+	expect(JSON.parse(missingLog.content![0]!.text)).toMatchObject({ _tag: "OrchestratorMcpFailure", code: "thread_not_found", message: "Thread nope was not found." });
+	const crossLog = await call(17, "t3_thread_log", { threadId: "t3-thread://v2/env-2/a" });
+	expect(JSON.parse(crossLog.content![0]!.text)).toMatchObject({ code: "thread_not_found", message: expect.stringMatching(/names environment `env-2`, not this host .* MCP namespace/) });
+	const missingSearch = await call(18, "t3_thread_search", { query: "walrus", threadId: "nope" });
+	expect(JSON.parse(missingSearch.content![0]!.text)).toMatchObject({ code: "thread_not_found", message: "Thread nope was not found." });
+	const badSearch = await call(19, "t3_thread_search", { query: "walrus", after: "last week" });
+	expect(JSON.parse(badSearch.content![0]!.text)).toMatchObject({ code: "invalid_request", message: "Not a date: last week." });
 	}
 
 	// The access the user approved bounds what each client may do.
@@ -159,6 +198,9 @@ it("serves T3's orchestrator tools to a signed-in MCP client, within its access"
 		return result.isError === true ? (JSON.parse(result.content![0]!.text) as { code: string; message: string }) : undefined;
 	};
 	expect(await failureOf(reader.token, "t3_thread_read", { threadId: "mcp-a" }), "a reader reads").toBeUndefined();
+	// Searching and reading a log are reads: a read-only client may do both.
+	expect(await failureOf(reader.token, "t3_thread_search", { query: "walrus" }), "a reader searches").toBeUndefined();
+	expect(await failureOf(reader.token, "t3_thread_log", { threadId: "mcp-a" }), "a reader reads a log").toBeUndefined();
 	expect(await failureOf(reader.token, "t3_thread_send", { threadId: "mcp-a", message: "x" })).toMatchObject({ code: "capability_denied", message: expect.stringContaining("read-only") });
 	// Scheduled tasks: a reader lists; only a writer schedules, and outside a thread it names a project, whose default
 	// model it runs on (none here, so T3's refusal).
@@ -394,8 +436,11 @@ it("refuses a call that names another environment, in T3's words, instead of act
 	// Linked environments off (the default): another environment's id is refused before anything else, and nothing changes here.
 	expect(await call(full.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(expect.objectContaining(linksOff));
 	expect(await call(full.token, "t3_project_list", { environmentId: "another-environment" })).toEqual(expect.objectContaining(linksOff));
+	expect(await call(full.token, "t3_thread_search", { environmentId: "another-environment", query: "walrus" })).toEqual(expect.objectContaining(linksOff));
+	expect(await call(full.token, "t3_thread_log", { environmentId: "another-environment", threadId: "mcp-a" })).toEqual(expect.objectContaining(linksOff));
 	expect(await call(reader.token, "t3_project_update", { environmentId: "another-environment", projectId, title: "renamed elsewhere" })).toEqual(expect.objectContaining(linksOff));
 	expect(JSON.stringify(await call(full.token, "t3_project_read", { projectId }))).not.toContain("renamed elsewhere");
 	// This environment's own id is served here, as no id is.
 	expect(await call(full.token, "t3_project_update", { environmentId: here, projectId, title: "renamed here" })).toMatchObject({ ok: { title: "renamed here" } });
+	expect(await call(full.token, "t3_thread_search", { environmentId: here, query: "walrus" })).toMatchObject({ ok: { currentThreadId: null, matches: [], more: false } });
 }, 60_000);

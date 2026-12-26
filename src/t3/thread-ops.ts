@@ -1,7 +1,8 @@
 // T3's orchestrator tools on this host (`OrchestratorMcpService`), behind `/mcp`: the thread tools (`t3_thread_list`,
-// `t3_thread_read`, `t3_thread_send`, `t3_thread_wait`, `t3_thread_interrupt`, `t3_thread_update`, and `create_threads`,
-// which a client outside a thread is refused, as in T3) and the scheduled-task tools, which agents inside the host also
-// call (`thread-tools.ts`), as their own thread. Inputs and results are the contract's (`orchestratorMcp.ts`); a refusal
+// `t3_thread_read`, `t3_thread_search` and `t3_thread_log` (this host's own, over `thread-reading.ts`), `t3_thread_send`,
+// `t3_thread_wait`, `t3_thread_interrupt`, `t3_thread_update`, and `create_threads`, which a client outside a thread is
+// refused, as in T3) and the scheduled-task tools, which agents inside the host also call (`thread-tools.ts`), as their
+// own thread. Inputs and results are the contract's (`orchestratorMcp.ts`); a refusal
 // is its `OrchestratorMcpFailure`.
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -59,6 +60,7 @@ import type { Logger } from "./logging.ts";
 import type { MessageOrigin } from "./message-origin.ts";
 import { isSnoozed } from "./sidebar.ts";
 import { withoutWebhookSigningSecret } from "./thread-log.ts";
+import { type LogWindow, logThread, searchThreads, ThreadReadingError, threadNotFoundMessage, type ThreadSearchInput } from "./thread-reading.ts";
 
 /** Who is calling: the thread the call comes from, or the MCP client that signed in over OAuth (`./mcp-oauth.ts`) with
  * the access the user approved, and the narrower modes it asked for on this request (T3's `narrowedTo`, from
@@ -380,8 +382,9 @@ export class ThreadOps {
 	/**
 	 * T3's `threadNotFound`: agents paste the `link` of a result where its id goes, so a link that names a thread here is
 	 * answered with the id to pass. A link is T3's (`t3-thread://`, hosted) or the web app link this host gives a client
-	 * (`<origin>/<environment>/<thread>`). T3's other hints do not apply: no thread id here has a `mcp:` or
-	 * delegated-task prefix to suggest, and no environment is linked.
+	 * (`<origin>/<environment>/<thread>`). A link that names another environment is answered by pointing at that
+	 * environment's MCP namespace (`thread-reading.ts`). T3's other hints do not apply: no thread id here has a `mcp:` or
+	 * delegated-task prefix to suggest.
 	 */
 	#notFound(threadId: string, message: string): never {
 		const environmentId = EnvironmentId.make(this.#environmentId);
@@ -404,7 +407,7 @@ export class ThreadOps {
 		}
 		const suggested = candidates.find((candidate) => this.#bridge.hasThread(candidate));
 		if (suggested !== undefined) fail("thread_not_found", `\`${threadId}\` is a thread link, not a thread id. Pass \`${suggested}\` instead.`);
-		return fail("thread_not_found", message);
+		return fail("thread_not_found", threadNotFoundMessage(threadId, this.#environmentId, message));
 	}
 
 	async #projection(threadId: string): Promise<OrchestrationV2ThreadProjection> {
@@ -620,6 +623,55 @@ export class ThreadOps {
 			earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
 			...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
 		} as OrchestratorMcpThreadReadResult;
+	}
+
+	/**
+	 * `t3_thread_search`: an agent's search (`agent-search.ts`, `thread-reading.ts`) over this host's threads, as T3's
+	 * thread toolkit has the tool: `query`, `limit` (1–50) and `projectId`, with this host's own arguments beside them
+	 * (`threadId`, `after`, `before`, `kinds`, `offset`). A hit names its T3 `source` (`user`, `assistant`), this host's
+	 * `kind` (`user`, `prompt`, `assistant`, `summary`), its `entry` (where `t3_thread_log` opens) and `hits`; `link` is
+	 * as `t3_thread_list` gives it. Every thread is searched (archived, subagents, side chats too), and titles are not.
+	 */
+	async search(caller: Caller, input: ThreadSearchInput): Promise<{ readonly currentThreadId: null; readonly matches: ReadonlyArray<Record<string, unknown>>; readonly more: boolean }> {
+		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) this.#notFound(input.threadId, `Thread ${input.threadId} was not found.`);
+		try {
+			const found = await searchThreads(this.#bridge, this.#environmentId, input);
+			return {
+				currentThreadId: null,
+				matches: found.matches.map((match) => ({
+					threadId: match.threadId,
+					projectId: this.#bridge.threadProjectId(match.threadId) ?? "",
+					title: match.title,
+					link: this.#link(caller, match.threadId),
+					source: match.kind === "assistant" ? "assistant" : "user",
+					snippet: match.snippet,
+					messageCreatedAt: match.at,
+					kind: match.kind,
+					...(match.tool === undefined ? {} : { tool: match.tool }),
+					entry: match.entry,
+					hits: match.hits,
+				})),
+				more: found.more,
+			};
+		} catch (error) {
+			if (error instanceof ThreadReadingError) fail(error.code === "thread_not_found" ? "thread_not_found" : "invalid_request", error.message);
+			throw error;
+		}
+	}
+
+	/**
+	 * `t3_thread_log`: a window of a thread's log, as an agent's `thread_log` reads it (`thread-log.ts`,
+	 * `thread-reading.ts`): messages, tool calls and tool results, and compaction summaries, around `at` (an `entry`
+	 * from `t3_thread_search`, default the newest), each cut at `maxChars`; `earlier` and `later` say what did not fit.
+	 */
+	async log(_caller: Caller, input: { readonly threadId: string; readonly at?: number; readonly before?: number; readonly after?: number; readonly maxChars?: number }): Promise<LogWindow> {
+		if (!this.#bridge.hasThread(input.threadId)) this.#notFound(input.threadId, `Thread ${input.threadId} was not found.`);
+		try {
+			return await logThread(this.#bridge, this.#environmentId, input);
+		} catch (error) {
+			if (error instanceof ThreadReadingError) fail(error.code === "thread_not_found" ? "thread_not_found" : "invalid_request", error.message);
+			throw error;
+		}
 	}
 
 	/**

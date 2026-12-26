@@ -64,6 +64,8 @@ const parseModeLimit = (value: string) => {
 const SUPPORTED = new Set([
 	"t3_thread_list",
 	"t3_thread_read",
+	"t3_thread_search",
+	"t3_thread_log",
 	"t3_thread_send",
 	"t3_thread_wait",
 	"t3_thread_interrupt",
@@ -193,6 +195,8 @@ export function makeMcpLayer(deps: McpDeps) {
 	Object.assign(handlers, {
 		t3_thread_list: call("t3_thread_list", (caller, input) => ops.list(caller, input as never)),
 		t3_thread_read: call("t3_thread_read", (caller, input) => ops.read(caller, input as never)),
+		t3_thread_search: call("t3_thread_search", (caller, input) => ops.search(caller, input as never)),
+		t3_thread_log: call("t3_thread_log", (caller, input) => ops.log(caller, input as never)),
 		t3_thread_send: call("t3_thread_send", (caller, input) => ops.send(caller, input as never)),
 		t3_thread_wait: call("t3_thread_wait", (caller, input) => ops.wait(caller, input as never)),
 		t3_thread_interrupt: call("t3_thread_interrupt", (caller, input) => ops.interrupt(caller, input as never)),
