@@ -44,6 +44,7 @@ the Harness's storage: settings, pairings and uploads not yet sent.
 | `auth.json` (the state dir) | Environment id; hashed pairing links and device sessions (bearer or browser cookie), each with its scopes and client metadata; the key that signs attachment URLs | Every device re-pairs |
 | `uploads/` (the state dir) | Attachments uploaded, one file per upload id; copied into `attachmentsDir` when their message is sent, removed when the client drops them or after a day | Uploads in a composer must be added again |
 | The scratch dir (`scratchDir`, if set) | "No project" threads: one folder per thread | Nothing the bridge needs; threads keep their recorded `cwd` |
+| `terminal-history/` (the state dir) | Per-thread/per-terminal retained terminal output (one JSON file per session, bounded to 512 KiB); removed when a terminal is closed with `deleteHistory` or its thread is deleted | A reopened terminal starts with an empty screen |
 
 The JSON files are written atomically, mode 0600, and so are uploads; a symlinked file is written through its
 link, which stays. The scratch dir is agent work output, not bridge state. Like T3, a settings save merges into the

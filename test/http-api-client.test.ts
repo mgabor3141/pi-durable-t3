@@ -12,6 +12,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { afterAll, expect, it } from "vitest";
 import { SERVER_VERSION } from "../src/t3/http.ts";
 import { connectWs, exitValue, pair, waitListening } from "./ws-rpc.ts";
+import { until } from "./wait.ts";
 import { launch, type Launched, pairCode, seedProjects, t3Dir } from "./host-process-harness.ts";
 
 const PORT = 4961;
@@ -68,6 +69,20 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 	const wrapped = exitValue(await ws.call("server.getWrappedHistory", {}), "server.getWrappedHistory") as { threads: string[]; prompts: unknown[] };
 	expect(Array.isArray(wrapped.threads)).toBe(true);
 	expect(Array.isArray(wrapped.prompts)).toBe(true);
+
+	// T3's integrated terminal: open a real shell, attach its output stream, write, resize, clear and close.
+	const terminalMetadata = await ws.open("subscribeTerminalMetadata", {});
+	const opened = exitValue(await ws.call("terminal.open", { threadId, terminalId: "term-1", cwd: projectDir, cols: 80, rows: 24 }), "terminal.open") as { status: string; pid: number | null; supportsConditionalWrites?: boolean };
+	expect(opened.status).toBe("running");
+	expect(opened.pid).toBeGreaterThan(0);
+	await until("terminal metadata", () => ws.chunks(terminalMetadata).some((frame) => (frame.values ?? []).some((event: any) => event?.type === "upsert" && event.terminal?.terminalId === "term-1")));
+	const attached = await ws.open("terminal.attach", { threadId, terminalId: "term-1", cwd: projectDir, cols: 80, rows: 24 });
+	await until("terminal attach snapshot", () => ws.chunks(attached).some((frame) => (frame.values ?? []).some((event: any) => event?.type === "snapshot")));
+	exitValue(await ws.call("terminal.write", { threadId, terminalId: "term-1", data: "printf 'ws-%s\\n' ok\n", expectedPid: opened.pid }), "terminal.write");
+	await until("terminal output", () => ws.chunks(attached).some((frame) => (frame.values ?? []).some((event: any) => event?.type === "output" && String(event.data).includes("ws-ok"))));
+	exitValue(await ws.call("terminal.resize", { threadId, terminalId: "term-1", cols: 100, rows: 30 }), "terminal.resize");
+	exitValue(await ws.call("terminal.clear", { threadId, terminalId: "term-1" }), "terminal.clear");
+	exitValue(await ws.call("terminal.close", { threadId, terminalId: "term-1", deleteHistory: true }), "terminal.close");
 	ws.close();
 
 	const client: Any = await run(HttpApiClient.make(EnvironmentHttpApi, { baseUrl: `http://127.0.0.1:${PORT}` }));

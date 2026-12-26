@@ -16,6 +16,7 @@ import { Bridge } from "./bridge.ts";
 import type { BridgeConfig } from "./config.ts";
 import { makeServerLayer } from "./http.ts";
 import { PreviewSessions } from "./preview.ts";
+import { TerminalSessions } from "./terminal.ts";
 import type { Logger } from "./logging.ts";
 import type { MessageContext } from "./message-context.ts";
 import { WorkspaceFiles } from "./files.ts";
@@ -99,6 +100,7 @@ export function startFacet(deps: {
 	// Listening before the bridge reads its threads: what each says at its first sight is what was told before.
 	const userNotifications = config.notifyUser === undefined ? undefined : new UserNotifications(bridge, auth.environmentId, config.notifyUser, log);
 	const preview = config.preview === undefined ? undefined : new PreviewSessions(config.preview, log);
+	const terminal = new TerminalSessions({ stateDir: config.stateDir, log });
 	// Read before the host is ready (tasks the host cannot read stop it), polled while the facet runs.
 	const scheduledTasks = new ScheduledTasks({ harness: deps.threads.harness, dispatch: scheduledTaskDispatch(bridge), log, ...(bridge.config.webhookOrigin === undefined ? {} : { webhookOrigin: bridge.config.webhookOrigin }) });
 	bridge.start();
@@ -111,6 +113,16 @@ export function startFacet(deps: {
 		void preview?.closeThread(threadId).catch((error: unknown) =>
 			log.warn("could not close the preview tabs of a deleted thread", { threadId, error: messageOf(error) }),
 		);
+		void terminal.close({ threadId, deleteHistory: true }).catch((error: unknown) =>
+			log.warn("could not close the terminals of a deleted thread", { threadId, error: messageOf(error) }),
+		);
+	});
+	const stopTerminalSettle = bridge.onShell((item) => {
+		if (item.kind === "thread.updated" && item.thread.settledAt !== undefined) {
+			void terminal.closeOnSettle(item.thread.id).catch((error: unknown) =>
+				log.warn("could not close settled terminals", { threadId: item.thread.id, error: messageOf(error) }),
+			);
+		}
 	});
 
 	// Bind eagerly: await "listening" before the host prints "ready", and surface a bind error to the caller. Keep the
@@ -134,7 +146,7 @@ export function startFacet(deps: {
 	orchestration.start();
 	const files = new WorkspaceFiles({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots() });
 	const assets = new WorkspaceAssets({ env: config.env, ...(config.context === undefined ? {} : { context: config.context }), roots: () => bridge.workspaceRoots(), signer: auth, toolImage: (threadId, itemId, index) => bridge.toolOutputImage(threadId, itemId, index), threadFolder: (threadId) => bridge.threadFolder(threadId) });
-	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, automations: bridge.automations, files, preview, ...(config.dictation === undefined ? {} : { dictation: config.dictation }), secretRequests, userNotifications })) as Effect.Effect<never>);
+	const serverFiber = Effect.runFork(Layer.launch(makeServerLayer({ bridge, auth, catalog, log, httpServer, attachments, assets, scheduledTasks, automations: bridge.automations, files, preview, terminal, ...(config.dictation === undefined ? {} : { dictation: config.dictation }), secretRequests, userNotifications })) as Effect.Effect<never>);
 	let closing = false;
 	// Armed only after `ready` (a bind failure rejects `ready` instead): a server that stops serving is the integrator's
 	// call, never the library's.
@@ -197,8 +209,10 @@ export function startFacet(deps: {
 			// What still waits to be told is sent while the rest closes, and waited for last: a slow send holds nothing up.
 			const told = userNotifications?.close();
 			orchestration.close();
+			stopTerminalSettle();
 			await scheduledTasks.stop();
 			await preview?.closeAll();
+			await terminal.dispose();
 			await files.close();
 			await bridge.close();
 			// Interrupting the launch fiber runs the server layer's finalizers, which close the listener and release the port.

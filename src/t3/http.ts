@@ -57,6 +57,7 @@ import { WEBHOOK_MAX_BODY_BYTES } from "./task-webhooks.ts";
 import { CurrentAuthSession } from "./session-context.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import type { PreviewSessions } from "./preview.ts";
+import type { TerminalSessions } from "./terminal.ts";
 import type { DictationConfig } from "../dictation-config.ts";
 import { runDictationSocket } from "./dictation-socket.ts";
 import { makePreviewStreamHandler } from "./preview-http.ts";
@@ -293,13 +294,14 @@ export function makeServerLayer(deps: {
 	automations: Automations;
 	files: WorkspaceFiles;
 	preview: PreviewSessions | undefined;
+	terminal: TerminalSessions;
 	dictation?: DictationConfig;
 	secretRequests: SecretRequests;
 	userNotifications: UserNotifications | undefined;
 }) {
 	const { bridge, auth, log, httpServer, attachments, assets, preview, dictation, userNotifications } = deps;
 	const descriptor = makeDescriptor(bridge, auth, preview, attachments, dictation);
-	const rpcLayer = makeRpcLayer({ bridge, files: deps.files, catalog: deps.catalog, descriptor, authDescriptor, auth, log, attachments, assets, scheduledTasks: deps.scheduledTasks, preview, secretRequests: deps.secretRequests, userNotifications });
+	const rpcLayer = makeRpcLayer({ bridge, files: deps.files, catalog: deps.catalog, descriptor, authDescriptor, auth, log, attachments, assets, scheduledTasks: deps.scheduledTasks, preview, terminal: deps.terminal, secretRequests: deps.secretRequests, userNotifications });
 	const pairingLimit = new PairingRateLimit();
 	// The built web app, when configured. A host that serves none says so to a browser that asks for a page: its own
 	// address, a pairing link opened by habit, or the page an MCP client's sign-in sends the user to approve it on

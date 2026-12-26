@@ -59,9 +59,24 @@ import type { WorkspaceAssets } from "./workspace-assets.ts";
 import type { ScheduledTasks } from "./scheduled-tasks.ts";
 import { ThreadWorkspaceService } from "./thread-workspace.ts";
 import { AssetAccessError, AssetWorkspaceResolutionError, ThreadId, PreviewInvalidUrlError, PreviewSessionLookupError, type AuthEnvironmentScope, type ProjectSettingsOverrides } from "@t3tools/contracts";
+import {
+	TerminalCwdNotDirectoryError,
+	TerminalCwdNotFoundError,
+	TerminalCwdStatError,
+	TerminalHistoryError,
+	TerminalNotRunningError,
+	TerminalProcessChangedError,
+	TerminalProviderEnvironmentError,
+	TerminalProviderInstanceNotFoundError,
+	TerminalResizeError,
+	TerminalSessionLookupError,
+	TerminalWriteError,
+	type TerminalError,
+} from "@t3tools/contracts/terminal";
 
 const isAssetAccessError = Schema.is(AssetAccessError);
 import type { PreviewSessions } from "./preview.ts";
+import type { TerminalSessions } from "./terminal.ts";
 import type { WsHandlers, WsItem, WsPayload, WsSuccess } from "./ws-types.ts";
 import { attachmentRecords, clientProvenance, dispatchCommand } from "./dispatch.ts";
 import { AGENT_TOOLS_UNSUPPORTED, TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
@@ -106,6 +121,7 @@ interface RpcDeps {
 	readonly assets: WorkspaceAssets;
 	readonly scheduledTasks: ScheduledTasks;
 	readonly preview: PreviewSessions | undefined;
+	readonly terminal: TerminalSessions;
 	readonly secretRequests: SecretRequests;
 	/** Absent: the integrator sends no notifications (`notifyUser`), and what clients report of themselves is dropped. */
 	readonly userNotifications: UserNotifications | undefined;
@@ -214,6 +230,32 @@ export function makeRpcLayer(deps: RpcDeps) {
 				error instanceof PreviewInvalidUrlError || error instanceof PreviewSessionLookupError
 					? Effect.fail(error)
 					: Effect.die(error),
+			),
+		);
+	const terminalFailure = (error: unknown): Effect.Effect<never, TerminalError> =>
+		error instanceof TerminalCwdNotFoundError ||
+		error instanceof TerminalCwdNotDirectoryError ||
+		error instanceof TerminalCwdStatError ||
+		error instanceof TerminalHistoryError ||
+		error instanceof TerminalSessionLookupError ||
+		error instanceof TerminalProviderInstanceNotFoundError ||
+		error instanceof TerminalProviderEnvironmentError ||
+		error instanceof TerminalNotRunningError ||
+		error instanceof TerminalProcessChangedError ||
+		error instanceof TerminalWriteError ||
+		error instanceof TerminalResizeError
+			? Effect.fail(error)
+			: Effect.die(error);
+	const terminalCall = <A>(run: () => Promise<A>): Effect.Effect<A, TerminalError> =>
+		Effect.tryPromise({ try: run, catch: (error) => error as Error }).pipe(Effect.catch(terminalFailure));
+	const terminalStream = <A>(open: (emit: (event: A) => void, end: () => void) => Promise<() => void>) =>
+		Stream.callback<A, TerminalError>((queue) =>
+			Effect.acquireRelease(
+				Effect.tryPromise({
+					try: () => open((event) => Queue.offerUnsafe(queue, event), () => Queue.endUnsafe(queue)),
+					catch: (error) => error as Error,
+				}).pipe(Effect.catch(terminalFailure)),
+				(stop) => Effect.sync(stop),
 			),
 		);
 	const rpcLog = bridge.config.rpcLog;
@@ -760,6 +802,19 @@ export function makeRpcLayer(deps: RpcDeps) {
 			),
 	};
 
+	const terminal = deps.terminal;
+	const terminalHandlers: WsHandlers = {
+		"terminal.open": (input) => terminalCall(() => terminal.open(input)),
+		"terminal.attach": (input) => terminalStream((emit) => terminal.attach(input, emit)),
+		"terminal.observe": (input) => terminalStream((emit) => terminal.observe(input, emit)),
+		"terminal.write": (input) => terminalCall(() => terminal.write(input)),
+		"terminal.resize": (input) => terminalCall(() => terminal.resize(input)),
+		"terminal.clear": (input) => terminalCall(() => terminal.clear(input)),
+		"terminal.close": (input) => terminalCall(() => terminal.close(input)),
+		subscribeTerminalMetadata: () => fromListener((emit) => terminal.subscribeMetadata(emit)),
+	};
+	Object.assign(handlers, terminalHandlers);
+
 	if (deps.preview !== undefined) {
 		const preview = deps.preview;
 		const previewHandlers: WsHandlers = {
@@ -789,7 +844,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 		all[tag] = () => {
 			const started = now();
 			noteStub(tag);
-			const message = tag.startsWith("terminal.") ? "Terminals are not supported by pi-durable-t3." : unsupportedMessage(tag);
+			const message = unsupportedMessage(tag);
 			callSink(rpcLog?.onStubbed, { method: tag, kind: stream ? "stream" : "request", reason: message, durationMs: elapsed(started) });
 			return stream ? Stream.die(new CommandError(message)) : Effect.die(new CommandError(message));
 		};
