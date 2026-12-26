@@ -374,19 +374,13 @@ export const ProjectToolkit = Toolkit.make(ProjectListTool, ProjectReadTool, Pro
 // uses), `t3_thread_organize`, `t3_pending_request`, `t3_queue` and `run_scheduled_task_now`. Left out:
 // `t3_thread_configure` (its values come from `orchestrator_capabilities`, not served) and `t3_thread_transfer` (fork
 // and merge-back). `t3_thread_log` is this host's own tool, beside T3's toolkit, shaped as the local `thread_log`.
-const threadSearchKind = Schema.Literals(["user", "prompt", "assistant", "summary"]);
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   description:
-    "Search every thread's messages (full text): this host's search. A word matches words that start with it; \"in quotes\" is an exact phrase. A hit names its `entry` (open it with `t3_thread_log`), its T3 `source` (`user` or `assistant`) and this host's `kind` (`user`, `prompt` for a message an agent, a child's report or a scheduled task wrote, `assistant`, `summary` for a compaction's); `tool` is a tool call's tool. Up to three hits a thread, `hits` how many of the thread's entries matched; `offset` pages on (`more`). `projectId`: one project, else all. `threadId`: every row of one thread, oldest first. `after`/`before`: ISO dates; `kinds`: kinds. `limit`: at most 50. Not exhaustive.",
+    "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId`: one project, else yours, else all outside a thread. Not exhaustive. This host adds optional `entry` on message hits for `t3_thread_log`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
-    threadId: Schema.optional(ThreadId),
-    after: Schema.optional(Schema.String),
-    before: Schema.optional(Schema.String),
-    kinds: Schema.optional(Schema.Array(threadSearchKind)),
-    offset: Schema.optional(NonNegativeInt),
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -399,20 +393,15 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
         source: Schema.Literals(["title", "user", "assistant"]),
         snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
         messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
-        kind: Schema.optional(threadSearchKind),
-        tool: Schema.optional(Schema.String),
         entry: Schema.optional(Schema.Int),
-        hits: Schema.optional(Schema.Int),
       }),
     ),
-    more: Schema.optional(Schema.Boolean),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
-
 const logEntry = Schema.Struct({
   entry: Schema.Int,
   at: Schema.NullOr(Schema.String),

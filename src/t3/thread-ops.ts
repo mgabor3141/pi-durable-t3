@@ -1,5 +1,5 @@
 // T3's orchestrator tools on this host (`OrchestratorMcpService`), behind `/mcp`: the thread tools (`t3_thread_list`,
-// `t3_thread_read`, `t3_thread_search` and `t3_thread_log` (this host's own, over `thread-reading.ts`), `t3_thread_send`,
+// `t3_thread_read`, native-shaped `t3_thread_search` and this host's `t3_thread_log` (over `thread-reading.ts`), `t3_thread_send`,
 // `t3_thread_wait`, `t3_thread_interrupt`, `t3_thread_update`, and `create_threads`, which a client outside a thread is
 // refused, as in T3) and the scheduled-task tools, which agents inside the host also call (`thread-tools.ts`), as their
 // own thread. Inputs and results are the contract's (`orchestratorMcp.ts`); a refusal
@@ -60,7 +60,7 @@ import type { Logger } from "./logging.ts";
 import type { MessageOrigin } from "./message-origin.ts";
 import { isSnoozed } from "./sidebar.ts";
 import { withoutWebhookSigningSecret } from "./thread-log.ts";
-import { type LogWindow, logThread, searchThreads, ThreadReadingError, threadNotFoundMessage, type ThreadSearchInput } from "./thread-reading.ts";
+import { type LogWindow, logThread, ThreadReadingError, threadNotFoundMessage } from "./thread-reading.ts";
 
 /** Who is calling: the thread the call comes from, or the MCP client that signed in over OAuth (`./mcp-oauth.ts`) with
  * the access the user approved, and the narrower modes it asked for on this request (T3's `narrowedTo`, from
@@ -626,39 +626,36 @@ export class ThreadOps {
 	}
 
 	/**
-	 * `t3_thread_search`: an agent's search (`agent-search.ts`, `thread-reading.ts`) over this host's threads, as T3's
-	 * thread toolkit has the tool: `query`, `limit` (1–50) and `projectId`, with this host's own arguments beside them
-	 * (`threadId`, `after`, `before`, `kinds`, `offset`). A hit names its T3 `source` (`user`, `assistant`), this host's
-	 * `kind` (`user`, `prompt`, `assistant`, `summary`), its `entry` (where `t3_thread_log` opens) and `hits`; `link` is
-	 * as `t3_thread_list` gives it. Every thread is searched (archived, subagents, side chats too), and titles are not.
+	 * `t3_thread_search`: native T3's agent search over this host's active threads (`Threads.searchThreadsForAgent`):
+	 * titles/project first, then plain user/assistant messages; no tool calls or agent prompts. `projectId` defaults
+	 * to the caller thread's project, else all projects. The optional `entry` extension opens `t3_thread_log`.
 	 */
-	async search(caller: Caller, input: ThreadSearchInput): Promise<{ readonly currentThreadId: null; readonly matches: ReadonlyArray<Record<string, unknown>>; readonly more: boolean }> {
-		if (input.threadId !== undefined && !this.#bridge.hasThread(input.threadId)) this.#notFound(input.threadId, `Thread ${input.threadId} was not found.`);
-		try {
-			const found = await searchThreads(this.#bridge, this.#environmentId, input);
-			return {
-				currentThreadId: null,
-				matches: found.matches.map((match) => ({
-					threadId: match.threadId,
-					projectId: this.#bridge.threadProjectId(match.threadId) ?? "",
-					title: match.title,
-					link: this.#link(caller, match.threadId),
-					source: match.kind === "assistant" ? "assistant" : "user",
-					snippet: match.snippet,
-					messageCreatedAt: match.at,
-					kind: match.kind,
-					...(match.tool === undefined ? {} : { tool: match.tool }),
-					entry: match.entry,
-					hits: match.hits,
-				})),
-				more: found.more,
-			};
-		} catch (error) {
-			if (error instanceof ThreadReadingError) fail(error.code === "thread_not_found" ? "thread_not_found" : "invalid_request", error.message);
-			throw error;
+	async search(caller: Caller, input: { readonly query: string; readonly limit?: number; readonly projectId?: string }): Promise<{ readonly currentThreadId: null; readonly matches: ReadonlyArray<Record<string, unknown>> }> {
+		const query = input.query.trim();
+		if (query.length < 2 || query.length > 200) {
+			fail("invalid_request", "The query must be between 2 and 200 characters.");
 		}
+		const projectId = input.projectId ?? (caller.threadId === undefined ? undefined : this.#bridge.threadProjectId(caller.threadId));
+		const found = await this.#bridge.searchThreadsForAgent(query, {
+			...(input.limit === undefined ? {} : { limit: input.limit }),
+			...(projectId === undefined ? {} : { projectId }),
+		});
+		return {
+			currentThreadId: null,
+			matches: found.matches.map((match) => ({
+				threadId: match.threadId,
+				projectId: match.projectId,
+				title: match.title,
+				link: this.#link(caller, match.threadId),
+				source: match.source,
+				...(match.snippet === undefined ? {} : { snippet: match.snippet }),
+				...(match.messageCreatedAt === undefined
+					? {}
+					: { messageCreatedAt: match.messageCreatedAt === null ? null : new Date(match.messageCreatedAt).toISOString() }),
+				...(match.entry === undefined ? {} : { entry: match.entry }),
+			})),
+		};
 	}
-
 	/**
 	 * `t3_thread_log`: a window of a thread's log, as an agent's `thread_log` reads it (`thread-log.ts`,
 	 * `thread-reading.ts`): messages, tool calls and tool results, and compaction summaries, around `at` (an `entry`

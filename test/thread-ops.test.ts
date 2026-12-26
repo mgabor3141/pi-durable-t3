@@ -586,68 +586,72 @@ it("answers a thread link passed as a thread id with the id to pass (T3 0.1.11)"
 	await expect(ops.read(client, { threadId: tid("nope") })).rejects.toThrow("Thread nope was not found.");
 });
 
-it("t3_thread_search searches this host's threads as the agent's thread_search does, in T3's contract shape", { timeout: 60_000 }, async () => {
-	const { f, ops } = await setup();
+it("t3_thread_search follows native T3: active titles first, then plain messages, no tool calls or agent prompts", { timeout: 60_000 }, async () => {
+	const { f, bridge, ops } = await setup();
 	f.model.respond(fauxAssistantMessage("the walrus sleeps"));
 	const sent = await ops.send(client, { threadId: tid("b"), message: "Tell me about walrus" });
 	await ops.wait(client, { threadId: tid("b"), timeoutMs: 10_000 });
 	const found = await ops.search(client, { query: "walrus" });
 	expect(found.currentThreadId).toBeNull();
-	expect(found.more).toBe(false);
-	const byThread = (threadId: string) => found.matches.filter((match) => match.threadId === threadId);
-	expect(found.matches.map((match) => match.threadId)).toEqual(["b", "b"]);
-	// Both the client's prompt (an agent's message: this host's `prompt` kind, T3's `user` source) and the answer
-	// matched: T3's `source` is the message's role, this host's `kind` names the prompt and the answer apart; each hit
-	// names its entry for `t3_thread_log`.
-	expect(byThread("b")).toEqual([
-		expect.objectContaining({ threadId: "b", projectId: "p", title: "Worker", source: "user", kind: "prompt", snippet: "Tell me about walrus", hits: 2, entry: expect.any(Number), messageCreatedAt: expect.any(String) }),
-		expect.objectContaining({ source: "assistant", kind: "assistant", snippet: "the walrus sleeps", hits: 2, entry: expect.any(Number), messageCreatedAt: expect.any(String) }),
-	]);
-	// The link is what `t3_thread_list` gives a client.
+	// The agent-written prompt ("Tell me about walrus") is not a plain user message and is not searched;
+	// only the assistant's prose matched, one hit per thread, with T3's source and our log entry.
 	const listed = ops.list(client, { projectId: "p" as never }).threads.find((thread) => thread.threadId === "b")!;
-	expect(byThread("b")[0]!.link).toBe(listed.link);
-	// `projectId` searches that project alone; `threadId` one thread's rows, paged by `offset` and `limit`, `more` saying
-	// some are left.
+	expect(found.matches).toEqual([
+		expect.objectContaining({
+			threadId: "b",
+			projectId: "p",
+			title: "Worker",
+			link: listed.link,
+			source: "assistant",
+			snippet: "the walrus sleeps",
+			entry: expect.any(Number),
+			messageCreatedAt: expect.any(String),
+		}),
+	]);
+	expect(Object.keys(found.matches[0]!)).not.toEqual(expect.arrayContaining(["kind", "tool", "hits", "more"]));
+	// Title search comes first and excludes that thread from the message pass.
+	const byTitle = await ops.search(client, { query: "worker" });
+	expect(byTitle.matches).toEqual([expect.objectContaining({ threadId: "b", projectId: "p", title: "Worker", source: "title" })]);
+	expect(byTitle.matches[0]).not.toHaveProperty("snippet");
+	expect((await ops.search(client, { query: "Tell me" })).matches, "agent prompts are not searched").toEqual([]);
 	expect((await ops.search(client, { query: "walrus", projectId: "q" })).matches).toEqual([]);
-	expect((await ops.search(client, { query: "walrus", projectId: "p" })).matches).toHaveLength(2);
-	const one = await ops.search(client, { query: "walrus", threadId: "b", limit: 1 });
-	expect(one).toMatchObject({ matches: [expect.objectContaining({ threadId: "b" })], more: true });
-	const rest = await ops.search(client, { query: "walrus", threadId: "b", limit: 1, offset: 1 });
-	expect(rest).toMatchObject({ matches: [expect.objectContaining({ threadId: "b" })], more: false });
-	expect([one.matches[0]!.entry, rest.matches[0]!.entry].toSorted()).toEqual(byThread("b").map((match) => match.entry).toSorted());
+	expect((await ops.search(client, { query: "walrus", projectId: "p" })).matches).toHaveLength(1);
+	expect((await ops.search(client, { query: "walrus", limit: 1 })).matches).toHaveLength(1);
 
-	// Refusals: an argument the search refuses is `invalid_request`; a thread that is not here is `thread_not_found`, and a
-	// link naming another environment points at that environment's MCP namespace.
-	await expect(ops.search(client, { query: "walrus", after: "last week" })).rejects.toThrow("Not a date: last week.");
-	await expect(ops.search(client, { query: "" })).rejects.toThrow("The query has no words to search.");
-	await expect(ops.search(client, { query: "walrus", threadId: "nope" })).rejects.toThrow("Thread nope was not found.");
-	await expect(ops.search(client, { query: "walrus", threadId: "t3-thread://v2/env-2/a" })).rejects.toThrow("names environment `env-2`, not this host (`env-1`)");
-	expect(await failureOf(() => ops.search(client, { query: "walrus", after: "last week" }))).toBe("invalid_request");
-	expect(await failureOf(() => ops.search(client, { query: "walrus", threadId: "nope" }))).toBe("thread_not_found");
+	// A person's message is a plain user message; T3 prefers it over an equal-quality assistant hit.
+	f.model.respond(fauxAssistantMessage("noted"));
+	await bridge.sendMessage({ threadId: "b", commandId: "human-1", messageId: "human-msg-1", text: "human walrus note", mode: "queue" });
+	await ops.wait(client, { threadId: tid("b"), timeoutMs: 10_000 });
+	const human = await ops.search(client, { query: "walrus" });
+	expect(human.matches).toEqual([
+		expect.objectContaining({ threadId: "b", source: "user", snippet: "human walrus note", entry: expect.any(Number) }),
+	]);
 
-	// `t3_thread_log` opens at a hit's entry: the prompt and the answer, with the entries around them, and `maxChars` cuts.
-	const hit = byThread("b")[0]!;
-	const around = await ops.log(client, { threadId: "b", at: hit.entry as number, before: 1, after: 1 });
-	expect(around).toMatchObject({ threadId: "b", title: "Worker", earlier: false, later: false });
+	// Query validation is T3's trimmed 2–200 characters.
+	await expect(ops.search(client, { query: "" })).rejects.toThrow("The query must be between 2 and 200 characters.");
+	await expect(ops.search(client, { query: "x" })).rejects.toThrow("The query must be between 2 and 200 characters.");
+	expect(await failureOf(() => ops.search(client, { query: "x" }))).toBe("invalid_request");
+
+	// `t3_thread_log` opens at the hit's entry (the assistant answer after the first, agent-written prompt).
+	const hit = found.matches[0]!;
+	const around = await ops.log(client, { threadId: "b", at: hit.entry as number, before: 1, after: 0 });
+	expect(around).toMatchObject({ threadId: "b", title: "Worker", earlier: false });
 	const entries = around.entries as { entry: number; kind: string; text: string; at: string | null; tool?: string }[];
 	expect(entries.map((entry) => [entry.kind, entry.text])).toEqual([
 		["prompt", "Tell me about walrus"],
 		["assistant", "the walrus sleeps"],
 	]);
-	expect(entries.map((entry) => entry.entry)).toEqual([hit.entry, entries[1]!.entry]);
-	// The newest entries by default; one entry alone, cut at `maxChars`, with how much was cut, and what is left after it.
+	expect(entries[1]!.entry).toBe(hit.entry);
+	// The newest entries by default; one entry alone, cut at `maxChars`, with how much was cut.
 	const newest = await ops.log(client, { threadId: "b" });
 	const newestEntries = newest.entries as { entry: number; kind: string; text: string }[];
-	expect(newestEntries.at(-1)).toMatchObject({ kind: "assistant", text: "the walrus sleeps" });
+	expect(newestEntries.at(-1)).toMatchObject({ kind: "assistant", text: "noted" });
 	const cut = await ops.log(client, { threadId: "b", at: newestEntries[0]!.entry, before: 0, after: 0, maxChars: 5 });
-	expect(cut.entries[0]).toMatchObject({ text: "Tell ", cut: 15 });
-	expect(cut).toMatchObject({ earlier: false, later: true });
-	// The entry `t3_thread_search` names is where the log opens; a thread link is answered as the other tools answer it.
-	const opened = await ops.log(client, { threadId: "b", at: newestEntries.at(-1)!.entry, before: 0, after: 0 });
-	expect((opened.entries as { kind: string }[])[0]!.kind).toBe("assistant");
-	await expect(ops.log(client, { threadId: "t3-thread://v2/env-1/b" })).rejects.toThrow("`t3-thread://v2/env-1/b` is a thread link, not a thread id. Pass `b` instead.");
-	await expect(ops.log(client, { threadId: "nope" })).rejects.toThrow("Thread nope was not found.");
-	await expect(ops.log(client, { threadId: "t3-thread://v2/env-2/a" })).rejects.toThrow("names environment `env-2`, not this host (`env-1`)");
-	expect(await failureOf(() => ops.log(client, { threadId: "nope" }))).toBe("thread_not_found");
+	expect((cut.entries[0] as { cut?: number }).cut).toBeGreaterThan(0);
+	// A thread link is answered as the other tools answer it; a foreign environment link points at its MCP namespace.
+	await expect(ops.log(client, { threadId: tid("t3-thread://v2/env-1/b") })).rejects.toThrow("`t3-thread://v2/env-1/b` is a thread link, not a thread id. Pass `b` instead.");
+	await expect(ops.log(client, { threadId: tid("nope") })).rejects.toThrow("Thread nope was not found.");
+	await expect(ops.log(client, { threadId: tid("t3-thread://v2/env-2/a") })).rejects.toThrow("names environment `env-2`, not this host (`env-1`)");
+	expect(await failureOf(() => ops.log(client, { threadId: tid("nope") }))).toBe("thread_not_found");
 	expect(sent.threadId).toBe("b");
 });

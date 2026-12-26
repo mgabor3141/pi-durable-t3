@@ -79,6 +79,8 @@ export interface ThreadSearchMatch {
 	readonly quality: number;
 	readonly hits: number;
 	readonly messageId?: string;
+	/** The pi entry id, when the caller asked for it (`entry` for `thread_log`). */
+	readonly entry?: number;
 }
 
 /** The text of message content, as T3 stores a message's `$.text`: concatenated text blocks (a string content, as a
@@ -204,7 +206,7 @@ const iso = (at: number | null) => (at === null ? null : new Date(at).toISOStrin
  * clock T3 ranks by. `picks: false` leaves the palette's picks out, as T3 does for an agent's search; this host's agent
  * search (`agent-search.ts`) ranks without them itself, so here nothing passes it, and it is kept as T3's.
  */
-export function searchThreads(candidates: readonly SearchCandidate[], subjects: ReadonlyMap<string, SearchSubject>, query: string, limit: number, now: number, picks = true): ThreadSearchMatch[] {
+export function searchThreads(candidates: readonly SearchCandidate[], subjects: ReadonlyMap<string, SearchSubject>, query: string, limit: number, now: number, picks = true, includeEntry = false): ThreadSearchMatch[] {
 	if (messageSearchTokens(query).long.length === 0) return [];
 	type Hit = { readonly row: SearchCandidate; readonly quality: number; readonly offset: number };
 	const matchMessage = messageMatcher(query);
@@ -247,5 +249,6 @@ export function searchThreads(candidates: readonly SearchCandidate[], subjects: 
 		quality,
 		hits,
 		...(row.messageId === undefined ? {} : { messageId: row.messageId }),
+		...(includeEntry ? { entry: row.entryId } : {}),
 	}));
 }

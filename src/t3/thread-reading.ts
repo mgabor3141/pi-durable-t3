@@ -1,8 +1,9 @@
-// Reading a thread's content for an agent and for `/mcp`: the agent's search (`agent-search.ts`) and a window of a
-// thread's log (`thread-log.ts`), shared by the local thread tools (`orchestration.ts`: `thread_search`, `thread_log`)
-// and `/mcp` (`thread-ops.ts`: `t3_thread_search`, `t3_thread_log`), so both answer alike and refuse alike. A refusal is
-// a `ThreadReadingError`; each caller words it as its own failure (`ThreadToolError`, `OrchestratorMcpFailure`). A thread
-// id that is a link naming another environment is not read here: the message names that environment's MCP namespace.
+// Reading a thread's content: the agent's rich search (`agent-search.ts`) and a window of a thread's log
+// (`thread-log.ts`), shared by the local thread tools (`orchestration.ts`: `thread_search`, `thread_log`) and `/mcp`'s
+// `t3_thread_log`; `/mcp`'s `t3_thread_search` uses `Threads.searchThreadsForAgent` (native T3's title/message search).
+// A refusal is a `ThreadReadingError`; each caller words it as its own failure (`ThreadToolError`,
+// `OrchestratorMcpFailure`). A thread id that is a link naming another environment is not read here: the message names
+// that environment's MCP namespace.
 import { hasThreadLinks, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import type { Bridge } from "./bridge.ts";
 import { noWords, onlyShortWords, QUERY_CHARS, QUERY_SHORT_WORDS, QUERY_WORDS, type SearchKind, shortWords } from "./agent-search.ts";

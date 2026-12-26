@@ -42,10 +42,21 @@ import { REQUEST_SECRET_TOOL, SECRET_ANSWER, SECRET_ANSWER_KEY } from "./t3/secr
 import { ASK_USER_TOOL, USER_INPUT_ANSWER, USER_INPUT_ANSWER_KEY } from "./t3/user-input.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import { type AgentSearchFilter, type CallCandidate, callCandidates, searchForAgent, type SummaryCandidate, summaryCandidate } from "./t3/agent-search.ts";
+import { foldSearchQuery, rankSearchItems, scoreThreadSearch, type ThreadSearchSubject } from "@t3tools/shared/paletteSearch";
 import { searchThreads, searchCandidate, type SearchCandidate, type SearchSubject, type ThreadSearchMatch } from "./t3/thread-search.ts";
 
 import { type ProjectRegistry, projectsInCommit } from "./registry.ts";
 
+/** One native-shaped thread search hit (`t3_thread_search`). `entry` is this host's extension: where `thread_log` opens. */
+export interface NativeThreadSearchHit {
+	readonly threadId: string;
+	readonly projectId: string;
+	readonly title: string;
+	readonly source: "title" | "user" | "assistant";
+	readonly snippet?: string;
+	readonly messageCreatedAt?: number | null;
+	readonly entry?: number;
+}
 /** How many entries written since a limit was reached `resumeAfterLimit` reads: what starts no turn is little. */
 const RECENT_ENTRIES = 50;
 /** What can be written to a waiting thread without starting a turn: a note, the display-only `/reload` command, the
@@ -513,7 +524,12 @@ export class Threads {
 	 * agent wrote are not searched, as in T3. An agent's `thread_search` is `searchForAgent`. `projectIds` (T3 0.1.14)
 	 * leaves other projects' threads out before anything is matched, so their stronger matches cannot use up the limit.
 	 */
-	async search(query: string, limit: number, projectIds?: readonly string[]): Promise<ThreadSearchMatch[]> {
+	async search(
+		query: string,
+		limit: number,
+		projectIds?: readonly string[],
+		options: { readonly picks?: boolean; readonly excludeThreadIds?: ReadonlySet<string>; readonly includeEntry?: boolean } = {},
+	): Promise<ThreadSearchMatch[]> {
 		const threads = await this.list();
 		const subjects = new Map<string, SearchSubject>();
 		const candidates: SearchCandidate[] = [];
@@ -522,6 +538,7 @@ export class Threads {
 			// A live thread's read is kept even when this search passes it over: the agent's search reads it next.
 			heads.add(thread.head);
 			if (projectIds !== undefined && !projectIds.includes(thread.projectId)) continue;
+			if (options.excludeThreadIds?.has(thread.threadId)) continue;
 			if (thread.archivedAt !== undefined || thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) continue;
 			const read = await this.#searchable(thread);
 			if (read === undefined) continue;
@@ -536,7 +553,65 @@ export class Threads {
 			candidates.push(...read.candidates.filter((candidate) => candidate.byAgent !== true));
 		}
 		this.#forget(heads);
-		return searchThreads(candidates, subjects, query, limit, Date.now());
+		return searchThreads(candidates, subjects, query, limit, Date.now(), options.picks ?? true, options.includeEntry === true);
+	}
+
+	/**
+	 * T3's agent `t3_thread_search` (`ThreadSearch.searchThreads`): active non-subagent/non-sidechat threads only,
+	 * ranked thread title/project metadata first (branch/PR/issue metadata when present), then one best plain
+	 * user/assistant message hit per remaining thread; no tool calls, prompts or summaries. Title matches exclude a
+	 * thread from the message pass, and at most `floor(limit / 5)` slots are reserved for message hits.
+	 */
+	async searchThreadsForAgent(query: string, options: { readonly limit?: number; readonly projectId?: string } = {}): Promise<{ readonly matches: readonly NativeThreadSearchHit[] }> {
+		const limit = Math.min(50, Math.max(1, Math.floor(options.limit ?? 50)));
+		const projectIds = options.projectId === undefined ? undefined : [options.projectId];
+		const projectTitles = new Map(this.#registry.list().map((project) => [project.id, project.name] as const));
+		const threads = (await this.list()).filter((thread) =>
+			(projectIds === undefined || projectIds.includes(thread.projectId)) &&
+			thread.archivedAt === undefined &&
+			thread.lineage.relationshipToParent !== "subagent" &&
+			thread.lineage.sideChat !== true,
+		);
+		const candidates = threads.map((thread) => {
+			const summary = thread.summary;
+			const written = (summary?.latestUserAuthoredMessageAt === undefined ? summary?.latestUserMessageAt : summary.latestUserAuthoredMessageAt) ?? null;
+			const opens = thread.opens ?? null;
+			const untouchedAutomated = written === null && opens === null && (thread.createdBy !== "user" || (summary?.latestUserMessageAt ?? null) !== null);
+			const subject: ThreadSearchSubject = {
+				id: thread.threadId,
+				title: thread.title,
+				branch: null,
+				projectTitle: projectTitles.get(thread.projectId) ?? null,
+				activityAt: written ?? thread.createdAt,
+				opens,
+				untouchedAutomated,
+				settled: thread.settledOverride === "settled",
+				pinned: thread.pinnedAt !== undefined,
+			};
+			return { thread, subject };
+		});
+		const now = Date.now();
+		const normalizedQuery = foldSearchQuery(query);
+		const titleRanked = rankSearchItems(candidates, (candidate, rankOptions) =>
+			scoreThreadSearch(normalizedQuery, candidate.subject, now, { typos: rankOptions.typos, picks: false }),
+		);
+		const titleHits = titleRanked.slice(0, limit).map(({ item }): NativeThreadSearchHit => ({
+			threadId: item.thread.threadId,
+			projectId: item.thread.projectId,
+			title: item.thread.title,
+			source: "title",
+		}));
+		const titleById = new Map(candidates.map(({ thread }) => [thread.threadId, thread.title] as const));
+		const shown = new Set(titleRanked.map(({ item }) => item.thread.threadId));
+		const messageMatches = await this.search(query, 50, projectIds, { picks: false, excludeThreadIds: shown, includeEntry: true });
+		const messageHits = messageMatches
+			.filter((match) => titleById.has(match.threadId))
+			.map(({ quality: _quality, hits: _hits, messageId: _messageId, ...match }): NativeThreadSearchHit => ({
+				...match,
+				title: titleById.get(match.threadId)!,
+			}));
+		const messageSlots = Math.min(messageHits.length, Math.floor(limit / 5));
+		return { matches: [...titleHits.slice(0, limit - messageSlots), ...messageHits].slice(0, limit) };
 	}
 
 	/**
