@@ -966,6 +966,11 @@ export class Bridge {
 		return thread.worktreePath ?? this.#configured().find((project) => project.id === thread.projectId)?.path;
 	}
 
+	/** Every live thread the bridge knows, archived ones included (`T3's Wrapped` reads the whole year). */
+	threadIds(): string[] {
+		return this.#directory.map((thread) => thread.threadId);
+	}
+
 	/** The live shell: T3's active threads. An archived thread is not in it (T3's `subscribeShell` snapshot sends
 	 * `archivedThreads: []`); the archive lists it (`archivedShellSnapshot`). */
 	shellSnapshot(): OrchestrationV2ShellSnapshot {

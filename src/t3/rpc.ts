@@ -48,7 +48,9 @@ import { EntriesError, FileError, type WorkspaceFiles } from "./files.ts";
 import type { Logger } from "./logging.ts";
 import type { ModelCatalog } from "./models.ts";
 import { snapshotItem, subscriberFilter, type ThreadStreamItem, type ThreadStreamOptions } from "./thread-stream.ts";
+import { WrappedReadError } from "@t3tools/contracts/wrapped";
 import { projectTurnItemForDetail, RpcAuthorization, withLiveTextDeltas } from "./t3-server.ts";
+import { readWrappedHistory } from "./wrapped.ts";
 import { PROVIDER_DRIVER, PROVIDER_INSTANCE_ID } from "./projection.ts";
 import { CurrentAuthSession } from "./session-context.ts";
 import { piUsagePricing, summarizeUsage } from "./usage.ts";
@@ -62,7 +64,7 @@ const isAssetAccessError = Schema.is(AssetAccessError);
 import type { PreviewSessions } from "./preview.ts";
 import type { WsHandlers, WsItem, WsPayload, WsSuccess } from "./ws-types.ts";
 import { attachmentRecords, clientProvenance, dispatchCommand } from "./dispatch.ts";
-import { AGENT_TOOLS_UNSUPPORTED, MCP_GATEWAY_UNSUPPORTED, TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
+import { AGENT_TOOLS_UNSUPPORTED, TEXT_GENERATORS_UNSUPPORTED, unsupportedMessage, WORKFLOWS_UNSUPPORTED } from "./unsupported.ts";
 import type { SecretRequests } from "./secret-requests.ts";
 import type { UserNotifications } from "./user-notifications.ts";
 import { messageOf } from "../host-errors.ts";
@@ -339,11 +341,11 @@ export function makeRpcLayer(deps: RpcDeps) {
 						throw new Error(TEXT_GENERATORS_UNSUPPORTED);
 					// T3 0.1.12's Labs → Workflows: turned on, the web app offers a workflows page whose every call is refused here.
 					if (patch.workflowsEnabled === true) throw new Error(WORKFLOWS_UNSUPPORTED);
-					// T3 0.1.14's Labs → MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts):
-					// turning the gateway on, adding a server or a skill switch, or changing one (but for turning a server off) is
-					// refused. Removing one, emptying a list, and writing back what the file holds pass: only a hand edit puts them
-					// there, and the web app writes a project's whole entry, spread from the stored one.
-					if (patch.mcpGatewayEnabled === true && stored.mcpGatewayEnabled !== true) throw new Error(MCP_GATEWAY_UNSUPPORTED);
+					// T3 0.1.14's MCP gateway, and the MCP servers and skill switches its Settings → Tools saves (unsupported.ts):
+					// adding a server or a skill switch, or changing one (but for turning a server off) is refused. Removing one,
+					// emptying a list, and writing back what the file holds pass: only a hand edit puts them there, and the web
+					// app writes a project's whole entry, spread from the stored one. Since 0.1.18 the gateway switch is only in
+					// the managed policy file (not in the settings patch).
 					const addsServer = (servers: Readonly<Record<string, object | null>> | undefined, kept: Readonly<Record<string, object>> | undefined, sent: Readonly<Record<string, object>> | undefined) =>
 						Object.entries(servers ?? {}).some(([name, server]) => server !== null && (kept?.[name] === undefined || ![kept[name], sent?.[name]].some((entry) => isDeepStrictEqual(server, entry) || isDeepStrictEqual(server, { ...entry, enabled: false }))));
 					const addsSkill = (skills: Readonly<Record<string, boolean>> | undefined, kept: Readonly<Record<string, boolean>> | undefined) => Object.entries(skills ?? {}).some(([name, off]) => kept?.[name] !== off);
@@ -454,11 +456,18 @@ export function makeRpcLayer(deps: RpcDeps) {
 				try: async () => {
 					const dir = deps.bridge.config.pastedSecretFilesDir;
 					if (dir === undefined) throw new Error("pasted secret files are not configured");
+					if ("reference" in input) throw new Error("secret provider references are not supported by pi-durable-t3");
 					const file = await savePastedSecret(deps.bridge.config.env, dir, input.value, deps.bridge.config.context ?? BACKGROUND_CONTEXT);
 					return { file };
 				},
 				catch: (error) => (error instanceof SecretRequestError ? error : new SecretRequestError({ reason: "store_failed", cause: error })),
 			}),
+		// T3 0.1.18's Wrapped year: `server.getWrappedHistory` is answered from our threads (wrapped.ts).
+		"server.getWrappedHistory": () =>
+			toPromiseEffect(
+				() => readWrappedHistory(bridge, deps.catalog),
+				(_message, error) => new WrappedReadError({ cause: error }),
+			),
 		// T3's usage view. `server.getUsageSummary` is answered from what pi-durable records per turn (tokens, cost,
 		// model) — replicated bucketing from T3, provider-reported cost, fields pi has no value for omitted (see
 		// `usage.ts`). An invalid window is T3's typed `UsageReadError` (the client shows it); a scan that throws while

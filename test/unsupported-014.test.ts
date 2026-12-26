@@ -1,6 +1,7 @@
 // What T3 0.1.14 added that this host does not do, refused by name on the wire (capabilities.md): the new WS methods
 // (MCP gateway, agent tools, moving a thread to a linked environment), the
-// tool-overrides command, and the settings that would turn on or save what nothing here uses.
+// tool-overrides command, and the MCP-server/skill settings that nothing here uses. Since 0.1.18 the gateway switch
+// lives only in the managed policy file, so it is no longer in the settings patch.
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -35,8 +36,8 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread handoffs by name, an
 		expect(await waitListening(PORT), "the test facet is listening").toBe(true);
 		const ws = await connectWs(PORT, await pair(PORT, mintPairingCode(stateDir).code));
 		try {
-			// No client asks these: the gateway and Tools only while `mcpGatewayEnabled` is on (refused below), handoffs only
-			// with linked environments; none is advertised. Moving a thread to another project is served (thread-move.test.ts).
+			// No client asks these: the gateway and Tools are off (the gateway switch is policy-only since 0.1.18), handoffs
+			// only with linked environments; none is advertised. Moving a thread to another project is served (thread-move.test.ts).
 			const calls: [string, unknown][] = [
 				["mcpGateway.servers", {}],
 				["mcpGateway.serverIcons", {}],
@@ -73,22 +74,20 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread handoffs by name, an
 				expect(JSON.stringify(error), what).toContain(message);
 			};
 			const write = async (what: string, patch: unknown) => exitValue(await ws.call("server.updateSettings", { patch }), what) as Record<string, unknown>;
-			await refuse("gateway on", { mcpGatewayEnabled: true }, "The MCP gateway is not supported by pi-durable-t3");
 			await refuse("an MCP server", { mcpServers: { docs: stdio } });
 			await refuse("a skill off", { disabledSkills: ["review"] });
 			await refuse("a project's MCP server", { projectSettingsOverrides: { p: { mcpServers: { docs: stdio } } } });
 			await refuse("a project's skill switch", { projectSettingsOverrides: { p: { disabledSkills: { review: true } } } });
 			expect(await readFile(file, "utf8").catch(() => "(none)"), "a refused patch writes nothing").toBe(before);
 			expect(
-				await write("nothing added", { mcpGatewayEnabled: false, mcpServers: { gone: null }, disabledSkills: [], projectSettingsOverrides: { p: { mcpServers: {}, disabledSkills: {} } } }),
-			).toMatchObject({ mcpGatewayEnabled: false, mcpServers: {}, disabledSkills: [] });
+				await write("nothing added", { mcpServers: { gone: null }, disabledSkills: [], projectSettingsOverrides: { p: { mcpServers: {}, disabledSkills: {} } } }),
+			).toMatchObject({ mcpServers: {}, disabledSkills: [] });
 
 			// What a hand edit put in the file can be written back as it is (the web app writes a project's whole entry,
 			// spread from the stored one), turned off, and removed; turning it on again or adding to it is refused.
 			const project = { mcpServers: { docs: { enabled: false } }, disabledSkills: { review: true } };
-			await writeFile(file, JSON.stringify({ mcpGatewayEnabled: true, mcpServers: { docs: stdio }, disabledSkills: ["review"], projectSettingsOverrides: { p: project } }));
-			expect(await write("written back, with another key", { mcpGatewayEnabled: true, mcpServers: { docs: stdio }, disabledSkills: ["review"], projectSettingsOverrides: { p: { ...project, sidebarAutoSettleAfterDays: 3 } } })).toMatchObject({
-				mcpGatewayEnabled: true,
+			await writeFile(file, JSON.stringify({ mcpServers: { docs: stdio }, disabledSkills: ["review"], projectSettingsOverrides: { p: project } }));
+			expect(await write("written back, with another key", { mcpServers: { docs: stdio }, disabledSkills: ["review"], projectSettingsOverrides: { p: { ...project, sidebarAutoSettleAfterDays: 3 } } })).toMatchObject({
 				mcpServers: { docs: stdio },
 				disabledSkills: ["review"],
 				projectSettingsOverrides: { p: { ...project, sidebarAutoSettleAfterDays: 3 } },
@@ -100,12 +99,10 @@ it("refuses T3 0.1.14's MCP gateway, agent tools and thread handoffs by name, an
 			await refuse("a project's second server", { projectSettingsOverrides: { p: { ...project, mcpServers: { ...project.mcpServers, more: { enabled: false } } } } });
 			expect(await write("a server off", { mcpServers: { docs: { ...stdio, enabled: false } } })).toMatchObject({ mcpServers: { docs: { ...stdio, enabled: false } } });
 			await refuse("a server on again", { mcpServers: { docs: stdio } });
-			expect(await write("the gateway off", { mcpGatewayEnabled: false })).toMatchObject({ mcpGatewayEnabled: false });
-			await refuse("the gateway on again", { mcpGatewayEnabled: true }, "The MCP gateway is not supported by pi-durable-t3");
 			const removed = await write("removed", { mcpServers: { docs: null }, disabledSkills: [], projectSettingsOverrides: { p: { sidebarAutoSettleAfterDays: 3 } } });
 			expect(removed).toMatchObject({ mcpServers: {}, disabledSkills: [], projectSettingsOverrides: { p: { sidebarAutoSettleAfterDays: 3 } } });
 			const kept = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
-			expect(Object.keys(kept).filter((key) => ["mcpGatewayEnabled", "mcpServers", "disabledSkills"].includes(key)), "the file holds none of them").toEqual([]);
+			expect(Object.keys(kept).filter((key) => ["mcpServers", "disabledSkills"].includes(key)), "the file holds none of them").toEqual([]);
 			expect(kept.projectSettingsOverrides).toEqual({ p: { sidebarAutoSettleAfterDays: 3 } });
 		} finally {
 			ws.close();

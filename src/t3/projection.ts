@@ -886,7 +886,9 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 			const common = base(`ti-t${block.id}`, resultAt, itemStatus, result !== undefined);
 			// A card is the call, not its streamed arguments: T3 creates a request only when the tool starts (its
 			// arguments are complete), and a partial tool call in the live response is not a request yet.
-			const started = result !== undefined || (liveSlot !== undefined && liveSlot.status !== "pending");
+			// A partial streamed tool call is not a request yet; a durable call whose parallel siblings are still
+			// pending is, so simultaneous `ask_user` calls show their cards together.
+			const started = result !== undefined || (liveSlot !== undefined && (liveSlot.status !== "pending" || !streaming));
 			// T3's secret card: the call is the request (`secret-requests.ts`). Its outcome is in the result's details; a
 			// call still running waits for the user, and one that ended without a result was stopped.
 			if (block.name === REQUEST_SECRET_TOOL) {

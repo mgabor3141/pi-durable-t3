@@ -20,7 +20,7 @@ mkdir -p "$here/node_modules/@t3tools"
 ln -sfn ../../vendor/contracts "$here/node_modules/@t3tools/contracts"
 ln -sfn ../../vendor/shared "$here/node_modules/@t3tools/shared"
 ln -sfn ../../vendor/t3-server "$here/node_modules/@t3tools/t3-server"
-if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/socketHeartbeat.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/vendor/t3-server/LiveStreamBudget.ts" ] && [ -f "$here/vendor/t3-server/graphemePrefix.ts" ] && [ -f "$here/vendor/t3-server/assistantStreaming.ts" ] && [ -f "$here/web/index.html" ]; then
+if [ "$(cat "$DONE" 2>/dev/null || true)" = "$T3_TAG" ] && [ -f "$here/vendor/contracts/LICENSE" ] && [ -f "$here/vendor/contracts/src/index.ts" ] && [ -f "$here/vendor/t3-server/rawAsset.ts" ] && [ -f "$here/vendor/t3-server/auth/mcpOAuthError.raw.html" ] && [ -f "$here/vendor/t3-server/advertisedJsonSchema.ts" ] && [ -f "$here/vendor/t3-server/webhookFilter.ts" ] && [ -f "$here/vendor/t3-server/webhookUrlToken.ts" ] && [ -f "$here/vendor/t3-server/socketHeartbeat.ts" ] && [ -f "$here/vendor/t3-server/CommandPolicy.ts" ] && [ -f "$here/vendor/t3-server/IgnorePatterns.ts" ] && [ -f "$here/vendor/t3-server/LiveStreamBudget.ts" ] && [ -f "$here/vendor/t3-server/assistantStreaming.ts" ] && [ -f "$here/web/index.html" ]; then
   echo "setup:t3: already at $T3_TAG"
   exit 0
 fi
@@ -60,6 +60,10 @@ httpapi="$here/vendor/contracts/src/environmentHttp.ts"
 grep -q '^  \.annotate(HttpApi\.RedactedNames, { params: \["token"\] }) {}$' "$httpapi" \
   || { echo "setup:t3: environmentHttp.ts's webhook annotation changed; update dev/setup-t3.sh"; exit 1; }
 sed -i 's#^  \.annotate(HttpApi\.RedactedNames, { params: \["token"\] }) {}$#  {}#' "$httpapi"
+# T3 0.1.18 dropped the contracts root barrel and its `"."` export ("a barrel loads every schema"): this host's
+# sources import `@t3tools/contracts` as before, so restore the barrel with the modules it re-exported (plus new ones).
+cp "$here/dev/t3-contracts-index.ts" "$here/vendor/contracts/src/index.ts"
+sed -i 's#^  "exports": {$#  "exports": {\n    ".": "./src/index.ts",#' "$here/vendor/contracts/package.json"
 # T3's contracts tsconfig extends the monorepo root's `tsconfig.base.json`, which is NOT part of the vendored copy:
 # a bundler that resolves the per-file tsconfig (vitest) then fails on a dangling `extends`. Write a self-contained
 # one, matching this repo's own compiler options so the vendored sources transform the same way as the host's.
@@ -97,13 +101,9 @@ for file in threadHistoryPaging.ts ThreadStream.ts WireProjection.ts LiveStreamB
   [ -f "$CACHE/apps/server/src/orchestration-v2/$file" ] || { echo "setup:t3: apps/server/src/orchestration-v2/$file missing"; exit 1; }
   cp "$CACHE/apps/server/src/orchestration-v2/$file" "$here/vendor/t3-server/$file"
 done
-# Since 0.1.17 WireProjection truncates by grapheme prefix, and ThreadStream uses a small slice-prefix fast path from
-# assistantStreaming.ts (the full filter needs provider-core, which this host does not vendor).
-[ -f "$CACHE/apps/server/src/utils/graphemePrefix.ts" ] || { echo "setup:t3: apps/server/src/utils/graphemePrefix.ts missing"; exit 1; }
-cp "$CACHE/apps/server/src/utils/graphemePrefix.ts" "$here/vendor/t3-server/graphemePrefix.ts"
-grep -q '^import { graphemePrefix } from "../utils/graphemePrefix.ts";$' "$here/vendor/t3-server/WireProjection.ts" \
-  || { echo "setup:t3: WireProjection's graphemePrefix import changed; update dev/setup-t3.sh"; exit 1; }
-sed -i 's#^import { graphemePrefix } from "../utils/graphemePrefix.ts";$#import { graphemePrefix } from "./graphemePrefix.ts";#' "$here/vendor/t3-server/WireProjection.ts"
+# ThreadStream uses a small slice-prefix fast path from assistantStreaming.ts (the full filter needs provider-core,
+# which this host does not vendor). Since 0.1.18 WireProjection imports graphemePrefix from `@t3tools/shared/graphemes`,
+# which the vendored shared package carries.
 cat > "$here/vendor/t3-server/assistantStreaming.ts" <<'TS'
 // Written by dev/setup-t3.sh: ThreadStream only uses T3's slice-prefix fast path; the full streaming filter needs
 // provider-core, which this host does not vendor.
@@ -144,9 +144,16 @@ cp "$CACHE/apps/server/src/mcp/advertisedJsonSchema.ts" "$here/vendor/t3-server/
 # only Effect.
 [ -f "$CACHE/apps/server/src/socketHeartbeat.ts" ] || { echo "setup:t3: apps/server/src/socketHeartbeat.ts missing"; exit 1; }
 cp "$CACHE/apps/server/src/socketHeartbeat.ts" "$here/vendor/t3-server/socketHeartbeat.ts"
-# The page an MCP OAuth sign-in shows when it cannot continue, as-is.
+# The page an MCP OAuth sign-in shows when it cannot continue, with its raw HTML asset and the rawAsset helper (0.1.18).
 [ -f "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" ] || { echo "setup:t3: apps/server/src/auth/mcpOAuthHtml.ts missing"; exit 1; }
-cp "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" "$here/vendor/t3-server/mcpOAuthHtml.ts"
+[ -f "$CACHE/apps/server/src/rawAsset.ts" ] || { echo "setup:t3: apps/server/src/rawAsset.ts missing"; exit 1; }
+[ -f "$CACHE/apps/server/src/auth/mcpOAuthError.raw.html" ] || { echo "setup:t3: apps/server/src/auth/mcpOAuthError.raw.html missing"; exit 1; }
+cp "$CACHE/apps/server/src/rawAsset.ts" "$here/vendor/t3-server/rawAsset.ts"
+mkdir -p "$here/vendor/t3-server/auth"
+cp "$CACHE/apps/server/src/auth/mcpOAuthError.raw.html" "$here/vendor/t3-server/auth/mcpOAuthError.raw.html"
+grep -q '^import { rawAsset } from "\.\./rawAsset.ts";$' "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" \
+  || { echo "setup:t3: mcpOAuthHtml's rawAsset import changed; update dev/setup-t3.sh"; exit 1; }
+sed 's#^import { rawAsset } from "\.\./rawAsset.ts";$#import { rawAsset } from "./rawAsset.ts";#' "$CACHE/apps/server/src/auth/mcpOAuthHtml.ts" > "$here/vendor/t3-server/mcpOAuthHtml.ts"
 # A webhook's prompt placeholders and filters (scheduled tasks), as-is: what a request's `{{body.path}}` resolves to, how
 # request text is framed as untrusted in the prompt, and which credentials are redacted; and (0.1.12) a webhook URL with
 # its token withheld, as thread reads and search show one.

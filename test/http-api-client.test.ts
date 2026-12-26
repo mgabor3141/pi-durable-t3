@@ -65,6 +65,9 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 		}),
 		"thread.create",
 	);
+	const wrapped = exitValue(await ws.call("server.getWrappedHistory", {}), "server.getWrappedHistory") as { threads: string[]; prompts: unknown[] };
+	expect(Array.isArray(wrapped.threads)).toBe(true);
+	expect(Array.isArray(wrapped.prompts)).toBe(true);
 	ws.close();
 
 	const client: Any = await run(HttpApiClient.make(EnvironmentHttpApi, { baseUrl: `http://127.0.0.1:${PORT}` }));
@@ -74,6 +77,7 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 	// metadata and auth
 	const descriptor = await run(client.metadata.descriptor());
 	expect(descriptor.serverVersion).toBe(SERVER_VERSION);
+	expect(descriptor.capabilities.wrappedHistory).toBe(true);
 	expect((await run(client.auth.session({ headers: {} }))).authenticated).toBe(false);
 	const session = await run(client.auth.session({ headers: bearer }));
 	expect(session).toMatchObject({ authenticated: true, sessionMethod: "bearer-access-token" });

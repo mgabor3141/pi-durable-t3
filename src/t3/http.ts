@@ -106,7 +106,7 @@ export function contentDisposition(fileName: string): Record<string, string> {
 	return { "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}` };
 }
 
-export const SERVER_VERSION = "0.1.17";
+export const SERVER_VERSION = "0.1.18";
 
 // biome-ignore lint/suspicious/noExplicitAny: wire values
 type Any = any;
@@ -146,6 +146,8 @@ function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSession
 				scheduledTaskGateScripts: true,
 				// T3's preview panel uses the server browser when this is true; the stream route is below.
 				serverBrowser: preview !== undefined,
+				// T3 0.1.18's Wrapped year (`server.getWrappedHistory`).
+				wrappedHistory: true,
 				// T3 0.1.14: a client that shows a thread sends its theme (`subscribeHtmlPreviewTheme`) for `html_preview`.
 				htmlPreviewTheme: true,
 				// T3 0.1.14's machine load warnings, only from the integrator's reading of the environment (`host-pressure.ts`).
