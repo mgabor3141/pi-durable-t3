@@ -222,10 +222,14 @@ export function dispatchCommand(bridge: Bridge, command: DispatchCommand, proven
 				}
 				if (!bridge.userInput.owns(command.requestId)) throw new CommandError(`Runtime request ${command.requestId} is no longer pending.`);
 				if (command.answers === undefined) throw new CommandError("A question is answered, not approved: send answers, not a decision.");
-				if (Object.values(command.attachmentsByQuestionId ?? {}).some((attached) => attached.length > 0)) {
-					throw new CommandError("attachmentsByQuestionId is not supported by pi-durable-t3: an answer is text. Send the file as a message.");
-				}
-				await bridge.userInput.respond({ threadId: command.threadId, requestId: command.requestId, answers: command.answers });
+				const attachmentsByQuestionId = command.attachmentsByQuestionId;
+				const withAttachments = attachmentsByQuestionId !== undefined && Object.values(attachmentsByQuestionId).some((attached) => attached.length > 0);
+				await bridge.userInput.respond({
+					threadId: command.threadId,
+					requestId: command.requestId,
+					answers: command.answers,
+					...(withAttachments ? { attachmentsByQuestionId } : {}),
+				});
 				// T3 ends a snooze when a question is answered, as when a secret is saved: the thread's agent goes on.
 				await bridge.sidebar.wakeForSavedSecret(command.threadId);
 				break;

@@ -8,19 +8,29 @@
 // same request and runs no tool code; the answer, its dismissal, Stop, or a person's message that dismisses it
 // (`Threads`' `endWaitingCards`) ends the wait.
 import { defineExtension, defineSignal, defineTool, type Extension, type Harness, type TaskId } from "@earendil-works/pi-durable";
-import { arr, bool, lit, map, obj, opt, str, union } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, map, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AttachmentRecord, Attachments } from "./attachments.ts";
 import { CommandError } from "./errors.ts";
 import { object } from "./schema.ts";
 
 /** The tool's name. */
 export const ASK_USER_TOOL = "ask_user";
 
+/** One kept answer attachment, as the call reads it: its record and the path the agent can read in the environment. */
+const UserInputAnswerAttachment = obj({ type: union([lit("image"), lit("file")]), id: str(), name: str(), mimeType: str(), sizeBytes: int(), path: str() });
 /** The user's answer to a call's card, or its dismissal: the signal that wakes the call. */
 const UserInputAnswer = defineSignal({
 	name: "t3.user-input",
 	version: 1,
-	schema: union([obj({ status: lit("answered"), answers: map(union([str(), arr(str())])) }), obj({ status: lit("dismissed") })]),
+	schema: union([
+		obj({
+			status: lit("answered"),
+			answers: map(union([str(), arr(str())])),
+			attachmentsByQuestionId: opt(map(arr(UserInputAnswerAttachment))),
+		}),
+		obj({ status: lit("dismissed") }),
+	]),
 });
 /** The one key a call waits on. */
 const ANSWER = "answer";
@@ -41,6 +51,8 @@ export interface CardDeps {
 	readonly harness: () => Harness;
 	/** The call `callId` in `threadId`'s current round, unless it ended (or there is no such call or thread). */
 	readonly liveCall: (threadId: string, callId: string) => Promise<LiveCall | undefined>;
+	/** Keeps a sent attachment in the environment, when this host has an attachment directory. */
+	readonly attachments?: Attachments;
 }
 
 /** One question as T3's card takes it (`OrchestrationV2UserInputQuestion`). */
@@ -108,7 +120,12 @@ export class UserInputRequests {
 	 * or the user's own words), or `thread.user-input.dismiss` (`answers` absent). Refused in T3's words when the card
 	 * is no longer waiting.
 	 */
-	async respond(input: { readonly threadId: string; readonly requestId: string; readonly answers?: Record<string, unknown> }): Promise<void> {
+	async respond(input: {
+		readonly threadId: string;
+		readonly requestId: string;
+		readonly answers?: Record<string, unknown>;
+		readonly attachmentsByQuestionId?: Readonly<Record<string, readonly AttachmentRecord[]>>;
+	}): Promise<void> {
 		const gone = new CommandError(`Runtime request ${input.requestId} is no longer pending.`);
 		const call = await this.#deps.liveCall(input.threadId, input.requestId.slice("uq-".length));
 		// Only a question card's call: an answer never reaches another tool's.
@@ -119,7 +136,29 @@ export class UserInputRequests {
 			if (typeof answer === "string") answers[id] = answer;
 			else if (Array.isArray(answer)) answers[id] = answer.filter((value): value is string => typeof value === "string");
 		}
-		const value = input.answers === undefined ? ({ status: "dismissed" } as const) : ({ status: "answered", answers } as const);
+		const attachmentsByQuestionId: Record<string, { type: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number; path: string }[]> = {};
+		for (const [questionId, attachments] of Object.entries(input.attachmentsByQuestionId ?? {})) {
+			if (attachments.length === 0) continue;
+			const store = this.#deps.attachments;
+			if (store === undefined) throw new CommandError("This host takes no attachments.");
+			try {
+				const kept = await store.keep(input.threadId, `answer:${input.requestId}:${questionId}`, attachments);
+				attachmentsByQuestionId[questionId] = kept.map(({ record, path }) => ({
+					type: record.type ?? "image",
+					id: record.id,
+					name: record.name,
+					mimeType: record.mimeType,
+					sizeBytes: record.sizeBytes,
+					path,
+				}));
+			} catch (error) {
+				throw new CommandError((error as Error).message);
+			}
+		}
+		const value =
+			input.answers === undefined
+				? ({ status: "dismissed" } as const)
+				: ({ status: "answered", answers, ...(Object.keys(attachmentsByQuestionId).length === 0 ? {} : { attachmentsByQuestionId }) } as const);
 		const delivered = await this.#deps.harness().signal(call.taskId, UserInputAnswer, ANSWER, value, BACKGROUND_CONTEXT);
 		// Answered already (a second click), or the call ended meanwhile.
 		if (delivered !== "delivered") throw gone;
@@ -166,9 +205,34 @@ export class UserInputRequests {
 						// Asked: the card shows while the call is parked, until the user answers or dismisses it.
 						if (answer?.kind !== "value") return { kind: "sleep", signals: [UserInputAnswer.key(ANSWER)] };
 						const value = answer.value;
-						// Only the questions asked.
-						const outcome: { status: "answered"; answers: Answers } | { status: "dismissed" } =
-							value.status === "dismissed" ? { status: "dismissed" } : { status: "answered", answers: Object.fromEntries(questions.flatMap((question) => (value.answers[question.id] === undefined ? [] : [[question.id, value.answers[question.id]!]]))) };
+						// Only the questions asked. Attachments are named by path in the answer, as T3 names them to providers.
+						const outcome: {
+							status: "answered";
+							answers: Answers;
+							attachmentsByQuestionId?: Record<string, { type: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number }[]>;
+						} | { status: "dismissed" } =
+							value.status === "dismissed"
+								? { status: "dismissed" }
+								: (() => {
+										const attachments = value.attachmentsByQuestionId ?? {};
+										const answers: Answers = {};
+										for (const question of questions) {
+											const given = value.answers[question.id];
+											if (given === undefined) continue;
+											const references = (attachments[question.id] ?? []).map((attachment) => `Attached ${attachment.type} ${JSON.stringify(attachment.name)}: ${JSON.stringify(attachment.path)}`);
+											const text = references.join("\n");
+											answers[question.id] =
+												references.length === 0 ? given : Array.isArray(given) ? [...given, text] : given.length > 0 ? `${given}\n\n${text}` : text;
+										}
+										const records = Object.fromEntries(
+											Object.entries(attachments).flatMap(([id, kept]) =>
+												kept.length === 0
+													? []
+													: [[id, kept.map(({ type, id: attachmentId, name, mimeType, sizeBytes }) => ({ type, id: attachmentId, name, mimeType, sizeBytes }))]],
+											),
+										);
+										return { status: "answered" as const, answers, ...(Object.keys(records).length === 0 ? {} : { attachmentsByQuestionId: records }) };
+									})();
 						const result = outcome.status === "answered" ? outcome : { ...outcome, note: DISMISSED_NOTE };
 						return { output: [{ type: "text", text: JSON.stringify(result) }], details: { userInput: outcome } };
 					},

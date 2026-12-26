@@ -359,7 +359,11 @@ export class Bridge {
 		this.#stops = new Stops(this.#core);
 		this.sidebar = new SidebarState(this.#core, this.#titles);
 		this.#limits = new ProviderLimits(this.#core, this.sidebar);
-		this.userInput = new UserInputRequests({ harness: () => store.harness, liveCall: (threadId, callId) => this.liveCall(threadId, callId) });
+		this.userInput = new UserInputRequests({
+			harness: () => store.harness,
+			liveCall: (threadId, callId) => this.liveCall(threadId, callId),
+			...(attachments === undefined ? {} : { attachments }),
+		});
 		this.approvals = new ApprovalRequests({
 			harness: () => store.harness,
 			log,

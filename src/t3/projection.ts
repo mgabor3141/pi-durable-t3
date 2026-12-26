@@ -918,8 +918,9 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 				if (!started) continue;
 				const requestId = userInputRequestId(block.id);
 				const questions = userInputQuestions(block.arguments);
-				const outcome = (resultMessage?.role === "toolResult" ? (resultMessage.details as { userInput?: { status?: string; answers?: Answers } } | undefined) : undefined)?.userInput;
+				const outcome = (resultMessage?.role === "toolResult" ? (resultMessage.details as { userInput?: { status?: string; answers?: Answers; attachmentsByQuestionId?: Record<string, { type?: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number }[]> } } | undefined) : undefined)?.userInput;
 				const answers = outcome?.status === "answered" ? (outcome.answers ?? {}) : undefined;
+				const attachmentsByQuestionId = outcome?.status === "answered" ? (outcome.attachmentsByQuestionId ?? {}) : {};
 				const requestStatus = itemStatus === "running" ? "pending" : answers !== undefined ? "resolved" : outcome?.status === "timed_out" ? "expired" : "cancelled";
 				turnItems.push({
 					...common,
@@ -928,7 +929,7 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 					type: "user_input_request",
 					requestId: id(requestId),
 					questions,
-					...(answers === undefined ? {} : { questionAnswer: { requestId, answers, attachmentsByQuestionId: {}, questionTextById: Object.fromEntries(questions.map((question) => [question.id, question.question])) } }),
+					...(answers === undefined ? {} : { questionAnswer: { requestId, answers, attachmentsByQuestionId, questionTextById: Object.fromEntries(questions.map((question) => [question.id, question.question])) } }),
 				} as Any);
 				runtimeRequests.push({
 					id: id(requestId),
