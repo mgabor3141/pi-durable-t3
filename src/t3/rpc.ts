@@ -48,7 +48,7 @@ import { EntriesError, FileError, type WorkspaceFiles } from "./files.ts";
 import type { Logger } from "./logging.ts";
 import type { ModelCatalog } from "./models.ts";
 import { snapshotItem, subscriberFilter, type ThreadStreamItem, type ThreadStreamOptions } from "./thread-stream.ts";
-import { projectTurnItemForDetail, RpcAuthorization } from "./t3-server.ts";
+import { projectTurnItemForDetail, RpcAuthorization, withLiveTextDeltas } from "./t3-server.ts";
 import { PROVIDER_DRIVER, PROVIDER_INSTANCE_ID } from "./projection.ts";
 import { CurrentAuthSession } from "./session-context.ts";
 import { piUsagePricing, summarizeUsage } from "./usage.ts";
@@ -623,7 +623,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 					};
 					const filter = subscriberFilter(options);
 					let first = true;
-					return Stream.callback<ThreadStreamItem>((queue) =>
+					const raw = Stream.callback<ThreadStreamItem>((queue) =>
 						Effect.acquireRelease(
 							Effect.sync(() =>
 								// The stream ends when the thread is deleted.
@@ -634,15 +634,15 @@ export function makeRpcLayer(deps: RpcDeps) {
 										if (update.kind === "snapshot") {
 											// A snapshot supersedes whatever the client has not read yet.
 											Queue.flushUnsafe(queue);
-											Queue.offerUnsafe(queue, filter(snapshotItem(update.sequence, update.projection, options)));
+											Queue.offerUnsafe(queue, snapshotItem(update.sequence, update.projection, options));
 										} else {
 											// A client this far behind gets the current projection instead of the backlog (T3's live budget).
 											if (Queue.sizeUnsafe(queue) + update.items.length > MAX_PENDING_STREAM_ITEMS) {
 												const current = bridge.currentStream(input.threadId);
 												Queue.flushUnsafe(queue);
-												if (current !== undefined) Queue.offerUnsafe(queue, filter(snapshotItem(current.sequence, current.projection, options)));
+												if (current !== undefined) Queue.offerUnsafe(queue, snapshotItem(current.sequence, current.projection, options));
 											} else {
-												for (const item of update.items) Queue.offerUnsafe(queue, filter(item));
+												for (const item of update.items) Queue.offerUnsafe(queue, item);
 											}
 										}
 										if (first) {
@@ -656,6 +656,8 @@ export function makeRpcLayer(deps: RpcDeps) {
 							(unsubscribe) => Effect.sync(unsubscribe),
 						),
 					);
+					const encoded = input.acceptTextDeltas === true ? withLiveTextDeltas(raw as never) : raw;
+					return Stream.map(encoded, (item) => filter(item as ThreadStreamItem)) as Stream.Stream<ThreadStreamItem>;
 				}),
 			),
 		// T3's `orchestration.getTurnItem`: the full item behind a row whose output the wire withheld (`outputOmitted`),

@@ -26,12 +26,13 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 	const calls: string[] = [];
 	const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
 	let currentUrl = "http://workspace:3000/";
+	let firstHistoryUrl = "http://workspace:3000/start";
 	let lastPage: unknown;
 	const cdp = {
 		send: async (method: string, params?: Record<string, unknown>) => {
 			calls.push(params?.["ignoreCache"] === true ? `cdp ${method} ignoreCache` : `cdp ${method}`);
 			await held.cdp?.[method];
-			if (method === "Page.getNavigationHistory") return { currentIndex: 0, entries: [] };
+			if (method === "Page.getNavigationHistory") return { currentIndex: 1, entries: [{ url: firstHistoryUrl }, { url: currentUrl }] };
 			if (method === "Page.captureScreenshot") return { data: "AA==" };
 			return {};
 		},
@@ -80,7 +81,7 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 	const emitPage = (event: string, ...args: unknown[]) => {
 		for (const handler of listeners.get(event) ?? []) handler(...args);
 	};
-	return { calls, source, emitPage, setUrl: (url: string) => { currentUrl = url; }, page: () => lastPage };
+	return { calls, source, emitPage, setUrl: (url: string) => { currentUrl = url; }, setFirstHistoryUrl: (url: string) => { firstHistoryUrl = url; }, page: () => lastPage };
 }
 
 const sink = { frame: () => undefined, json: () => undefined, close: () => undefined };
@@ -371,6 +372,36 @@ describe("a preview tab on a recording browser", () => {
 			await viewer.input({ type: "pause" });
 			await viewer.input({ type: "resume" });
 			expect(calls.filter((call) => call === "cdp Page.startScreencast")).toHaveLength(2);
+		} finally {
+			await preview.closeAll();
+		}
+	});
+
+	// T3's `resize` input only changes the page viewport while the session setting is `fill`; it must not turn the
+	// toolbar's fill setting into a fixed viewport. Back also never returns to the tab's initial about:blank.
+	it("keeps fill viewport on viewer resize and refuses Back to about:blank", async () => {
+		const { calls, source } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const viewer = await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+			await viewer.input({ type: "takeControl" });
+			await viewer.input({ type: "resize", width: 900, height: 700 });
+			expect(calls).toContain("cdp Emulation.setDeviceMetricsOverride");
+			expect(preview.list("thread").sessions[0]?.viewport).toEqual({ _tag: "fill" });
+			// A tab whose history starts at about:blank has nowhere to go Back.
+			const browser = fakeBrowser();
+			browser.setFirstHistoryUrl("about:blank");
+			const atBlank = new PreviewSessions({ source: browser.source }, nullLogger);
+			try {
+				const blank = await atBlank.openAgentSession("thread", "http://workspace:3000/");
+				const blankViewer = await atBlank.attach({ threadId: "thread", tabId: blank.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+				await blankViewer.input({ type: "takeControl" });
+				await blankViewer.input({ type: "history", delta: -1 });
+				expect(browser.calls).not.toContain("goBack");
+			} finally {
+				await atBlank.closeAll();
+			}
 		} finally {
 			await preview.closeAll();
 		}

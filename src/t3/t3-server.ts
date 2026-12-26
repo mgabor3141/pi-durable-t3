@@ -29,7 +29,8 @@ export {
 	projectTurnItemForWire,
 } from "@t3tools/t3-server/WireProjection";
 export { applyOrchestrationV2ProjectionEvent } from "@t3tools/t3-server/orchestrationV2Projection";
-export { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+export { dedupeHistoryPageBodies, dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+export { withLiveTextDeltas } from "@t3tools/t3-server/ThreadStream";
 export * as RpcAuthorization from "@t3tools/t3-server/RpcAuthorization";
 export { advertisedJsonSchema } from "@t3tools/t3-server/advertisedJsonSchema";
 export { type IgnoreFile, parseIgnoreFile } from "@t3tools/t3-server/IgnorePatterns";

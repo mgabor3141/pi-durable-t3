@@ -81,7 +81,7 @@ import { type AuthStore, offersDpop, type PairingRateLimit, type StoredToken, ty
 import { type Bridge, CommandError } from "./bridge.ts";
 import { deriveAuthClientMetadata } from "./client-metadata.ts";
 import type { Logger } from "./logging.ts";
-import { InvalidThreadHistoryCursorError, compactHistoryPageForWire, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
+import { InvalidThreadHistoryCursorError, compactHistoryPageForWire, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage, dedupeHistoryPageBodies } from "./t3-server.ts";
 import { boundedSnapshot, historyPage } from "./thread-stream.ts";
 import { messageOf } from "../host-errors.ts";
 
@@ -384,7 +384,8 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 						catch: (error) => error,
 					}).pipe(Effect.catch((error): Effect.Effect<never, EnvironmentRequestInvalidError | EnvironmentInternalError> => (error instanceof InvalidThreadHistoryCursorError ? invalidRequest("invalid_history_cursor") : internal("orchestration_thread_history_failed", error))));
 					const compacted = query.compactItemBodies === "1" ? compactHistoryPageForWire(page) : page;
-					return query.compactIds === "1" ? { ...compacted, idTable: true as const } : compacted;
+					const deduped = query.dedupeBodies === "1" ? dedupeHistoryPageBodies(compacted) : compacted;
+					return query.compactIds === "1" ? { ...deduped, idTable: true as const } : deduped;
 				}),
 			),
 	);

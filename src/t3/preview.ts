@@ -94,8 +94,6 @@ type EventDraft =
 const now = () => new Date().toISOString();
 const keyOf = (threadId: string, tabId: string) => `${threadId}\u0000${tabId}`;
 
-const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
-
 /**
  * T3's `stopUnresponsiveScript` (ServerBrowserPage.ts).
  * A same-site navigation reuses the renderer, so it never commits while a page script holds it.
@@ -117,6 +115,123 @@ const stopUnresponsiveScript = async (cdp: CDPSession, budgetMs = Infinity) => {
 
 /** A step that did not answer in time: the browser may be unwell, where any other failure has a cause of its own. */
 export class TimeoutError extends Error {}
+
+const SELECT_MENU_OPTION_LIMIT = 10_000;
+const SELECT_MENU_LABEL_LIMIT = 150;
+const GUARD_SELECT_AT_POINT_SCRIPT = `(x, y, optionLimit) => {
+  let element = document.elementFromPoint(x, y);
+  while (element && element.shadowRoot) {
+    const inner = element.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === element) break;
+    element = inner;
+  }
+  if (element && element.tagName === "OPTION") element = element.closest("select");
+  if (!element || element.tagName !== "SELECT" || element.multiple || element.size > 1 || element.matches(":disabled")) return null;
+  if (getComputedStyle(element).appearance === "base-select" && getComputedStyle(element, "::picker(select)").appearance === "base-select") return null;
+  if (element.options.length > optionLimit) return null;
+  const state = { select: element, pressed: false, cancelled: false };
+  let settled = false;
+  const settle = (event) => {
+    if (settled || !event.composedPath().includes(element)) return;
+    settled = true;
+    state.pressed = !event.defaultPrevented;
+    Event.prototype.preventDefault.call(event);
+    if (state.pressed) element.focus({ preventScroll: true });
+  };
+  const watch = (event) => {
+    event.preventDefault = function () {
+      if (this.composedPath().includes(element)) state.cancelled = true;
+      return Event.prototype.preventDefault.call(this);
+    };
+    for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
+      const stop = event[name];
+      event[name] = function () {
+        settle(this);
+        return stop.call(this);
+      };
+    }
+  };
+  addEventListener("mousedown", watch, true);
+  addEventListener("mousedown", settle);
+  state.stop = () => {
+    removeEventListener("mousedown", watch, true);
+    removeEventListener("mousedown", settle);
+  };
+  return state;
+}`;
+const OFFER_SELECT_MENU_SCRIPT = `function (labelLimit, optionLimit) {
+  const select = this.select;
+  if (!this.pressed || this.cancelled || !select.isConnected || !select.ownerDocument.defaultView) return null;
+  if (select.options.length > optionLimit) return null;
+  const { left, top, width, height } = select.getBoundingClientRect();
+  const view = select.ownerDocument.defaultView;
+  const shown = (element) => !element.hidden && view.getComputedStyle(element).display !== "none";
+  this.offered = Array.from(select.options).filter((option) => shown(option) && (option.parentElement.tagName !== "OPTGROUP" || shown(option.parentElement)));
+  return {
+    options: this.offered.map((option) => ({ label: option.label.slice(0, labelLimit).replace(/[\\uD800-\\uDBFF]$/u, ""), disabled: option.matches(":disabled") })),
+    selectedIndex: this.offered.indexOf(select.options[select.selectedIndex]),
+    x: left,
+    y: top,
+    width,
+    height,
+  };
+}`;
+const CHOOSE_SELECT_OPTION_SCRIPT = `function (index) {
+  const { select, offered } = this;
+  const option = offered && offered[index];
+  if (!option || !option.isConnected || !select.ownerDocument.defaultView || option.closest("select") !== select) return;
+  if (option.matches(":disabled") || select.matches(":disabled") || option.selected) return;
+  option.selected = true;
+  select.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}`;
+const CLIPBOARD_TEXT_LIMIT = 1024 * 1024;
+const CLIPBOARD_WORLD = "t3-preview-clipboard";
+const CLIPBOARD_SCRIPT = `(() => {
+  let keying = false;
+  const copies = [];
+  addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.altKey || event.ctrlKey === event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== "c" && key !== "x") return;
+    keying = true;
+    copies.push({ at: Date.now(), text: "" });
+    setTimeout(() => { keying = false; });
+  }, true);
+  const selection = () => {
+    let field = document.activeElement;
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.selectionStart !== null)
+      return field.value.slice(field.selectionStart, field.selectionEnd ?? field.selectionStart);
+    return String(document.getSelection() ?? "");
+  };
+  const record = (text) => {
+    const copy = copies.at(-1);
+    if (copy) copy.text = String(text ?? "").slice(0, ${CLIPBOARD_TEXT_LIMIT});
+  };
+  const snapshot = (event) => { if (keying && event.isTrusted) record(selection()); };
+  const replace = (event) => { if (keying && event.isTrusted && event.defaultPrevented) record(event.clipboardData?.getData("text/plain")); };
+  for (const type of ["copy", "cut"]) {
+    addEventListener(type, snapshot, true);
+    addEventListener(type, replace);
+  }
+  globalThis.takeCopy = (since, until) => {
+    while (copies.length > 0 && copies[0].at < since) copies.shift();
+    return copies[0] && copies[0].at <= until ? copies.shift().text : "";
+  };
+})();`;
+
+const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;
+
+/** T3's editing shortcuts (`ServerBrowser.ts`): Linux/headless Chromium needs commands for Ctrl/Cmd editing keys. */
+function editingCommand(key: string, modifiers: number): { commands: [string] } | undefined {
+	const modifier = modifiers & 0b0111;
+	if (modifier !== 2 && modifier !== 4) return undefined;
+	const lower = key.toLowerCase();
+	const command =
+		lower === "c" ? "copy" : lower === "x" ? "cut" : modifier !== 4 ? undefined : lower === "a" ? "selectAll" : lower === "z" ? (modifiers & 8 ? "redo" : "undo") : undefined;
+	return command === undefined ? undefined : { commands: [command] };
+}
 
 /** A CDP/Playwright promise can wait forever when a target dies mid-command. Bound every step that crosses that line. */
 export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -222,6 +337,9 @@ class PreviewTab {
 	#opening: Promise<void> | undefined;
 	#firstLoad: Promise<void> | undefined;
 	#navigating = false;
+	#requestedSize: { width: number; height: number } | undefined;
+	#copyKeyedUntil = 0;
+	#copyReads: Promise<void> = Promise.resolve();
 	#pageSize: { width: number; height: number } | undefined;
 
 	constructor(owner: PreviewSessions, snapshot: PreviewSessionSnapshot, origin: "agent" | "user") {
@@ -289,6 +407,7 @@ class PreviewTab {
 		this.cdp = await withTimeout(this.context.newCDPSession(this.page), PAGE_OPEN_TIMEOUT_MS, "preview CDP session");
 		// Before the first navigation: a page must not see an automation user agent or a live webdriver flag.
 		await this.#applyIdentity();
+		await this.#installClipboardRecorder().catch((error: unknown) => this.#owner.logWarning("could not install the preview clipboard recorder", error));
 		// Browserless opens pages at its own window size; a CDP override is what makes the screencast match the tab.
 		await this.#setViewport(size.width, size.height);
 		// A tab closed during those steps has let its page and CDP session go already (`close()`).
@@ -332,6 +451,7 @@ class PreviewTab {
 		});
 		page.on("framenavigated", (frame) => {
 			if (frame !== page.mainFrame() || this.#closed) return;
+			void this.#withdrawSelectMenus();
 			// Same-document navigations (SPA routes) fire no load event; report their new URL as done.
 			if (!this.#navigating) void this.#settle();
 		});
@@ -342,6 +462,69 @@ class PreviewTab {
 			this.#broadcastControl();
 		});
 		page.on("close", () => void this.#owner.closeTab(this));
+	}
+
+	async #installClipboardRecorder(): Promise<void> {
+		const cdp = this.cdp;
+		if (cdp === undefined) return;
+		await withTimeout(cdp.send("Page.enable"), CDP_TIMEOUT_MS, "preview clipboard recorder");
+		await withTimeout(
+			cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: CLIPBOARD_SCRIPT, worldName: CLIPBOARD_WORLD, runImmediately: true }),
+			CDP_TIMEOUT_MS,
+			"preview clipboard recorder",
+		);
+	}
+
+	async #takeCopiedText(since: number, until: number): Promise<string> {
+		const cdp = this.cdp;
+		if (cdp === undefined) return "";
+		const tree = await cdp.send("Page.getFrameTree").catch(() => undefined);
+		if (tree === undefined) return "";
+		const { executionContextId } = await cdp.send("Page.createIsolatedWorld", { frameId: tree.frameTree.frame.id, worldName: CLIPBOARD_WORLD });
+		const { result } = await cdp.send("Runtime.evaluate", { contextId: executionContextId, expression: `globalThis.takeCopy?.(${since}, ${until})`, returnByValue: true });
+		return typeof result.value === "string" ? result.value : "";
+	}
+
+	async #guardSelectPress(x: number, y: number): Promise<string | undefined> {
+		const cdp = this.cdp;
+		if (cdp === undefined) return undefined;
+		const { result } = await cdp.send("Runtime.evaluate", { expression: `(${GUARD_SELECT_AT_POINT_SCRIPT})(${x}, ${y}, ${SELECT_MENU_OPTION_LIMIT})` });
+		return result.objectId ?? undefined;
+	}
+
+	async #releaseObject(objectId: string): Promise<void> {
+		await this.cdp?.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+	}
+
+	async #offerSelectMenu(viewer: PreviewViewerImpl, objectId: string): Promise<void> {
+		const cdp = this.cdp;
+		if (cdp === undefined) return;
+		const described = await cdp
+			.send("Runtime.callFunctionOn", {
+				objectId,
+				functionDeclaration: OFFER_SELECT_MENU_SCRIPT,
+				arguments: [{ value: SELECT_MENU_LABEL_LIMIT }, { value: SELECT_MENU_OPTION_LIMIT }],
+				returnByValue: true,
+			})
+			.catch(() => undefined);
+		const menu = described?.result.value as { options: { label: string; disabled: boolean }[]; selectedIndex: number; x: number; y: number; width: number; height: number } | null | undefined;
+		if (menu === null || menu === undefined) return;
+		const previous = viewer.selectMenu;
+		viewer.selectMenu = { id: randomUUID(), objectId };
+		if (previous !== null) await this.#releaseObject(previous.objectId);
+		viewer.sendJson({ type: "selectMenu", id: viewer.selectMenu.id, ...menu });
+	}
+
+	async #withdrawSelectMenu(viewer: PreviewViewerImpl): Promise<void> {
+		const offer = viewer.selectMenu;
+		if (offer === null) return;
+		viewer.selectMenu = null;
+		viewer.sendJson({ type: "selectMenuClosed", id: offer.id });
+		await this.#releaseObject(offer.objectId);
+	}
+
+	async #withdrawSelectMenus(): Promise<void> {
+		await Promise.all([...this.viewers].map((viewer) => this.#withdrawSelectMenu(viewer)));
 	}
 
 	async #fail(url: string, description: string): Promise<void> {
@@ -506,6 +689,12 @@ class PreviewTab {
 
 	removeViewer(viewer: PreviewViewerImpl): void {
 		if (!this.viewers.delete(viewer)) return;
+		void this.#withdrawSelectMenu(viewer);
+		if (viewer.selectPress !== undefined) {
+			const press = viewer.selectPress;
+			viewer.selectPress = undefined;
+			void this.#releaseObject(press);
+		}
 		if (this.controller === viewer.id) {
 			this.controller = null;
 			this.controlGeneration += 1;
@@ -604,19 +793,44 @@ class PreviewTab {
 		switch (message.type) {
 			case "mouse": {
 				if (message.action !== "move" && message.action !== "down" && message.action !== "up") return;
+				const x = Number(message.x ?? 0);
+				const y = Number(message.y ?? 0);
+				const modifiers = Number(message.modifiers ?? 0);
+				const left = message.button === "left";
+				if (left && message.action === "down") {
+					if (viewer.selectPress !== undefined) {
+						await this.#releaseObject(viewer.selectPress);
+						viewer.selectPress = undefined;
+					}
+					if (this.dialog === null) viewer.selectPress = await this.#guardSelectPress(x, y).catch(() => undefined);
+				}
+				const guarded = left && message.action === "down" ? viewer.selectPress : undefined;
 				const button = message.button === "left" || message.button === "middle" || message.button === "right" ? message.button : "none";
-				await cdp.send("Input.dispatchMouseEvent", {
-					type: message.action === "move" ? "mouseMoved" : message.action === "down" ? "mousePressed" : "mouseReleased",
-					x: Number(message.x ?? 0),
-					y: Number(message.y ?? 0),
-					button,
-					buttons: Number(message.buttons ?? 0),
-					clickCount: Number(message.clickCount ?? 0),
-					modifiers: Number(message.modifiers ?? 0),
-				});
+				try {
+					await cdp.send("Input.dispatchMouseEvent", {
+						type: message.action === "move" ? "mouseMoved" : message.action === "down" ? "mousePressed" : "mouseReleased",
+						x,
+						y,
+						button,
+						buttons: Number(message.buttons ?? 0),
+						clickCount: Number(message.clickCount ?? 0),
+						modifiers,
+					});
+				} finally {
+					if (guarded !== undefined) {
+						await cdp.send("Runtime.callFunctionOn", { objectId: guarded, functionDeclaration: "function () { this.stop(); }" }).catch(() => undefined);
+					}
+				}
+				if (left && message.action === "up" && viewer.selectPress !== undefined) {
+					const press = viewer.selectPress;
+					viewer.selectPress = undefined;
+					await this.#offerSelectMenu(viewer, press);
+					await this.#releaseObject(press);
+				}
 				return;
 			}
 			case "wheel":
+				await this.#withdrawSelectMenu(viewer);
 				await cdp.send("Input.dispatchMouseEvent", {
 					type: "mouseWheel",
 					x: Number(message.x ?? 0),
@@ -630,15 +844,34 @@ class PreviewTab {
 				const key = String(message.key ?? "");
 				const code = String(message.code ?? "");
 				const text = typeof message.text === "string" ? message.text : undefined;
-				const keyCode = typeof message.keyCode === "number" ? message.keyCode : undefined;
+				const modifiers = Number(message.modifiers ?? 0);
+				if (message.action === "up") {
+					await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers });
+					return;
+				}
+				const command = editingCommand(key, modifiers);
+				const copying = command?.commands[0] === "copy" || command?.commands[0] === "cut";
+				if (copying) while (Date.now() <= this.#copyKeyedUntil) await new Promise((resolve) => setTimeout(resolve, 1));
+				const since = Date.now();
+				const keyCode = typeof message.keyCode === "number" ? message.keyCode : key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0;
 				await cdp.send("Input.dispatchKeyEvent", {
-					type: message.action === "up" ? "keyUp" : "keyDown",
+					type: text === undefined || text.length === 0 ? "rawKeyDown" : "keyDown",
 					key,
 					code,
-					...(keyCode === undefined ? {} : { windowsVirtualKeyCode: keyCode }),
-					...(text === undefined || message.action === "up" ? {} : { text }),
-					modifiers: Number(message.modifiers ?? 0),
+					modifiers,
+					...(text === undefined || text.length === 0 ? {} : { text, unmodifiedText: text }),
+					...command,
+					windowsVirtualKeyCode: keyCode,
 				});
+				if (!copying) return;
+				const until = Date.now();
+				this.#copyKeyedUntil = until;
+				const read = this.#copyReads.then(async () => {
+					const copied = await this.#takeCopiedText(since, until).catch(() => "");
+					if (copied.length > 0) viewer.sendJson({ type: "clipboard", text: copied });
+				});
+				this.#copyReads = read;
+				await read;
 				return;
 			}
 			case "text":
@@ -651,11 +884,19 @@ class PreviewTab {
 					await this.navigate(normalizeUrl(message.url));
 				}
 				return;
-			case "history":
+			case "history": {
+				if (message.delta !== -1 && message.delta !== 1) return;
+				if (message.delta === -1) {
+					const history = await cdp.send("Page.getNavigationHistory").catch(() => undefined);
+					const entries = history?.entries ?? [];
+					const index = history?.currentIndex ?? 0;
+					if (history === undefined || !(index > 1 || (index === 1 && entries[0]?.url !== "about:blank"))) return;
+				}
 				await this.leaveBusyPage(cdp);
 				if (message.delta === -1) await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
-				else if (message.delta === 1) await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+				else await page.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				return;
+			}
 			case "reload":
 				await this.leaveBusyPage(cdp);
 				if (message.ignoreCache === true) {
@@ -669,6 +910,21 @@ class PreviewTab {
 				this.#navigating = false;
 				await this.#settle();
 				return;
+			case "selectMenu": {
+				const offer = viewer.selectMenu;
+				if (offer === null || message.id !== offer.id || typeof message.index !== "number") return;
+				viewer.selectMenu = null;
+				await cdp
+					.send("Runtime.callFunctionOn", {
+						objectId: offer.objectId,
+						functionDeclaration: CHOOSE_SELECT_OPTION_SCRIPT,
+						arguments: [{ value: Number(message.index) }],
+						userGesture: true,
+					})
+					.catch(() => undefined);
+				await this.#releaseObject(offer.objectId);
+				return;
+			}
 			case "probe": {
 				const x = Number(message.x ?? 0);
 				const y = Number(message.y ?? 0);
@@ -682,18 +938,22 @@ class PreviewTab {
 			}
 			case "resize": {
 				if (typeof message.width !== "number" || typeof message.height !== "number") return;
-				const width = Math.max(1, Math.round(message.width));
-				const height = Math.max(1, Math.round(message.height));
+				const width = Math.min(3840, Math.max(100, Math.round(message.width)));
+				const height = Math.min(2160, Math.max(100, Math.round(message.height)));
+				this.#requestedSize = { width, height };
+				// A fixed setting keeps its size; only `fill` follows the viewer's panel.
+				if (this.snapshot.viewport?._tag !== "fill") return;
+				if (this.#pageSize !== undefined && this.#pageSize.width === width && this.#pageSize.height === height) return;
 				await this.#setViewport(width, height);
-				this.#owner.update(this, { viewport: { _tag: "freeform", width, height } });
 				this.#sendViewportAll();
 				return;
 			}
 			case "viewport": {
-				// T3's device toolbar sends the selected setting; fill follows the panel through `resize` instead.
+				// T3's device toolbar sends the selected setting; fill follows the latest viewer resize.
 				const setting = viewportSetting(message.setting);
 				if (setting === undefined) return;
 				if (setting._tag !== "fill") await this.#setViewport(setting.width, setting.height);
+				else if (this.#requestedSize !== undefined) await this.#setViewport(this.#requestedSize.width, this.#requestedSize.height);
 				this.#owner.update(this, { viewport: setting });
 				this.#sendViewportAll();
 				return;
@@ -769,6 +1029,8 @@ class PreviewViewerImpl implements PreviewViewer {
 	readonly #sink: PreviewViewerSink;
 	#closed = false;
 	#hasFrame = false;
+	selectPress: string | undefined;
+	selectMenu: { id: string; objectId: string } | null = null;
 
 	constructor(tab: PreviewTab, id: string, canOperate: boolean, maxWidth: number, maxHeight: number, sink: PreviewViewerSink, paused = false) {
 		this.#tab = tab;
