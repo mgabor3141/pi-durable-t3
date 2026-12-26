@@ -24,11 +24,16 @@ import { PreviewSessions } from "../src/t3/preview.ts";
  * once its promise has. */
 function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; clearCookies?: Promise<void>; cdp?: Record<string, Promise<void>> } = {}) {
 	const calls: string[] = [];
+	const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+	let currentUrl = "http://workspace:3000/";
+	let lastPage: unknown;
 	const cdp = {
 		send: async (method: string, params?: Record<string, unknown>) => {
 			calls.push(params?.["ignoreCache"] === true ? `cdp ${method} ignoreCache` : `cdp ${method}`);
 			await held.cdp?.[method];
-			return method === "Page.getNavigationHistory" ? { currentIndex: 0, entries: [] } : {};
+			if (method === "Page.getNavigationHistory") return { currentIndex: 0, entries: [] };
+			if (method === "Page.captureScreenshot") return { data: "AA==" };
+			return {};
 		},
 		on: () => undefined,
 	};
@@ -40,7 +45,10 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 		const page = {
 			setDefaultTimeout: () => undefined,
 			setDefaultNavigationTimeout: () => undefined,
-			on: () => undefined,
+			on: (event: string, handler: (...args: unknown[]) => void) => {
+				listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+			},
+			mainFrame: () => page,
 			goto: async () => {
 				calls.push("goto");
 				await loaded;
@@ -55,12 +63,13 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 				return null;
 			},
 			title: async () => "",
-			url: () => "http://workspace:3000/",
+			url: () => currentUrl,
 			close: async () => {
 				calls.push("page.close");
 			},
 			emulateMedia: async () => undefined,
 		};
+		lastPage = page;
 		return page;
 	};
 	const context = { newPage, newCDPSession: async () => cdp, on: () => undefined, isClosed: () => false, clearCookies: async () => {
@@ -68,7 +77,10 @@ function fakeBrowser(loaded?: Promise<void>, held: { newPage?: Promise<void>; cl
 		await held.clearCookies;
 	} };
 	const source: PreviewBrowserSource = { browser: async () => ({}) as never, context: async () => context as never };
-	return { calls, source };
+	const emitPage = (event: string, ...args: unknown[]) => {
+		for (const handler of listeners.get(event) ?? []) handler(...args);
+	};
+	return { calls, source, emitPage, setUrl: (url: string) => (currentUrl = url), page: () => lastPage };
 }
 
 const sink = { frame: () => undefined, json: () => undefined, close: () => undefined };
@@ -319,6 +331,44 @@ describe("a preview tab on a recording browser", () => {
 			expect(calls.filter((call) => call.startsWith("restart"))).toEqual(["restart agent preview failed"]);
 		} finally {
 			vi.useRealTimers();
+			await preview.closeAll();
+		}
+	});
+
+	// T3 answers a new viewer with a still when an idle page does not repaint for the screencast, and tells it that
+	// in-place frame caps are supported, so changing the panel size does not reconnect (and drop control).
+	it("starts a viewer with a still frame and advertises frameCapSupport", async () => {
+		const { calls, source } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const frames: Uint8Array[] = [];
+			const json: unknown[] = [];
+			await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, { ...sink, frame: (data) => void frames.push(data), json: (value) => void json.push(value) });
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(calls).toContain("cdp Page.captureScreenshot");
+			expect(frames).toHaveLength(1);
+			expect(json).toContainEqual({ type: "frameCapSupported" });
+		} finally {
+			await preview.closeAll();
+		}
+	});
+
+	// T3's `reportLoaded` on `framenavigated` for same-document routes: an SPA navigation fires no load event, and
+	// must settle back to Success instead of leaving the panel's loading bar up for good.
+	it("reports a same-document navigation as done", async () => {
+		const { source, emitPage, setUrl, page } = fakeBrowser();
+		const preview = new PreviewSessions({ source }, nullLogger);
+		try {
+			await preview.openAgentSession("thread", "http://workspace:3000/");
+			emitPage("load");
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(preview.list("thread").sessions[0]?.navStatus).toMatchObject({ _tag: "Success", url: "http://workspace:3000/" });
+			setUrl("http://workspace:3000/route");
+			emitPage("framenavigated", page());
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(preview.list("thread").sessions[0]?.navStatus).toMatchObject({ _tag: "Success", url: "http://workspace:3000/route" });
+		} finally {
 			await preview.closeAll();
 		}
 	});

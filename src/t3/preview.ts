@@ -221,6 +221,7 @@ class PreviewTab {
 	#pageHooks = false;
 	#opening: Promise<void> | undefined;
 	#firstLoad: Promise<void> | undefined;
+	#navigating = false;
 	#pageSize: { width: number; height: number } | undefined;
 
 	constructor(owner: PreviewSessions, snapshot: PreviewSessionSnapshot, origin: "agent" | "user") {
@@ -309,13 +310,31 @@ class PreviewTab {
 		const page = this.page;
 		if (page === undefined || this.#pageHooks) return;
 		this.#pageHooks = true;
-		page.on("framenavigated", (frame) => {
-			if (frame !== page.mainFrame() || this.#closed) return;
-			const url = frame.url();
-			if (url === "" || url === "about:blank") return;
+		page.on("request", (request) => {
+			if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+			const url = request.url();
+			if (url === "" || url === "about:blank" || url.startsWith("chrome-error://")) return;
+			this.#navigating = true;
 			this.#owner.update(this, { navStatus: { _tag: "Loading", url, title: "" }, canGoBack: false, canGoForward: false });
 		});
-		page.on("load", () => void this.#settle());
+		page.on("requestfailed", (request) => {
+			if (!request.isNavigationRequest() || request.frame() !== page.mainFrame() || this.#closed) return;
+			const url = request.url();
+			if (url === "" || url === "about:blank" || url.startsWith("chrome-error://")) return;
+			this.#navigating = false;
+			const failure = request.failure()?.errorText ?? "Navigation failed";
+			if (failure.includes("ERR_ABORTED")) void this.#settle();
+			else void this.#fail(url, failure);
+		});
+		page.on("load", () => {
+			this.#navigating = false;
+			void this.#settle();
+		});
+		page.on("framenavigated", (frame) => {
+			if (frame !== page.mainFrame() || this.#closed) return;
+			// Same-document navigations (SPA routes) fire no load event; report their new URL as done.
+			if (!this.#navigating) void this.#settle();
+		});
 		page.on("crash", () => this.#owner.pageCrashed(this));
 		page.on("dialog", (dialog) => {
 			this.dialog = dialog;
@@ -325,6 +344,14 @@ class PreviewTab {
 		page.on("close", () => void this.#owner.closeTab(this));
 	}
 
+	async #fail(url: string, description: string): Promise<void> {
+		const page = this.page;
+		if (page === undefined || this.#closed) return;
+		const title = await withTimeout(page.title(), CDP_TIMEOUT_MS, "preview title").catch(() => "");
+		if (this.#closed) return;
+		this.#owner.fail(this, url, title, description);
+	}
+
 	async #settle(): Promise<void> {
 		const page = this.page;
 		if (page === undefined || this.#closed) return;
@@ -332,7 +359,8 @@ class PreviewTab {
 			const history = this.cdp === undefined ? undefined : await withTimeout(this.cdp.send("Page.getNavigationHistory"), CDP_TIMEOUT_MS, "preview history");
 			const title = await withTimeout(page.title(), CDP_TIMEOUT_MS, "preview title").catch(() => "");
 			const url = page.url();
-			if (url === "about:blank") return;
+			if (url === "" || url === "about:blank" || url.startsWith("chrome-error://")) return;
+			this.#navigating = false;
 			const index = history?.currentIndex ?? 0;
 			const count = history?.entries.length ?? 0;
 			this.#owner.update(this, {
@@ -359,12 +387,13 @@ class PreviewTab {
 		this.touch();
 		const page = this.page;
 		if (page === undefined) return;
+		this.#navigating = true;
 		this.#owner.update(this, { navStatus: { _tag: "Loading", url, title: "" }, canGoBack: false, canGoForward: false });
 		try {
 			await page.goto(url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 		} catch (error) {
-			const title = await withTimeout(page.title(), CDP_TIMEOUT_MS, "preview title").catch(() => "");
-			this.#owner.fail(this, url, title, (error as Error).message || String(error));
+			this.#navigating = false;
+			await this.#fail(url, (error as Error).message || String(error));
 		}
 	}
 
@@ -412,7 +441,7 @@ class PreviewTab {
 	async #startScreencast(): Promise<void> {
 		const cdp = this.cdp;
 		if (cdp === undefined || this.#screencastStarted || this.#closed) return;
-		const viewer = this.viewers.values().next().value as PreviewViewerImpl | undefined;
+		const viewer = [...this.viewers].find((candidate) => !candidate.paused);
 		if (viewer === undefined) return;
 		this.#screencastStarted = true;
 		try {
@@ -428,6 +457,25 @@ class PreviewTab {
 		}
 	}
 
+	async #sendStill(viewer: PreviewViewerImpl): Promise<void> {
+		const cdp = this.cdp;
+		if (cdp === undefined || this.#closed || viewer.closed || viewer.hasFrame()) return;
+		try {
+			const { data } = await withTimeout(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }), CDP_TIMEOUT_MS, "preview still");
+			if (this.#closed || viewer.closed || viewer.hasFrame()) return;
+			viewer.sendFrame(Buffer.from(data, "base64"));
+		} catch {
+			// The page may still be loading its first frame; the screencast will carry the next paint.
+		}
+	}
+
+	async #restartScreencast(): Promise<void> {
+		if (!this.#screencastStarted || this.cdp === undefined) return;
+		this.#screencastStarted = false;
+		await withTimeout(this.cdp.send("Page.stopScreencast"), CDP_TIMEOUT_MS, "preview screencast stop").catch(() => undefined);
+		await this.#startScreencast();
+	}
+
 	async #stopScreencast(): Promise<void> {
 		if (!this.#screencastStarted || this.cdp === undefined) {
 			this.#screencastStarted = false;
@@ -439,15 +487,17 @@ class PreviewTab {
 		await withTimeout(this.cdp.send("Page.stopScreencast"), CDP_TIMEOUT_MS, "preview screencast stop").catch(() => undefined);
 	}
 
-	async attach(canOperate: boolean, maxWidth: number, maxHeight: number, sink: PreviewViewerSink): Promise<PreviewViewer> {
+	async attach(canOperate: boolean, maxWidth: number, maxHeight: number, sink: PreviewViewerSink, paused = false): Promise<PreviewViewer> {
 		await this.ensurePage();
 		if (this.#closed) throw new Error("The preview tab is closed.");
 		if (this.viewers.size >= MAX_VIEWERS) throw new Error("This preview tab already has enough viewers.");
-		const viewer = new PreviewViewerImpl(this, randomUUID(), canOperate, maxWidth, maxHeight, sink);
+		const viewer = new PreviewViewerImpl(this, randomUUID(), canOperate, maxWidth, maxHeight, sink, paused);
 		this.viewers.add(viewer);
 		viewer.sendJson(controlMessage(this, viewer));
 		this.#sendViewport(viewer);
+		viewer.sendJson({ type: "frameCapSupported" });
 		await this.#startScreencast();
+		if (!viewer.paused && !viewer.hasFrame()) void this.#sendStill(viewer);
 		return viewer;
 	}
 
@@ -506,11 +556,29 @@ class PreviewTab {
 	}
 
 	async input(viewer: PreviewViewerImpl, raw: unknown): Promise<void> {
-		if (!viewer.canOperate) return;
-		this.touch();
 		if (typeof raw !== "object" || raw === null) return;
 		const message = raw as Record<string, unknown>;
 		const type = message.type;
+		if (type === "pause" || type === "resume") {
+			viewer.setPaused(type === "pause");
+			if (type === "pause") {
+				if (![...this.viewers].some((candidate) => !candidate.paused)) await this.#stopScreencast();
+			} else {
+				await this.#restartScreencast();
+				void this.#sendStill(viewer);
+			}
+			return;
+		}
+		if (type === "frameCap") {
+			const width = Number(message.maxWidth);
+			const height = Number(message.maxHeight);
+			if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+			viewer.setFrameCap(Math.min(7_680, Math.round(width)), Math.min(4_320, Math.round(height)));
+			await this.#restartScreencast();
+			return;
+		}
+		if (!viewer.canOperate) return;
+		this.touch();
 		if (type === "takeControl") return this.takeControl(viewer);
 		if (type === "releaseControl") return this.releaseControl(viewer);
 		if (type === "dialog") {
@@ -592,6 +660,11 @@ class PreviewTab {
 				}
 				await page.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
 				return;
+			case "stopLoading":
+				await withTimeout(cdp.send("Page.stopLoading"), CDP_TIMEOUT_MS, "preview stop loading").catch(() => undefined);
+				this.#navigating = false;
+				await this.#settle();
+				return;
 			case "probe": {
 				const x = Number(message.x ?? 0);
 				const y = Number(message.y ?? 0);
@@ -628,7 +701,7 @@ class PreviewTab {
 
 	#onScreencastFrame(event: { data: string; sessionId: number }): void {
 		if (this.#closed) return;
-		const viewers = [...this.viewers].filter((viewer) => !viewer.busy);
+		const viewers = [...this.viewers].filter((viewer) => !viewer.busy && !viewer.paused);
 		if (viewers.length === 0) {
 			void this.cdp?.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => undefined);
 			return;
@@ -684,24 +757,45 @@ class PreviewTab {
 class PreviewViewerImpl implements PreviewViewer {
 	readonly id: string;
 	readonly canOperate: boolean;
-	readonly maxWidth: number;
-	readonly maxHeight: number;
+	maxWidth: number;
+	maxHeight: number;
 	busy = false;
+	paused: boolean;
 	readonly #tab: PreviewTab;
 	readonly #sink: PreviewViewerSink;
 	#closed = false;
+	#hasFrame = false;
 
-	constructor(tab: PreviewTab, id: string, canOperate: boolean, maxWidth: number, maxHeight: number, sink: PreviewViewerSink) {
+	constructor(tab: PreviewTab, id: string, canOperate: boolean, maxWidth: number, maxHeight: number, sink: PreviewViewerSink, paused = false) {
 		this.#tab = tab;
 		this.id = id;
 		this.canOperate = canOperate;
 		this.maxWidth = Math.min(7_680, Math.max(1, Math.round(maxWidth)));
 		this.maxHeight = Math.min(4_320, Math.max(1, Math.round(maxHeight)));
 		this.#sink = sink;
+		this.paused = paused;
+	}
+
+	get closed(): boolean {
+		return this.#closed;
+	}
+
+	hasFrame(): boolean {
+		return this.#hasFrame;
+	}
+
+	setPaused(paused: boolean): void {
+		this.paused = paused;
+	}
+
+	setFrameCap(width: number, height: number): void {
+		this.maxWidth = Math.min(7_680, Math.max(1, width));
+		this.maxHeight = Math.min(4_320, Math.max(1, height));
 	}
 
 	sendFrame(data: Uint8Array): void {
 		if (this.#closed) return;
+		this.#hasFrame = true;
 		this.#sink.frame(data);
 	}
 
@@ -1062,9 +1156,9 @@ export class PreviewSessions {
 		this.#maybeCloseBrowser();
 	}
 
-	async attach(input: { threadId: string; tabId: string; canOperate: boolean; maxWidth: number; maxHeight: number }, sink: PreviewViewerSink): Promise<PreviewViewer> {
+	async attach(input: { threadId: string; tabId: string; canOperate: boolean; maxWidth: number; maxHeight: number; paused?: boolean }, sink: PreviewViewerSink): Promise<PreviewViewer> {
 		const tab = this.require(input.threadId, input.tabId);
-		return tab.attach(input.canOperate, input.maxWidth, input.maxHeight, sink);
+		return tab.attach(input.canOperate, input.maxWidth, input.maxHeight, sink, input.paused === true);
 	}
 
 	/** No profile store here: T3's client reports profiles, and this host keeps none. */

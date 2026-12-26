@@ -96,6 +96,7 @@ export const makePreviewStreamHandler = (deps: {
 					canOperate,
 					maxWidth: intParam(params, "maxWidth", 1280, 7680),
 					maxHeight: intParam(params, "maxHeight", 800, 4320),
+					paused: params.get("paused") === "true",
 				}, sink),
 				catch: (error) => error,
 			});
