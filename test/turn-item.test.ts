@@ -6,12 +6,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import type { Logger } from "../src/t3/logging.ts";
 import { projectThreadProjectionForWire, projectTurnItemForDetail } from "../src/t3/t3-server.ts";
+import { boundedSnapshot, snapshotItem, subscriberFilter } from "../src/t3/thread-stream.ts";
 import { createNamed, idle, makeThreads, bridgeConfig } from "./threads-harness.ts";
 import { str } from "@earendil-works/pi-schema";
 import { object } from "../src/t3/schema.ts";
@@ -69,6 +70,51 @@ it("getTurnItem gives the full item behind a row whose output the wire withheld"
 	// An item the thread does not have is null, not an error; an unknown thread is an error.
 	expect(await bridge.turnItem("t", "ti-nope")).toBeNull();
 	await expect(bridge.turnItem("nope", item.id)).rejects.toThrow(/Unknown thread/);
+});
+
+
+it("a settled long reasoning item is preview-compacted on the wire and fetched in full on demand", { timeout: 60_000 }, async () => {
+	const f = await makeThreads({ projects: [{ id: "p" }] });
+	const thread = await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p" });
+	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-reasoning-wire-"));
+	const bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry }), log, f.threads, f.model.models);
+	bridge.start();
+	await bridge.loaded();
+	onTestFinished(async () => {
+		await bridge.close();
+		await rm(scratch, { recursive: true, force: true });
+	});
+
+	const thought = "**Investigating the model**\n" + "checking the prompt prefix and every tool result ".repeat(20);
+	f.model.respond(fauxAssistantMessage([fauxThinking(thought), fauxText("done")]));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "go", mode: "start" });
+	await idle(f.harness, thread.head);
+	const { projection } = await bridge.projection("t");
+	const full = (projection.turnItems as unknown as { id: string; type: string; text?: string; textOmitted?: boolean }[]).find((candidate) => candidate.type === "reasoning")!;
+	expect(full.text).toBe(thought);
+	expect(full.textOmitted).toBeUndefined();
+
+	const wire = snapshotItem((await bridge.streamSnapshot("t")).sequence, projection, { bounded: false, deferWork: false, compactTurnItems: false, dedupeBodies: false, compactIds: false, compactItemBodies: true }) as unknown as { kind: "snapshot"; projection: { turnItems: { id: string; type: string; text?: string; textOmitted?: boolean }[] } };
+	const wireReasoning = wire.projection.turnItems.find((candidate) => candidate.type === "reasoning")!;
+	expect(wireReasoning.textOmitted).toBe(true);
+	expect(wireReasoning.text!.length).toBeLessThanOrEqual(200);
+	expect(wireReasoning.text!).toMatch(/^\*\*Investigating the model\*\*\n/);
+	expect(wireReasoning.text).not.toBe(thought);
+
+	const stream = await bridge.streamSnapshot("t");
+	const bounded = boundedSnapshot(stream.sequence, stream.projection, { deferWork: true, compactTurnItems: false, dedupeBodies: false, compactIds: false, compactItemBodies: true });
+	const boundedReasoning = (bounded.projection.turnItems as unknown as { type: string; textOmitted?: boolean; text?: string }[]).find((candidate) => candidate.type === "reasoning")!;
+	expect(boundedReasoning.textOmitted).toBe(true);
+	expect(boundedReasoning.text!.length).toBeLessThanOrEqual(200);
+
+	const event = { kind: "event" as const, sequence: 99, event: { id: "e", type: "turn-item.updated", threadId: "t", payload: { ...full, status: "completed", streaming: false } } } as never;
+	const filtered = subscriberFilter({ dedupeBodies: false, compactItemBodies: true })(event) as { event: { payload: { text?: string; textOmitted?: boolean } } };
+	expect(filtered.event.payload.textOmitted).toBe(true);
+	expect(filtered.event.payload.text!.length).toBeLessThanOrEqual(200);
+
+	const detail = projectTurnItemForDetail((await bridge.turnItem("t", full.id))!);
+	expect((detail as unknown as { text?: string; textOmitted?: boolean }).text).toBe(thought);
+	expect((detail as unknown as { textOmitted?: boolean }).textOmitted).toBeUndefined();
 });
 
 it("a tool row shows the images its result holds, and the asset route serves each as the model was given it", { timeout: 60_000 }, async () => {

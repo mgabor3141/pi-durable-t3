@@ -16,7 +16,7 @@ import { applyOrchestrationV2ProjectionEvent } from "../src/t3/t3-server.ts";
 import { boundedSnapshot, historyPage, snapshotItem, subscriberFilter, type ThreadStreamItem, type ThreadStreamOptions } from "../src/t3/thread-stream.ts";
 import { createNamed, makeThreads, bridgeConfig } from "./threads-harness.ts";
 
-const WEB: ThreadStreamOptions = { bounded: true, deferWork: true, compactTurnItems: true, dedupeBodies: true, compactIds: true };
+const WEB: ThreadStreamOptions = { bounded: true, deferWork: true, compactTurnItems: true, dedupeBodies: true, compactIds: true, compactItemBodies: true };
 const encodeItem = Schema.encodeSync(OrchestrationV2ThreadStreamItem);
 const visibleKeys = (projection: OrchestrationV2ThreadProjection) => projection.visibleTurnItems.map((row) => `${row.sourceItemId}@${row.position}`);
 
@@ -161,7 +161,7 @@ it("the bounded snapshot stays small on a long thread, and its history pages wal
 		await idle();
 	}
 	const stream = await bridge.streamSnapshot("t");
-	const bounded = boundedSnapshot(stream.sequence, stream.projection, { deferWork: true, compactTurnItems: false, dedupeBodies: false, compactIds: false });
+	const bounded = boundedSnapshot(stream.sequence, stream.projection, { deferWork: true, compactTurnItems: false, dedupeBodies: false, compactIds: false, compactItemBodies: false });
 	Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot)(bounded as never);
 	expect(bounded.hasMoreHistory).toBe(true);
 	expect(bounded.projection.runs.length, "the window's runs, not all 30").toBeLessThan(stream.projection.runs.length);

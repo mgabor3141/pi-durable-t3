@@ -137,7 +137,7 @@ it("shows T3's approval card in the run while the call is parked, and the decisi
 	// The sidebar's "Needs approval": the shell names the waiting request.
 	expect(bridge.threadShell("t").pendingRuntimeRequest).toMatchObject({ id: waiting!.request.id, kind: "permission", blocking: true });
 	const stream = await bridge.streamSnapshot("t");
-	Schema.encodeSync(OrchestrationV2ThreadStreamItem)(snapshotItem(stream.sequence, stream.projection, { bounded: false, deferWork: false, compactTurnItems: false, dedupeBodies: false, compactIds: false }) as never);
+	Schema.encodeSync(OrchestrationV2ThreadStreamItem)(snapshotItem(stream.sequence, stream.projection, { bounded: false, deferWork: false, compactTurnItems: false, dedupeBodies: false, compactIds: false, compactItemBodies: false }) as never);
 
 	// A decision the card did not offer, or from another thread, is refused.
 	await expect(command({ type: "runtime-request.respond", requestId: waiting!.request.id, decision: "acceptAlways" })).rejects.toThrow("not one this request offers");

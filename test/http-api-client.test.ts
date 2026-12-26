@@ -97,7 +97,7 @@ it("every supported endpoint answers what the contract's client decodes, and ref
 	expect(snapshot.projection.thread.id).toBe(threadId);
 	const transcript = await run(client.orchestration.threadTranscript({ headers: orchestration, params: { threadId: ThreadId.make(threadId) } }));
 	expect(transcript).toMatchObject({ threadId, title: "Api thread" });
-	const bounded = await run(client.orchestration.threadBoundedSnapshot({ headers: orchestration, params: { threadId: ThreadId.make(threadId) }, query: { deferWork: "1", compactTurnItems: "1", dedupeBodies: "1", compactIds: "1" } }));
+	const bounded = await run(client.orchestration.threadBoundedSnapshot({ headers: orchestration, params: { threadId: ThreadId.make(threadId) }, query: { deferWork: "1", compactTurnItems: "1", dedupeBodies: "1", compactIds: "1", compactItemBodies: "1" } }));
 	expect(bounded.snapshotSequence).toBe(snapshot.snapshotSequence);
 	expect(await failure(client.orchestration.threadHistoryPage({ headers: orchestration, params: { threadId: ThreadId.make(threadId) }, query: { cursor: "not-a-cursor" } }))).toMatchObject({
 		_tag: "EnvironmentRequestInvalidError",

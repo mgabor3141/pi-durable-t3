@@ -13,6 +13,7 @@ import { EventId, type OrchestrationV2DomainEvent, type OrchestrationV2Projected
 import {
 	applyOrchestrationV2ProjectionEvent,
 	boundedSnapshotResponseFields,
+	compactThreadStreamItemForWire,
 	buildBoundedThreadProjection,
 	buildBoundedThreadStreamSnapshot,
 	dedupeSnapshotBodies,
@@ -48,6 +49,7 @@ export type ThreadStreamOptions = {
 	readonly compactTurnItems: boolean;
 	readonly dedupeBodies: boolean;
 	readonly compactIds: boolean;
+	readonly compactItemBodies: boolean;
 };
 
 /** One event before its sequence is assigned. */
@@ -297,9 +299,10 @@ export function snapshotItem(sequence: number, projection: Projection, options: 
 			compactTurnItems: options.compactTurnItems,
 			dedupeBodies: options.dedupeBodies,
 			compactIds: options.compactIds,
+			compactItemBodies: options.compactItemBodies,
 		}) as ThreadStreamItem;
 	}
-	const wire = projectThreadProjectionForWire(projection);
+	const wire = projectThreadProjectionForWire(projection, { compactItemBodies: options.compactItemBodies });
 	return { kind: "snapshot", snapshotSequence: sequence, projection: options.dedupeBodies ? dedupeSnapshotBodies(wire) : wire } as ThreadStreamItem;
 }
 
@@ -309,7 +312,7 @@ export function boundedSnapshot(sequence: number, projection: Projection, option
 		snapshotSequence: sequence,
 		projection: projectThreadProjectionForWire(windowedProjection(options.deferWork ? deferProjectionWork(projection) : projection)),
 	});
-	return { snapshotSequence: sequence, ...boundedSnapshotResponseFields({ bounded, compactTurnItems: options.compactTurnItems, dedupeBodies: options.dedupeBodies, compactIds: options.compactIds }) };
+	return { snapshotSequence: sequence, ...boundedSnapshotResponseFields({ bounded, compactTurnItems: options.compactTurnItems, dedupeBodies: options.dedupeBodies, compactIds: options.compactIds, compactItemBodies: options.compactItemBodies }) };
 }
 
 /** A projection whose long runs of completed work rows are folded behind one deferred row each, as T3's window
@@ -324,11 +327,15 @@ export function eventItem(sequence: number, event: UnsequencedEvent): ThreadStre
 	return { kind: "event", sequence, event: projectDomainEventForWire({ ...event, id: EventId.make(`pi-${sequence}-${event.type}`) } as DomainEvent) } as ThreadStreamItem;
 }
 
-/** One subscriber's view of the items: T3's live body deduper when the client accepts deduped bodies. */
-export function subscriberFilter(options: Pick<ThreadStreamOptions, "dedupeBodies">): (item: ThreadStreamItem) => ThreadStreamItem {
-	if (!options.dedupeBodies) return (item) => item;
-	const dedupe = makeLiveBodyDeduper();
-	return (item) => dedupe(item) as ThreadStreamItem;
+/** One subscriber's view of the items: T3 compacts settled item bodies when the client accepts it, then dedupes bodies
+ * when it accepts those. */
+export function subscriberFilter(options: Pick<ThreadStreamOptions, "dedupeBodies" | "compactItemBodies">): (item: ThreadStreamItem) => ThreadStreamItem {
+	const dedupe = options.dedupeBodies ? makeLiveBodyDeduper() : undefined;
+	if (!options.compactItemBodies && dedupe === undefined) return (item) => item;
+	return (item) => {
+		const compacted = options.compactItemBodies ? compactThreadStreamItemForWire(item) : item;
+		return dedupe === undefined ? compacted : (dedupe(compacted) as ThreadStreamItem);
+	};
 }
 
 /**

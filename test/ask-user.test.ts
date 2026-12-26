@@ -117,7 +117,7 @@ it("asks with T3's card, and the answer is what the call returns", { timeout: 60
 	]);
 	// What the web app is sent encodes with T3's own schema.
 	const stream = await bridge.streamSnapshot("t");
-	Schema.encodeSync(OrchestrationV2ThreadStreamItem)(snapshotItem(stream.sequence, stream.projection, { bounded: false, deferWork: false, compactTurnItems: false, dedupeBodies: false, compactIds: false }) as never);
+	Schema.encodeSync(OrchestrationV2ThreadStreamItem)(snapshotItem(stream.sequence, stream.projection, { bounded: false, deferWork: false, compactTurnItems: false, dedupeBodies: false, compactIds: false, compactItemBodies: false }) as never);
 	expect(bridge.threadShell("t").status, "the agent waits").toBe("running");
 
 	// An answer from another thread, with a decision instead of answers, or with files, is refused.

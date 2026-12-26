@@ -619,6 +619,7 @@ export function makeRpcLayer(deps: RpcDeps) {
 						compactTurnItems: input.acceptCompactTurnItems === true,
 						dedupeBodies: input.acceptDedupedBodies === true,
 						compactIds: input.acceptCompactIds === true,
+						compactItemBodies: input.acceptCompactItemBodies === true,
 					};
 					const filter = subscriberFilter(options);
 					let first = true;

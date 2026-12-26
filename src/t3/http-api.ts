@@ -81,7 +81,7 @@ import { type AuthStore, offersDpop, type PairingRateLimit, type StoredToken, ty
 import { type Bridge, CommandError } from "./bridge.ts";
 import { deriveAuthClientMetadata } from "./client-metadata.ts";
 import type { Logger } from "./logging.ts";
-import { InvalidThreadHistoryCursorError, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
+import { InvalidThreadHistoryCursorError, compactHistoryPageForWire, decodeThreadHistoryCursor, projectThreadProjectionForWire, projectedRowEncodedBytes, renderMcpOAuthErrorPage } from "./t3-server.ts";
 import { boundedSnapshot, historyPage } from "./thread-stream.ts";
 import { messageOf } from "../host-errors.ts";
 
@@ -369,6 +369,7 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 						compactTurnItems: query.compactTurnItems === "1",
 						dedupeBodies: query.dedupeBodies === "1",
 						compactIds: query.compactIds === "1",
+						compactItemBodies: query.compactItemBodies === "1",
 					}),
 				),
 			)
@@ -382,7 +383,8 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 						try: () => historyPage({ projection: stream.projection, snapshotSequence: stream.sequence, cursor: query.cursor, throughEntryId: query.throughEntryId, view: query.view, deferWork: query.deferWork === "1" }),
 						catch: (error) => error,
 					}).pipe(Effect.catch((error): Effect.Effect<never, EnvironmentRequestInvalidError | EnvironmentInternalError> => (error instanceof InvalidThreadHistoryCursorError ? invalidRequest("invalid_history_cursor") : internal("orchestration_thread_history_failed", error))));
-					return query.compactIds === "1" ? { ...page, idTable: true as const } : page;
+					const compacted = query.compactItemBodies === "1" ? compactHistoryPageForWire(page) : page;
+					return query.compactIds === "1" ? { ...compacted, idTable: true as const } : compacted;
 				}),
 			),
 	);
