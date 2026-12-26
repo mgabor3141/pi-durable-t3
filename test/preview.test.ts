@@ -63,4 +63,18 @@ describe("preview sessions", () => {
 		const preview = new PreviewSessions(config, nullLogger);
 		await expect(preview.resize({ threadId: thread, tabId: "missing", viewport: { _tag: "fill" } })).rejects.toBeInstanceOf(PreviewSessionLookupError);
 	});
+
+	it("honors configured tab idle limits and rejects invalid values", async () => {
+		expect(() => new PreviewSessions({ ...config, agentTabIdleMs: 0 }, nullLogger)).toThrow("agentTabIdleMs");
+		expect(() => new PreviewSessions({ ...config, userTabIdleMs: -1 }, nullLogger)).toThrow("userTabIdleMs");
+		const preview = new PreviewSessions({ ...config, userTabIdleMs: 20 }, nullLogger);
+		try {
+			preview.open({ threadId: thread, url: "http://workspace:3000/", runtime: "server" });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await preview.sweepIdleTabs();
+			expect(preview.list(thread).sessions).toHaveLength(0);
+		} finally {
+			await preview.closeAll();
+		}
+	});
 });

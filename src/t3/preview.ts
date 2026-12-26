@@ -53,8 +53,8 @@ function clientHints(userAgent: string): { brands: { brand: string; version: str
 }
 const MAX_TABS_PER_THREAD = 8;
 const MAX_TABS_TOTAL = 32;
-const AGENT_TAB_IDLE_MS = 30 * 60_000;
-const USER_TAB_IDLE_MS = 24 * 60 * 60_000;
+const DEFAULT_AGENT_TAB_IDLE_MS = 4 * 60 * 60_000;
+const DEFAULT_USER_TAB_IDLE_MS = 24 * 60 * 60_000;
 const TAB_SWEEP_MS = 60_000;
 const BROWSER_IDLE_MS = 3 * 24 * 60 * 60_000;
 const MAX_VIEWERS = 4;
@@ -833,6 +833,8 @@ export class PreviewSessions {
 	revision = 0;
 	readonly #config: PreviewBrowserConfig;
 	readonly #log: Logger;
+	readonly #agentTabIdleMs: number;
+	readonly #userTabIdleMs: number;
 	readonly #tabs = new Map<string, PreviewTab>();
 	readonly #listeners = new Set<(event: PreviewEvent) => void>();
 	#browser: Browser | undefined;
@@ -846,6 +848,13 @@ export class PreviewSessions {
 
 	constructor(config: PreviewBrowserConfig, log: Logger) {
 		if (config.source === undefined && config.cdpUrl === undefined) throw new Error("The preview browser needs a CDP endpoint or a source.");
+		const checkIdleMs = (name: string, value: number | undefined, fallback: number): number => {
+			const ms = value ?? fallback;
+			if (!Number.isFinite(ms) || ms <= 0) throw new Error(`${name} must be a positive number of milliseconds.`);
+			return ms;
+		};
+		this.#agentTabIdleMs = checkIdleMs("agentTabIdleMs", config.agentTabIdleMs, DEFAULT_AGENT_TAB_IDLE_MS);
+		this.#userTabIdleMs = checkIdleMs("userTabIdleMs", config.userTabIdleMs, DEFAULT_USER_TAB_IDLE_MS);
 		this.#config = config;
 		this.#log = log;
 		this.#sweepTimer = setInterval(() => void this.sweepIdleTabs(), TAB_SWEEP_MS);
@@ -1041,11 +1050,12 @@ export class PreviewSessions {
 		tab.touch();
 	}
 
-	/** Close expired tabs with no viewer. Agent tabs idle after 30 minutes; user tabs after 24 hours. */
+	/** Close expired tabs with no viewer. Agent tabs idle after `agentTabIdleMs` (default 4 hours); user tabs after
+	 * `userTabIdleMs` (default 24 hours). */
 	async sweepIdleTabs(): Promise<void> {
 		const now = Date.now();
 		const expired = [...this.#tabs.values()].filter((tab) =>
-			tab.viewers.size === 0 && tab.usedAt <= now - (tab.origin === "agent" ? AGENT_TAB_IDLE_MS : USER_TAB_IDLE_MS),
+			tab.viewers.size === 0 && tab.usedAt <= now - (tab.origin === "agent" ? this.#agentTabIdleMs : this.#userTabIdleMs),
 		);
 		await Promise.all(expired.map((tab) => this.closeTab(tab, "idle")));
 	}

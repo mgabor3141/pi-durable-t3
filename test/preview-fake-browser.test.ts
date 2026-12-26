@@ -101,6 +101,24 @@ describe("a preview tab on a recording browser", () => {
 		}
 	});
 
+	it("honors a configured agentTabIdleMs and keeps a viewed tab open", async () => {
+		const { source } = fakeBrowser();
+		const preview = new PreviewSessions({ source, agentTabIdleMs: 25 }, nullLogger);
+		try {
+			const session = await preview.openAgentSession("thread", "http://workspace:3000/");
+			const viewer = await preview.attach({ threadId: "thread", tabId: session.id, canOperate: true, maxWidth: 800, maxHeight: 600 }, sink);
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			await preview.sweepIdleTabs();
+			expect(preview.list(ThreadId.make("thread")).sessions).toHaveLength(1);
+			viewer.close();
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			await preview.sweepIdleTabs();
+			expect(preview.list(ThreadId.make("thread")).sessions).toHaveLength(0);
+		} finally {
+			await preview.closeAll();
+		}
+	});
+
 	// T3's "Hard reload" (`preview.adjust` with `hardReload`) reloads bypassing the cache (`Page.reload` with
 	// `ignoreCache: true`, ServerBrowser.ts); a plain `page.reload` would serve cached files.
 	it("a hard reload bypasses the cache, as T3's does", async () => {

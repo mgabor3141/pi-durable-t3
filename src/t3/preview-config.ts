@@ -39,4 +39,14 @@ export interface PreviewBrowserConfig {
 	 * flags a CDP-driven browser exposes (`navigator.webdriver`, a software WebGL renderer, and so on).
 	 */
 	readonly initScript?: string;
+	/**
+	 * How long an agent-opened tab stays open with no viewer attached, in milliseconds. Default 4 hours.
+	 * Viewed tabs are never closed by the idle sweep; activity touches the tab and resets its clock.
+	 */
+	readonly agentTabIdleMs?: number;
+	/**
+	 * How long a user-opened tab stays open with no viewer attached, in milliseconds. Default 24 hours.
+	 * Viewed tabs are never closed by the idle sweep; activity touches the tab and resets its clock.
+	 */
+	readonly userTabIdleMs?: number;
 }
