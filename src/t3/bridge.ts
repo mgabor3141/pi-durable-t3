@@ -2371,12 +2371,12 @@ export class Bridge {
 		} as unknown as OrchestrationSearchThreadsResult;
 	}
 
-	/** Native-shaped agent search for `/mcp` (`t3_thread_search`): titles/project, then plain messages. */
+	/** Native-shaped agent search for `/mcp` and local `thread_search`: titles/project, then plain messages. */
 	searchThreadsForAgent(query: string, options: { readonly limit?: number; readonly projectId?: string } = {}) {
 		return this.#store.searchThreadsForAgent(query, options);
 	}
 
-	/** An agent's `thread_search` (`Threads.searchForAgent`). */
+	/** The older richer agent search helper (`Threads.searchForAgent`); not the `thread_search` tool. */
 	searchForAgent(query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }) {
 		return this.#store.searchForAgent(query, options);
 	}

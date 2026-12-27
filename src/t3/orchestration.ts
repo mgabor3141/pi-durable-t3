@@ -28,7 +28,8 @@
 // (`hasPendingQuestion`), with a report that names the request. The report of the work is still owed, and sent later.
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import type { NotifyRequest, Provenance, Thread } from "../threads.ts";
 import type { Bridge } from "./bridge.ts";
 import { CommandError } from "./errors.ts";
@@ -39,8 +40,7 @@ import { childCardNodeId } from "./projection.ts";
 import { reportBlocks, reportChild, reportHeader } from "./notices.ts";
 import { awaitsChildren, exchanges, isActiveIn, isActiveRun, isActiveShell, isBusy, type Report, report, settledReport, takesSteer, type Verdict, worstVerdict } from "./reports.ts";
 import { subagentThreadTitle } from "./child-title.ts";
-import type { SearchKind } from "./agent-search.ts";
-import { dateOf, logThread, searchThreads, ThreadReadingError, threadNotFoundMessage } from "./thread-reading.ts";
+import { dateOf, logThread, ThreadReadingError, threadNotFoundMessage } from "./thread-reading.ts";
 import { messageOf } from "../host-errors.ts";
 
 /** A refusal the tool returns to the agent as its error (no stack, no retry advice beyond the message). */
@@ -563,10 +563,32 @@ export class Orchestration {
 		return this.#reading(() => logThread(this.#bridge, this.#environmentId, input));
 	}
 
-	/** An agent's search (`agent-search.ts`, `thread-reading.ts`): `limit` threads (default 10, at most 50) from `offset`
-	 * on; in one thread, `limit` rows (default 20, at most 100). `after` and `before` are ISO dates or times. */
-	async search(input: { readonly query: string; readonly threadId?: string; readonly after?: string; readonly before?: string; readonly kinds?: readonly SearchKind[]; readonly limit?: number; readonly offset?: number }) {
-		return this.#reading(() => searchThreads(this.#bridge, this.#environmentId, input));
+	/**
+	 * An agent's `thread_search`, aligned with native T3's agent search (`Threads.searchThreadsForAgent`): active
+	 * non-subagent/non-sidechat threads; titles/project metadata first, then one plain user/assistant message hit per
+	 * thread; no tool calls, summaries or agent prompts. `projectId` filters one project; omitted searches all threads
+	 * (this host's exception to native's caller-project default). `currentThreadId` is the calling thread, when known.
+	 */
+	async search(input: { readonly query: string; readonly projectId?: string; readonly limit?: number }, caller?: string) {
+		const query = input.query.trim();
+		if (query.length < 2 || query.length > 200) throw new ThreadToolError("The query must be between 2 and 200 characters.");
+		const found = await this.#bridge.searchThreadsForAgent(query, {
+			...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+			...(input.limit === undefined ? {} : { limit: input.limit }),
+		});
+		return {
+			currentThreadId: caller ?? null,
+			matches: found.matches.map((match) => ({
+				threadId: match.threadId,
+				projectId: match.projectId,
+				title: match.title,
+				...(this.#environmentId === undefined ? {} : { link: formatThreadLink({ environmentId: EnvironmentId.make(this.#environmentId), threadId: ThreadId.make(match.threadId) }) }),
+				source: match.source,
+				...(match.snippet === undefined ? {} : { snippet: match.snippet }),
+				...(match.messageCreatedAt === undefined ? {} : { messageCreatedAt: match.messageCreatedAt === null ? null : new Date(match.messageCreatedAt).toISOString() }),
+				...(match.entry === undefined ? {} : { entry: match.entry }),
+			})),
+		};
 	}
 
 	/** Threads by last activity, newest first; `before` and `after` (ISO) by last activity, so `before` the last row's

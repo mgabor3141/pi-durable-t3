@@ -34,7 +34,7 @@ const WAIT =
 	'Wait until threads settle and get their reports, with the worst verdict among them. A thread that is not working answers with its latest exchange at once. A child of yours that asks a question is blocked until you answer, so it ends the whole wait (its report is active, with "pendingRequestIds"): answer with t3_pending_request, or ask the user first, and wait again. Waiting never affects the threads.';
 const READ = "Read a thread's exchanges (the prompt, the messages that entered it, its tool-call count and answer), newest last; your own thread when no threadId is named, back past any compaction. last: how many (default 1); before: an exchange number, to page back. Reading never starts anything.";
 const SEARCH =
-	'Search every thread\'s messages (full text). Also what was done: tool calls, and compaction summaries. A word matches words that start with it; threads with every word come first, then those with some; "in quotes" is an exact phrase wherever it stands, and every hit has it. Up to three hits a thread, each with its time, kind and `entry`: read around it with thread_log. threadId: every hit in one thread. after/before: ISO dates. Lexical: try the other language and other words before giving up.';
+	"Search active non-subagent threads by title, project, then plain messages (person-authored user messages and assistant prose; no tool calls, summaries or agent prompts). `projectId`: one project; omit it to search all threads. A message hit's `entry` opens it with thread_log. Not exhaustive.";
 const LOG =
 	"Read a thread's log around a point: messages, tool calls and tool results in order, as written. at: an `entry` from thread_search (default: the newest); before/after: how many entries around it; maxChars: per entry. Page back with at: the first entry shown − 1 and after: 0; forward with at: the last + 1 and before: 0. Reading never starts anything.";
 const LIST = 'List threads, newest first. parent: "self" lists your children. before/after: ISO dates, by last activity; page with before.';
@@ -58,8 +58,11 @@ const prompt = object({
 });
 const wait = object({ threadIds: arr(str(), { minItems: 1, maxItems: 20 }), timeoutMs: opt(num({ description: "Default: until they settle" })) });
 const read = object({ threadId: opt(str()), last: opt(num()), before: opt(num()) });
-const searchKind = union([literal("user"), literal("prompt"), literal("assistant"), literal("summary")]);
-const search = object({ query: str(), threadId: opt(str()), after: opt(str()), before: opt(str()), kinds: opt(arr(searchKind)), limit: opt(num()), offset: opt(num()) });
+const search = object({
+	query: str({ minLength: 2, maxLength: 200 }),
+	projectId: opt(str({ description: "Search one project; omit to search all threads." })),
+	limit: opt(num({ description: "Default: 50; at most 50" })),
+});
 const log = object({ threadId: str(), at: opt(num()), before: opt(num()), after: opt(num()), maxChars: opt(num()) });
 const list = object({
 	parent: opt(str({ description: 'A thread id, or "self"' })),
@@ -79,8 +82,17 @@ const promptOutput = object({ threadId: str(), notify: bool(), title: opt(str())
 const waitOutput = object({ verdict, reports: arr(reportOutput) });
 const readOutput = object({ threadId: str(), title: str(), text: str(), earlier: int(), oldestOrdinal: nullable(int()) });
 const searchOutput = object({
-	matches: arr(object({ threadId: str(), title: str(), snippet: str(), at: nullable(str()), kind: searchKind, tool: opt(str()), entry: int(), hits: int() })),
-	more: bool(),
+	currentThreadId: nullable(str()),
+	matches: arr(object({
+		threadId: str(),
+		projectId: str(),
+		title: str(),
+		link: opt(str()),
+		source: union([literal("title"), literal("user"), literal("assistant")]),
+		snippet: opt(str()),
+		messageCreatedAt: opt(nullable(str())),
+		entry: opt(int()),
+	})),
 });
 const logEntryOutput = object({
 	entry: int(),
@@ -155,7 +167,7 @@ export function threadToolsExtension(bridge: Bridge, orchestration: Orchestratio
 			return { verdict: result.verdict, reports: result.reports.map(reportJson) };
 		}, waitOutput),
 		tool<{ threadId?: string; last?: number; before?: number }>("thread_read", READ, read, false, (caller, input) => orchestration.read(caller, input), readOutput),
-		tool<Parameters<Orchestration["search"]>[0]>("thread_search", SEARCH, search, false, (_caller, input) => orchestration.search(input), searchOutput),
+		tool<Parameters<Orchestration["search"]>[0]>("thread_search", SEARCH, search, false, (caller, input) => orchestration.search(input, caller), searchOutput),
 		tool<Parameters<Orchestration["log"]>[0]>("thread_log", LOG, log, false, (_caller, input) => orchestration.log(input), logOutput),
 		tool<Parameters<Orchestration["list"]>[1]>("thread_list", LIST, list, false, (caller, input) => ({ threads: orchestration.list(caller, input) }), listOutput),
 		tool<{ threadId: string; cascade?: boolean }>("thread_cancel", CANCEL, cancel, true, (caller, input) => orchestration.cancel(caller, input.threadId, input.cascade ?? true), cancelOutput),

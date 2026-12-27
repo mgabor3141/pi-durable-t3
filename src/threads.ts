@@ -615,8 +615,8 @@ export class Threads {
 	}
 
 	/**
-	 * An agent's `thread_search` (`t3/agent-search.ts`), this host's tool: every thread, archived ones, subagents and side
-	 * chats too, and every message but the web app's attachment-only placeholder, from the same reads T3's search keeps.
+	 * The older richer search helper (`t3/agent-search.ts`): every thread, archived ones, subagents and side chats too,
+	 * tool calls and summaries; `thread_search` now uses `searchThreadsForAgent` instead.
 	 */
 	async searchForAgent(query: string, options: AgentSearchFilter & { readonly limit: number; readonly offset: number }): Promise<ReturnType<typeof searchForAgent>> {
 		const candidates: (SearchCandidate | SummaryCandidate | CallCandidate)[] = [];

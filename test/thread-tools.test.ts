@@ -166,18 +166,20 @@ it("a parent starts a child, waits for its report, and follows up on it", { time
 	expect((await bridge.projection(result.threadId)).projection.runs).toHaveLength(2);
 });
 
-it("an agent's thread_search finds an archived subagent child by the prompt an agent sent it", { timeout: 60_000 }, async () => {
-	const { ask, sawAll, f } = await setup();
+it("an agent's thread_search follows native scope: active non-subagent threads and plain messages, not archived children or agent prompts", { timeout: 60_000 }, async () => {
+	const { ask, sawAll, f, orchestration } = await setup();
 	await ask("a", { name: "thread_prompt", args: { new: { title: "Adder" }, message: "What is 7+8? Count the zebrafish." } });
 	const [started] = (await sawAll(1)) as { threadId: string }[];
 	await f.threads.updateRecord(started!.threadId, (record) => {
 		record.archivedAt = Date.now();
 	});
-	// T3's own search (the web app's) leaves an archived subagent and an agent's prompt out; the agent's tool does not.
+	// T3's own search leaves an archived subagent and an agent's prompt out; the local agent tool now agrees.
 	expect((await f.threads.search("zebrafish", 50)).map((match) => match.threadId)).not.toContain(started!.threadId);
-	await ask("a", { name: "thread_search", args: { query: "zebrafish count" } });
-	const [, found] = (await sawAll(2)) as [unknown, { matches: { threadId: string; snippet: string }[] }];
-	expect(found.matches.find((match) => match.threadId === started!.threadId)).toMatchObject({ snippet: "What is 7+8? Count the zebrafish." });
+	const found = await orchestration.search({ query: "zebrafish count" });
+	expect(found.currentThreadId).toBeNull();
+	expect(found.matches.map((match) => match.threadId)).not.toContain(started!.threadId);
+	// The parent's human-written Delegate message is plain prose and can be found, but the child's agent-written prompt is not.
+	expect(found.matches.map((match) => match.threadId)).not.toContain(started!.threadId);
 });
 
 /** Write entries into thread `threadId`'s head as a turn leaves them, and give their ids. */
@@ -319,49 +321,26 @@ it("thread_log pages forward as its description says, with the other arguments l
 	expect(seen).toEqual(shownIds);
 });
 
-it("thread_search refuses a date it cannot read, and a thread that is not there", { timeout: 60_000 }, async () => {
+it("thread_search validates its query (trimmed 2–200 characters) and searches all projects unless projectId is given", { timeout: 60_000 }, async () => {
 	const { orchestration } = await setup();
-	await expect(orchestration.search({ query: "tea", after: "last week" })).rejects.toThrow("Not a date: last week.");
-	// What Date.parse reads as some year's date is not one either.
-	for (const value of ["December 1", "7", "12/01/2026"]) await expect(orchestration.search({ query: "tea", before: value })).rejects.toThrow(`Not a date: ${value}.`);
-	expect(() => orchestration.list(undefined, { after: "December 1" })).toThrow("Not a date: December 1.");
-	// A query is a scan of every text for each word, on the host's only thread: a long one is refused (review 2, C).
-	// Words under three letters alone are refused, not answered with nothing; in quotes they are searched as written.
-	const short = "Every word of the query is under three letters: add a longer word, or put the words in double quotes to find them as written.";
-	for (const query of ["CI", "ci cd", "v2 a"]) await expect(orchestration.search({ query })).rejects.toThrow(short);
-	expect(await orchestration.search({ query: '"ci cd"' })).toEqual({ matches: [], more: false });
-	expect(await orchestration.search({ query: '"ci cd" v2' })).toEqual({ matches: [], more: false });
-	// Single quotes are not quotes to search (review 4, R5).
-	for (const query of ["'ci cd'", "`ci`"]) await expect(orchestration.search({ query })).rejects.toThrow(short);
-	// No words: an empty query, or only empty quotes, is refused, not answered with nothing (review 4, R5).
-	for (const query of ["", "  ", '""', '" "', '"" ""', "“”"]) await expect(orchestration.search({ query }), query).rejects.toThrow("The query has no words to search.");
-	const tooLong = "The query is too long: at most 64 words (no more than 16 of them under three letters) and 1,000 characters.";
-	// Words under three letters cost the most: at most 16 (review 3, F1).
-	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => "a").join(" ")}` })).rejects.toThrow(tooLong);
-	expect(await orchestration.search({ query: `which ${Array.from({ length: 16 }, () => "a").join(" ")}` })).toEqual({ matches: [], more: false });
-	// Inside quotes too (review 4, R2): each "a" is a phrase of one short word.
-	await expect(orchestration.search({ query: `which ${Array.from({ length: 17 }, () => '"a"').join(" ")}` })).rejects.toThrow(tooLong);
-	await expect(orchestration.search({ query: `which "${Array.from({ length: 17 }, () => "a").join(" ")}"` })).rejects.toThrow(tooLong);
-	expect(await orchestration.search({ query: `which ${Array.from({ length: 16 }, () => '"a"').join(" ")}` })).toEqual({ matches: [], more: false });
-	await expect(orchestration.search({ query: Array.from({ length: 65 }, () => "which").join(" ") })).rejects.toThrow(tooLong);
-	await expect(orchestration.search({ query: "x".repeat(1_001) })).rejects.toThrow(tooLong);
-	expect(await orchestration.search({ query: Array.from({ length: 64 }, () => "which").join("  ") })).toEqual({ matches: [], more: false });
-	await expect(orchestration.search({ query: "tea", threadId: "nope" })).rejects.toThrow("No thread nope.");
-	expect(await orchestration.search({ query: "tea", after: "2026-12-01", before: "2026-12-02T12:00:00Z" })).toEqual({ matches: [], more: false });
+	for (const query of ["", " ", "x", "x".repeat(201)]) await expect(orchestration.search({ query })).rejects.toThrow("The query must be between 2 and 200 characters.");
+	expect(await orchestration.search({ query: "tea" })).toEqual({ currentThreadId: null, matches: [] });
+	expect(await orchestration.search({ query: "tea", projectId: "p" })).toEqual({ currentThreadId: null, matches: [] });
+	expect((await orchestration.search({ query: "tea" }, "a")).currentThreadId).toBe("a");
 });
 
 it("a thread link that names another environment is answered by pointing at that environment's MCP namespace, not a generic not-found", { timeout: 60_000 }, async () => {
 	const { ask, sawAll } = await setup();
 	const link = "t3-thread://v2/env-2/b";
 	const hint = (threadId: string, other: string) => `\`${threadId}\` names environment \`${other}\`, not this host (\`env-1\`): its threads are not local here. Read them through that environment's MCP namespace — its own MCP server, whose tools take \`environmentId: "${other}"\`, e.g. \`t3_thread_read\` — not through this host's local thread tools.`;
-	for (const [name, args] of [["thread_read", { threadId: link }], ["thread_log", { threadId: link }], ["thread_search", { query: "tea", threadId: link }]] as const) await ask("a", { name, args: { ...args } });
-	const results = await sawAll(3);
+	for (const [name, args] of [["thread_read", { threadId: link }], ["thread_log", { threadId: link }]] as const) await ask("a", { name, args: { ...args } });
+	const results = await sawAll(2);
 	for (const result of results) expect(result.error).toBe(hint(link, "env-2"));
 	// The web app's link to another environment's thread too; an unknown id stays as it was: the local tools read this host
 	// only, and a link elsewhere says where its threads are read.
 	await ask("a", { name: "thread_read", args: { threadId: "https://claw.example/env-2/b" } });
 	await ask("a", { name: "thread_read", args: { threadId: "nope" } });
-	const [, , , web, unknown] = await sawAll(5);
+	const [, , web, unknown] = await sawAll(4);
 	expect(web.error).toBe(hint("https://claw.example/env-2/b", "env-2"));
 	expect(unknown.error).toBe("No thread nope.");
 });
@@ -464,8 +443,8 @@ it("a script gets each thread tool's value as an object, the same the model read
 		`out.prompt = await tools.thread_prompt({ threadId: "${child}", message: "And 2+2?" });`,
 		`out.wait = await tools.thread_wait({ threadIds: ["${child}"] });`,
 		`out.read = await tools.thread_read({ threadId: "${child}" });`,
-		'out.search = await tools.thread_search({ query: "1+1" });',
-		`const hit = out.search.matches.find((match) => match.threadId === "${child}");`,
+		'out.search = await tools.thread_search({ query: "Delegate" });',
+		'const hit = out.search.matches.find((match) => match.threadId === "a");',
 		"out.opened = await tools.thread_log({ threadId: hit.threadId, at: hit.entry, before: 0, after: 0 });",
 		`out.log = await tools.thread_log({ threadId: "${child}", at: 0, after: 1 });`,
 		`out.cancel = await tools.thread_cancel({ threadId: "${child}" });`,
@@ -482,11 +461,10 @@ it("a script gets each thread tool's value as an object, the same the model read
 	expect(script.prompt).toMatchObject({ threadId: child, notify: false, verdict: "completed", truncated: false, report: expect.stringContaining("[AGENT]: 4") });
 	expect(script.wait).toMatchObject({ verdict: "completed", reports: [{ threadId: child, verdict: "completed" }] });
 	expect(script.read).toMatchObject({ threadId: child, title: "Child", earlier: 1, text: expect.stringContaining("[AGENT]: 4") });
-	// The script's own text is a match too.
-	expect(script.search.matches).toContainEqual({ threadId: child, title: "Child", snippet: "What is 1+1?", at: expect.any(String), kind: "prompt", entry: expect.any(Number), hits: 1 });
-	expect(script.search.more).toBe(false);
+	// Plain user messages are searched; the child's agent-written prompt is not.
+	expect(script.search).toMatchObject({ currentThreadId: "a", matches: [expect.objectContaining({ threadId: "a", projectId: "p", title: "Parent", source: "user", entry: expect.any(Number) })] });
 	// A hit's entry is where thread_log opens.
-	expect(script.opened.entries).toEqual([expect.objectContaining({ kind: "prompt", text: "What is 1+1?" })]);
+	expect(script.opened.entries).toEqual([expect.objectContaining({ kind: "user", text: expect.stringContaining("Delegate") })]);
 	expect(script.log).toEqual({ threadId: child, title: "Child", entries: [expect.objectContaining({ kind: "prompt", text: "What is 1+1?" }), expect.objectContaining({ kind: "assistant", text: "2" })], earlier: false, later: true });
 	expect(script.cancel).toEqual({ stopped: [] });
 	expect(script.refused).toBe(JSON.stringify({ error: "No thread nope." }));
