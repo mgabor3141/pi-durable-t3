@@ -1,6 +1,6 @@
 {
   "name": "@mgabor3141/pi-durable-t3",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "T3 Code as a frontend for a pi-durable Harness: attachT3(harness, options).",
   "license": "MIT",
   "repository": {
@@ -44,19 +44,19 @@
     "playwright-core": "1.64.1"
   },
   "peerDependencies": {
-    "@earendil-works/chord": "^1.11.0",
-    "@earendil-works/pi-ai": "^1.11.0",
-    "@earendil-works/pi-codemode": "^1.11.0",
-    "@earendil-works/pi-durable": "^1.11.0",
-    "@earendil-works/pi-schema": "^1.11.0"
+    "@earendil-works/chord": "^1.12.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-codemode": "^1.12.0",
+    "@earendil-works/pi-durable": "^1.12.0",
+    "@earendil-works/pi-schema": "^1.12.0"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-codemode": "1.11.0",
-    "@earendil-works/pi-coding-agent": "1.11.0",
-    "@earendil-works/pi-durable": "1.11.0",
-    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-codemode": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
     "@types/hast": "3.0.5",
     "@types/mdast": "^4.0.4",
     "@types/node": "22.19.19",

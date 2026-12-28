@@ -65,7 +65,7 @@ pnpm add github:mgabor3141/pi-durable-t3 @earendil-works/chord @earendil-works/p
 ```
 
 Append `#v<version>` to pin a release tag. npm builds git dependencies by default; npm 12 also needs `--allow-git=root`.
-Node `>=22.19.0` is required; the pi packages are `^1.11.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.17**) ships in
+Node `>=22.19.0` is required; the pi packages are `^1.12.0` peers (including `@earendil-works/pi-codemode`, used by automation steps). T3's web app (release **v0.1.18**) ships in
 the package and the bridge serves it. Production-image install and build details are in
 [`docs/api.md`](docs/api.md#install-details).
 

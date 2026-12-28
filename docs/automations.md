@@ -96,7 +96,7 @@ Every step receives the same JSON context (codemode has top-level variables; bas
 - `state`, `previous` (the last step's raw result), `model` (awaited wake outcome or null), `wait` (wait outcome or null)
 - `runId`, `automation`, `step`, `occurrence`
 
-Codemode steps get `tools.bash({ command, cwd?, timeout? })` (returns `{ output, exitCode, truncated? }`),
+Codemode steps get `tools.bash({ command, cwd?, timeout? })` (returns `{ output, exitCode, truncated? }`, keeping up to 1 MiB of output and marking omitted middle output with an omission marker; `truncated` says whether output was omitted),
 `tools.read({ path })`, `tools.write({ path, content })` and `tools.listDir({ path })`. Relative paths are in the
 step's folder. They have no model tools; a script cannot call the model except by returning `wake`.
 Bash stdout is parsed as one JSON object; empty stdout means `{}`. No model is reachable from deterministic steps.
