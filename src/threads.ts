@@ -456,6 +456,12 @@ export class Threads {
 		return this.snapshot();
 	}
 
+	/** A thread's record, deleted ones included, from memory once loaded. */
+	record(threadId: string): ThreadRecord | undefined {
+		const record = this.#records.get(threadId);
+		return record === undefined ? undefined : copy(record);
+	}
+
 	/** Keep the sidebar snapshot current without loading the transcript again: a prompt writes the user message, and a
 	 * loaded or finished run writes its projection. A late, older write never overwrites a newer snapshot. */
 	async remember(threadId: string, summary: Partial<ThreadSummary> & { updatedAt: number }): Promise<void> {

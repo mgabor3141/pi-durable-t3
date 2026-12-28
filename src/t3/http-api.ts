@@ -58,6 +58,7 @@ import {
 	urlsFor,
 } from "./mcp-oauth.ts";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
+import { httpShellSnapshot } from "./shell-stream.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -341,9 +342,21 @@ export function makeHttpApiLayer(deps: HttpApiDeps) {
 
 	const orchestration = HttpApiBuilder.group(EnvironmentHttpApi, "orchestration", (handlers) =>
 		handlers
-			// `omitIdleSubagents` and `omitOlderSettled` only ever narrow the snapshot; this host sends it whole, which every
-			// client accepts (the WS shell stream does the same).
-			.handle("shellSnapshot", () => Effect.map(requireScope(AuthOrchestrationReadScope), () => bridge.shellSnapshot()))
+			// T3's shell snapshot/resume route: a cursor that the socket can replay gets `{ resumable: true }` so the
+			// client keeps its cached rows; otherwise the current snapshot (trimmed/compact when asked). `omitOlderSettled`
+			// is not advertised, so this host sends the whole snapshot for it.
+			.handle("shellSnapshot", ({ query }) =>
+				Effect.gen(function* () {
+					yield* requireScope(AuthOrchestrationReadScope);
+					const resumeFrom = query.resumeFrom === undefined ? Number.NaN : Number(query.resumeFrom);
+					if (Number.isSafeInteger(resumeFrom) && resumeFrom >= 0) {
+						const plan = bridge.shellResume(resumeFrom, query.eventLogId);
+						if (plan.kind !== "snapshot") return { resumable: true as const };
+					}
+					const snapshot = bridge.shellSnapshot({ omitIdleSubagents: query.omitIdleSubagents === "1" });
+					return httpShellSnapshot(snapshot, { compactShell: query.compactShell === "1", compactIds: query.compactIds === "1" });
+				}),
+			)
 			.handle("threadSnapshot", ({ params }) =>
 				Effect.map(streamOf(params.threadId, "orchestration_thread_snapshot_failed"), (stream) => ({ snapshotSequence: stream.sequence, projection: projectThreadProjectionForWire(stream.projection) })),
 			)

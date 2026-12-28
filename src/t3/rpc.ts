@@ -19,6 +19,7 @@ import {
 	OrchestrationDispatchCommandError,
 	OrchestrationSearchThreadsError,
 	OrchestrationV2DispatchCommandError,
+	OrchestrationV2GetShellSnapshotError,
 	OrchestrationV2GetThreadProjectionError,
 	OrchestrationV2ThreadLaunchError,
 	ProjectMutationError,
@@ -48,6 +49,7 @@ import { EntriesError, FileError, type WorkspaceFiles } from "./files.ts";
 import type { Logger } from "./logging.ts";
 import type { ModelCatalog } from "./models.ts";
 import { snapshotItem, subscriberFilter, type ThreadStreamItem, type ThreadStreamOptions } from "./thread-stream.ts";
+import { type ShellItem, type ShellResumePlan, type ShellWireOptions, ShellWireTransform } from "./shell-stream.ts";
 import { WrappedReadError } from "@t3tools/contracts/wrapped";
 import { projectTurnItemForDetail, RpcAuthorization, withLiveTextDeltas } from "./t3-server.ts";
 import { readWrappedHistory } from "./wrapped.ts";
@@ -168,6 +170,7 @@ function serverConfig(deps: RpcDeps): ServerConfig {
 		directEndpoints: remote?.directEndpoints ?? [],
 		...(remote?.remoteOpenTargets === undefined ? {} : { remoteOpenTargets: remote.remoteOpenTargets }),
 		shellResumeCompletionMarker: true,
+		shellThreadFamilies: true,
 		threadResumeCompletionMarker: true,
 		// `orchestration.getThreadLinkMetadata` is answered (a thread link's title and project in one call).
 		threadLinkMetadata: true,
@@ -642,18 +645,84 @@ export function makeRpcLayer(deps: RpcDeps) {
 				() => Object.fromEntries(namedThreads(bridge, input.threadIds).map((thread) => [thread.threadId, { title: thread.title, projectId: thread.projectId }])) as WsSuccess<"orchestration.getThreadLinkMetadata">,
 			),
 		[`orchestration.getArchivedShellSnapshot`]: () => Effect.sync(() => bridge.archivedShellSnapshot() as unknown as WsSuccess<"orchestration.getArchivedShellSnapshot">),
+		// T3's `orchestration.getThreadFamily`: active threads sharing the requested thread's lineage root, the rows
+		// `omitIdleSubagents` leaves out of the shell.
+		[`orchestration.getThreadFamily`]: (input) =>
+			toPromiseEffect(
+				async () => {
+					const family = await bridge.threadFamily(input.threadId);
+					return {
+						...family,
+						...(input.compactShell === true ? { compactShell: true as const } : {}),
+						...(input.compactIds === true ? { idTable: true as const } : {}),
+					} as WsSuccess<"orchestration.getThreadFamily">;
+				},
+				(message, cause) => new OrchestrationV2GetShellSnapshotError({ message: `Failed to load thread family: ${message}`, cause }),
+			),
 		// The changes are listened to from the moment the snapshot is read, as T3 follows the snapshot from its sequence
 		// (`completionThenLive(loaded.snapshot.snapshotSequence)`), so none made while the snapshot is on its way is lost.
+		// T3's shell stream: a snapshot (trimmed/compact when asked) or a cursor resume (replayed changes, or head),
+		// then `synchronized` with the replay high-water, then live rows shaped by `acceptShellDeltas`.
+		// A cursor that cannot be replayed answers with `snapshot-required` when the client accepts HTTP fallback.
 		[`orchestration.subscribeShell`]: (input) =>
-			fromListener<WsItem<"orchestration.subscribeShell">>((emit) => {
-				// Read first: a snapshot that cannot be read fails the stream with no listener left behind. Nothing runs
-				// between the read and the listening, so no change falls between them.
-				const snapshot = bridge.shellSnapshot();
-				const stop = bridge.onShell(emit);
-				emit({ kind: "snapshot", snapshot });
-				if (input.requestCompletionMarker === true) emit({ kind: "synchronized" });
-				return stop;
-			}),
+			Stream.callback<WsItem<"orchestration.subscribeShell">>((queue) =>
+				Effect.acquireRelease(
+					Effect.sync(() => {
+						const options: ShellWireOptions = {
+							omitIdleSubagents: input.omitIdleSubagents === true,
+							omitOlderSettled: input.omitOlderSettled === true,
+							compactShell: input.compactShell === true,
+							compactIds: input.compactIds === true,
+							acceptShellDeltas: input.acceptShellDeltas === true,
+						};
+						const transform = new ShellWireTransform(options);
+						let ended = false;
+						const emit = (item: WsItem<"orchestration.subscribeShell">) => {
+							if (ended) return;
+							Queue.offerUnsafe(queue, item);
+						};
+						// Listen from the moment the snapshot/replay is read, so nothing made meanwhile falls between them.
+						const stop = bridge.onShell((item) => {
+							const transformed = transform.item(item as ShellItem);
+							if (transformed !== undefined) emit(transformed as WsItem<"orchestration.subscribeShell">);
+						});
+						const plan: ShellResumePlan =
+							input.afterSequence === undefined
+								? { kind: "snapshot" }
+								: bridge.shellResume(input.afterSequence, input.eventLogId);
+						if (plan.kind === "snapshot" && input.httpSnapshotFallback === true) {
+							ended = true;
+							Queue.offerUnsafe(queue, { kind: "snapshot-required" } as WsItem<"orchestration.subscribeShell">);
+							Queue.endUnsafe(queue);
+							return () => stop();
+						}
+						if (plan.kind === "snapshot") {
+							const snapshot = bridge.shellSnapshot({ omitIdleSubagents: input.omitIdleSubagents === true });
+							emit(transform.snapshot(snapshot) as WsItem<"orchestration.subscribeShell">);
+							if (input.requestCompletionMarker === true) {
+								emit({ kind: "synchronized", throughSequence: snapshot.snapshotSequence, eventLogId: bridge.shellEventLogId } as WsItem<"orchestration.subscribeShell">);
+							}
+						} else if (plan.kind === "head") {
+							if (input.requestCompletionMarker === true) {
+								emit({ kind: "synchronized", throughSequence: plan.throughSequence, eventLogId: bridge.shellEventLogId } as WsItem<"orchestration.subscribeShell">);
+							}
+						} else {
+							for (const item of plan.items) {
+								const transformed = transform.item(item);
+								if (transformed !== undefined) emit(transformed as WsItem<"orchestration.subscribeShell">);
+							}
+							if (input.requestCompletionMarker === true) {
+								emit({ kind: "synchronized", throughSequence: plan.throughSequence, eventLogId: bridge.shellEventLogId } as WsItem<"orchestration.subscribeShell">);
+							}
+						}
+						return () => {
+							ended = true;
+							stop();
+						};
+					}),
+					(stop) => Effect.sync(stop),
+				),
+			),
 		// T3's thread stream (`subscribeOrchestrationV2Thread`): the events after `afterSequence` when the host can replay
 		// them, else a snapshot — bounded when the client accepts one — then live events; one completion marker after the
 		// first update. A thread the host does not know fails the stream with the contract's typed not-found — never a

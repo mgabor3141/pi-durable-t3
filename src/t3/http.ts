@@ -149,6 +149,9 @@ function makeDescriptor(bridge: Bridge, auth: AuthStore, preview: PreviewSession
 				serverBrowser: preview !== undefined,
 				// T3 0.1.18's Wrapped year (`server.getWrappedHistory`).
 				wrappedHistory: true,
+				// T3's shell cursor/snapshot flags (`shellThreadFamilies`): clients cache the shell and resume from its cursor,
+				// and shells may omit idle subagents (`getThreadFamily` reads them).
+				shellThreadFamilies: true,
 				// T3 0.1.14: a client that shows a thread sends its theme (`subscribeHtmlPreviewTheme`) for `html_preview`.
 				htmlPreviewTheme: true,
 				// T3 0.1.14's machine load warnings, only from the integrator's reading of the environment (`host-pressure.ts`).

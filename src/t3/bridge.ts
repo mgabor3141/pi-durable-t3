@@ -26,7 +26,7 @@ import { type AgentChange, type ConversationId, type Extension, LiveDoc, type Re
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Logger } from "./logging.ts";
-import type { WsItem, WsSuccess } from "./ws-types.ts";
+import type { WsSuccess } from "./ws-types.ts";
 import { ProjectId, ThreadId, withMessageSenderNote } from "@t3tools/contracts";
 import type { BridgeCore } from "./bridge-core.ts";
 import { IdleCompaction } from "./idle-compaction.ts";
@@ -43,6 +43,7 @@ import { type ContentBlock, type ConversationView, type EntryRecord, type ModelR
 import type { TextGenerationModel } from "./title-thread.ts";
 import { type ChildCard, type ProjectionResult, projectThread, type ThreadMeta, PROVIDER_INSTANCE_ID, SILENT_REPLY } from "./projection.ts";
 import { MERGE_BACK_ROW, SIDE_CHAT_ROW, mergeBackContext, ownRuns, sideChatNote } from "./side-chats.ts";
+import { type ShellItem, type ShellResumePlan, trimShellSnapshot } from "./shell-stream.ts";
 import { USER_ENTRY_KINDS } from "./runs.ts";
 import { type LogEntry, logEntry } from "./thread-log.ts";
 import type { AgentSearchFilter } from "./agent-search.ts";
@@ -149,10 +150,10 @@ export interface OutsideListener {
 	readonly message?: (message: { readonly threadId: string; readonly messageId: string; readonly text: string; readonly provenance: Provenance; readonly writesMessage: boolean }) => Promise<((sent: boolean) => Promise<void>) | undefined>;
 }
 
-/** A live shell item: everything \`orchestration.subscribeShell\` streams after its snapshot. */
-type ShellItem = Exclude<WsItem<"orchestration.subscribeShell">, { readonly kind: "snapshot" } | { readonly kind: "synchronized" }>;
-
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** The shell change log kept for cursor resumes: bounded like T3's replay budget. */
+const SHELL_LOG_MAX_ITEMS = 1_000;
+const SHELL_LOG_MAX_BYTES = 8 * 1024 * 1024;
 
 /** How a child's run can end (its card's settled statuses, as `Spawn.outcome` keeps them). */
 const ENDED_RUN: ReadonlySet<string> = new Set(["completed", "failed", "interrupted", "cancelled"]);
@@ -240,6 +241,11 @@ export class Bridge {
 	#registryStop: (() => void) | undefined;
 	#closed = false;
 	#sequence = 0;
+	/** Names this bridge run's shell cursors; a cursor with another id resumes only from a snapshot. */
+	readonly shellEventLogId = randomUUID();
+	readonly #shellLog: { readonly item: ShellItem; readonly bytes: number }[] = [];
+	#shellLogBytes = 0;
+	#shellLogFloor = 0;
 	#startedAt = new Date().toISOString();
 	/** A hold per running thread, keeping it open until its run ends: the bridge sees every run end (and the sidebar, T3's
 	 * notifications and a parent's card with it) whether or not a client is looking. */
@@ -973,16 +979,49 @@ export class Bridge {
 
 	/** The live shell: T3's active threads. An archived thread is not in it (T3's `subscribeShell` snapshot sends
 	 * `archivedThreads: []`); the archive lists it (`archivedShellSnapshot`). */
-	shellSnapshot(): OrchestrationV2ShellSnapshot {
+	shellSnapshot(options?: { readonly omitIdleSubagents?: boolean }): OrchestrationV2ShellSnapshot {
 		const threads = this.#directory.filter((thread) => thread.archivedAt === undefined).map((thread) => this.#shellFor(thread.threadId));
 		for (const shell of threads) this.#shells.set(shell.id as string, shell);
-		return {
+		const snapshot = {
 			schemaVersion: 1,
 			snapshotSequence: this.nextSequence(),
 			projects: this.projects(),
 			threads,
 			archivedThreads: [],
+			eventLogId: this.shellEventLogId,
 		} as unknown as OrchestrationV2ShellSnapshot;
+		return trimShellSnapshot(snapshot, options?.omitIdleSubagents === true);
+	}
+
+	/** The shell stream's current head sequence (the last shell row/event or snapshot read). */
+	shellHeadSequence(): number {
+		return this.#sequence;
+	}
+
+	/**
+	 * T3's shell cursor (`planShellResume`): a client at `afterSequence` resumes by replaying the kept shell items
+	 * after it, at the head, or from a snapshot when it is stale or names another `eventLogId`.
+	 */
+	shellResume(afterSequence: number, eventLogId?: string): ShellResumePlan {
+		const head = this.#sequence;
+		if (!Number.isInteger(afterSequence) || afterSequence < 0 || afterSequence > head) return { kind: "snapshot" };
+		if (eventLogId !== undefined && eventLogId !== this.shellEventLogId) return { kind: "snapshot" };
+		if (afterSequence === head) return { kind: "head", throughSequence: head };
+		if (afterSequence < this.#shellLogFloor) return { kind: "snapshot" };
+		const items = this.#shellLog.filter((entry) => entry.item.sequence > afterSequence && entry.item.sequence <= head).map((entry) => entry.item);
+		return { kind: "replay", items, throughSequence: head };
+	}
+
+	/** T3's `orchestration.getThreadFamily`: the active threads sharing a thread's lineage root. A deleted thread still names its root. */
+	async threadFamily(threadId: string): Promise<{ readonly snapshotSequence: number; readonly threads: OrchestrationV2ThreadShell[] }> {
+		await this.loaded();
+		const record = this.#store.record(threadId) ?? this.#thread(threadId);
+		if (record === undefined) return { snapshotSequence: this.#sequence, threads: [] };
+		const root = record.lineage.rootThreadId;
+		return {
+			snapshotSequence: this.#sequence,
+			threads: this.#directory.filter((thread) => thread.archivedAt === undefined && thread.lineage.rootThreadId === root).map((thread) => this.#shellFor(thread.threadId)),
+		};
 	}
 
 	/** T3's `orchestration.getArchivedShellSnapshot`: the archived threads, newest archive first is the client's to sort. */
@@ -1034,6 +1073,14 @@ export class Bridge {
 	}
 
 	#emitShell(item: ShellItem): void {
+		const bytes = Buffer.byteLength(JSON.stringify(item), "utf8");
+		this.#shellLog.push({ item, bytes });
+		this.#shellLogBytes += bytes;
+		while (this.#shellLog.length > SHELL_LOG_MAX_ITEMS || (this.#shellLog.length > 1 && this.#shellLogBytes > SHELL_LOG_MAX_BYTES)) {
+			const evicted = this.#shellLog.shift()!;
+			this.#shellLogBytes -= evicted.bytes;
+			this.#shellLogFloor = Math.max(this.#shellLogFloor, evicted.item.sequence);
+		}
 		for (const listener of this.#shellListeners) listener(item);
 	}
 
