@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { type ConversationId, defineExtension, defineTool, InboxDoc } from "@earendil-works/pi-durable";
 import { expect, it, onTestFinished } from "vitest";
 import { Bridge } from "../src/t3/bridge.ts";
 import { object } from "../src/t3/schema.ts";
@@ -162,6 +162,117 @@ it("refuses while a turn runs", { timeout: 60_000 }, async () => {
 	await expect(send("/undo")).rejects.toThrow("Stop the current turn before undoing.");
 	await expect(send("/redo")).rejects.toThrow("Stop the current turn before redoing.");
 	release();
+	await idle(f.harness, await head());
+});
+
+it("while a turn runs, plain /undo moves the newest unread steering message to the queue, where it can be edited", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, head, context } = await setup();
+	let release = (): void => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	f.model.respond(
+		async () => {
+			await gate;
+			return fauxAssistantMessage("first");
+		},
+		fauxAssistantMessage("to the older steer"),
+		fauxAssistantMessage("to the edited steer"),
+	);
+	await send("one");
+	await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined), 10_000);
+	const steer = (messageId: string, text: string) => bridge.sendMessage({ threadId: "t", commandId: `c-${messageId}`, messageId, text, mode: "steer" });
+	await steer("m-old", "older steer");
+	// The newest message was queued first and promoted to a steer; taking it back queues it again.
+	await bridge.sendMessage({ threadId: "t", commandId: "c-m-new", messageId: "m-new", text: "newer steer", mode: "queue" });
+	const queuedBefore = await bridge.waitFor("t", (projection) => projection.runs.find((run) => run.status === "queued" && run.userMessageId === "m-new"), 10_000);
+	if (queuedBefore === undefined) throw new Error("the queued message never appeared");
+	await bridge.promoteQueued("t", String(queuedBefore.id));
+	type UserRow = { readonly type: string; readonly status: string; readonly messageId?: string };
+	const userRows = (projection: { readonly turnItems: readonly unknown[] }): UserRow[] => (projection.turnItems as readonly UserRow[]).filter((item) => item.type === "user_message");
+	const waiting = await bridge.waitFor(
+		"t",
+		(projection) => {
+			const rows = userRows(projection).filter((row) => row.messageId === "m-old" || row.messageId === "m-new");
+			return rows.length === 2 && rows.every((row) => row.status === "pending") ? projection : undefined;
+		},
+		10_000,
+	);
+	if (waiting === undefined) throw new Error("the steering messages never waited in the run");
+	expect(userRows(waiting).filter((row) => row.status === "pending").map((row) => row.messageId)).toEqual(["m-old", "m-new"]);
+
+	const undo = await send("/undo");
+	const moved = await bridge.waitFor(
+		"t",
+		(projection) => {
+			const queued = projection.runs.find((run) => run.status === "queued" && run.userMessageId === "m-new");
+			const answer = projection.turnItems.find((item) => item.id === `ti-shown-a${undo}`);
+			const pending = userRows(projection).filter((row) => row.status === "pending");
+			return queued !== undefined && answer !== undefined && pending.length === 1 && pending[0]!.messageId === "m-old" ? projection : undefined;
+		},
+		10_000,
+	);
+	if (moved === undefined) throw new Error("/undo never moved the newest steering message to the queue");
+	const inbox = (await f.harness.snapshot(InboxDoc, (await head()) as ConversationId, BACKGROUND_CONTEXT))!.items;
+	const queuedItem = inbox.find((item) => (item.entry?.data as { messageId?: string } | undefined)?.messageId === "m-new");
+	expect(queuedItem?.mode).toBe("followUp");
+	expect((queuedItem?.entry?.data as { whenBusy?: string; promoted?: boolean } | undefined)?.whenBusy).toBe("followUp");
+	expect((queuedItem?.entry?.data as { promoted?: boolean } | undefined)?.promoted).toBeUndefined();
+	const queuedRun = moved.runs.find((run) => run.status === "queued" && run.userMessageId === "m-new")!;
+	const answer = moved.turnItems.find((item) => item.id === `ti-shown-a${undo}`) as { output?: string } | undefined;
+	expect(answer?.output).toContain("Moved your last steering message back to the queue");
+	expect(answer?.output).toContain("Nothing was rewound");
+	expect(await context(), "the model has not seen the newer steer").not.toContain("user:newer steer");
+	expect(moved.runs.some((run) => run.status === "rolled_back"), "no head moved").toBe(false);
+
+	// T3's queued Edit changes the message in place; it has not reached the model yet.
+	await bridge.editQueued("t", String(queuedRun.id), "edited steer");
+	release();
+	await idle(f.harness, await head());
+	expect(await context()).toEqual([
+		"user:one",
+		"assistant:first",
+		"user:older steer",
+		"user:edited steer",
+		"assistant:to the older steer",
+	]);
+});
+
+it("still refuses /undo once the steering message has reached the running turn", { timeout: 60_000 }, async () => {
+	const { f, bridge, send, head } = await setup();
+	let releaseFirst = (): void => {};
+	const firstGate = new Promise<void>((resolve) => {
+		releaseFirst = resolve;
+	});
+	let releaseSecond = (): void => {};
+	const secondGate = new Promise<void>((resolve) => {
+		releaseSecond = resolve;
+	});
+	f.model.respond(
+		async () => {
+			await firstGate;
+			return fauxAssistantMessage("first");
+		},
+		async () => {
+			await secondGate;
+			return fauxAssistantMessage("after the steer");
+		},
+	);
+	await send("one");
+	await bridge.waitFor("t", (projection) => (projection.runs.some((run) => run.status === "running") ? true : undefined), 10_000);
+	await bridge.sendMessage({ threadId: "t", commandId: "c-steer", messageId: "m-steer", text: "a steer", mode: "steer" });
+	await bridge.waitFor("t", (projection) => (projection.turnItems.some((item) => item.type === "user_message" && item.messageId === "m-steer" && item.status === "pending") ? true : undefined), 10_000);
+	releaseFirst();
+	await bridge.waitFor(
+		"t",
+		(projection) => {
+			const row = projection.turnItems.find((item) => item.type === "user_message" && item.messageId === "m-steer");
+			return row?.status === "completed" && projection.runs.some((run) => run.status === "running") ? projection : undefined;
+		},
+		10_000,
+	);
+	await expect(send("/undo")).rejects.toThrow("Stop the current turn before undoing.");
+	releaseSecond();
 	await idle(f.harness, await head());
 });
 

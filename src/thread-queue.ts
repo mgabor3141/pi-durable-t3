@@ -179,6 +179,33 @@ export class ThreadQueue {
 		}, BACKGROUND_CONTEXT);
 	}
 
+	/**
+	 * Take the newest person's steering message still waiting in the inbox back to a queued follow-up, leaving the
+	 * running turn alone. Its submission id, message id, text, attachments, context and inbox place stay; only its
+	 * delivery mode changes (`whenBusy`/`promoted` return to a plain queue entry). Returns the moved message, or
+	 * `undefined` when no turn is active or no person's steer waits.
+	 */
+	async demoteLatestSteer(threadId: string): Promise<{ readonly messageId: string; readonly text: string } | undefined> {
+		const { conversationId } = await this.#queueTarget(threadId);
+		return this.#threads.harness.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, conversationId);
+			if (live.run === undefined && (live.compactions?.length ?? 0) === 0) return undefined;
+			const inbox = await tx.doc(InboxDoc, conversationId);
+			const target = inbox.items.findLast((item) => item.mode === "steer" && authorOf(item.entry?.data).createdBy === "user");
+			if (target === undefined) return undefined;
+			const [input] = readQueuedInputs([target]);
+			if (input === undefined) return undefined;
+			target.mode = "followUp";
+			const data = target.entry?.data;
+			if (data !== undefined && data !== null && typeof data === "object" && !Array.isArray(data)) {
+				if (data.whenBusy === "steer") data.whenBusy = "followUp";
+				// A queued message promoted to a steer meanwhile is a queued message again.
+				delete data.promoted;
+			}
+			return { messageId: input.messageId, text: input.text };
+		}, BACKGROUND_CONTEXT);
+	}
+
 	/** Promote a queued follow-up to a steer: the next boundary places it in the active run. A slash command is moved
 	 * to the front of the queue instead, as T3 0.1.12 moves it (a steered command would take the place of the turn's
 	 * task): it stays a queued message, and the run that works ends before it is taken up. A `/compact` or `/reload`

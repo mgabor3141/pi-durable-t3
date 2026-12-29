@@ -105,7 +105,8 @@ export class ThreadCommands {
 	/**
 	 * `/undo [n]` takes back the user's last message (or last `n`) with everything the agent did for it; `/undo step
 	 * [n]` only the agent's last response (or last `n`) with its tool calls and their results, so the user's message
-	 * stands unanswered. Like T3's Revert, it moves the thread's head to a fork that ends before what is taken back
+	 * stands unanswered. While a turn runs, a plain `/undo` first moves the newest unread person's steer back to the
+	 * queue (no head moves; the turn continues). Like T3's Revert, otherwise it moves the thread's head to a fork that ends before what is taken back
 	 * (`Threads.rewind`): the conversation it leaves keeps everything, which is what `/redo` returns to. The model's
 	 * context is what changes; files and anything done outside the conversation stay as they are. The command and its
 	 * answer are shown only (`ShownExchange`): written to the head, they would be the first thing a redo loses.
@@ -116,6 +117,20 @@ export class ThreadCommands {
 		if (parsed === null || count < 1) throw new CommandError("Usage: /undo [n] takes back your last n messages; /undo step [n] the agent's last n steps.");
 		const steps = parsed[1] !== undefined;
 		const { projection, runs } = await state.projection(30_000);
+		// A plain `/undo` first takes back the newest unread steering message: it has not reached the model yet, so it
+		// only changes delivery from steering the active turn to waiting in the queue, where T3 opens it for editing.
+		if (!steps && count === 1) {
+			const demoted = await this.#bridge.store.queue.demoteLatestSteer(threadId);
+			if (demoted !== undefined) {
+				this.#bridge.log.info("moved steering message to the queue", { threadId, messageId: demoted.messageId });
+				this.show(threadId, state, {
+					messageId,
+					command: `/undo${argument === "" ? "" : ` ${argument}`}`,
+					answer: "Moved your last steering message back to the queue. Open the queued message and choose Edit to change it while the turn finishes. Nothing was rewound; the running turn was left alone.",
+				});
+				return;
+			}
+		}
 		if (projection.runs.some((run) => run.status === "running")) throw new CommandError("Stop the current turn before undoing.");
 		if (projection.runs.some((run) => run.status === "queued")) throw new CommandError("Send or remove the queued messages before undoing.");
 		const entries = new Map(state.transcript.map((entry) => [entry.id, entry]));
