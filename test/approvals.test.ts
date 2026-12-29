@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, onTestFinished } from "vitest";
-import type { ApprovalOutcome } from "../src/t3/approvals.ts";
+import type { ApprovalOutcome, ApprovalRequestKind } from "../src/t3/approvals.ts";
 import { Bridge } from "../src/t3/bridge.ts";
 import { dispatchCommand } from "../src/t3/dispatch.ts";
 import type { HostCommand } from "../src/t3/host-command.ts";
@@ -26,7 +26,7 @@ type Card = { id: string; type: string; status: string; runId: string; requestId
 
 /** An integrator's tool, `guarded`, and its gate, which asks the bridge in use (`bridge.current`) for each call and
  * records what it decided. */
-function guarded(bridge: { current: Bridge | undefined }, decided: ApprovalOutcome[]): Extension {
+function guarded(bridge: { current: Bridge | undefined }, decided: ApprovalOutcome[], requestKind?: ApprovalRequestKind): Extension {
 	return defineExtension({
 		name: "test-guarded",
 		tools: [defineTool({ name: "guarded", description: "Asks first.", parameters: object({}), execute: async () => ({ output: [{ type: "text", text: "ran" }] }) })],
@@ -41,6 +41,7 @@ function guarded(bridge: { current: Bridge | undefined }, decided: ApprovalOutco
 							prompt: "ssh max@nas.lan",
 							reason: "The agent wants to use nas.",
 							appName: "nas",
+							...(requestKind === undefined ? {} : { requestKind }),
 							options: [
 								{ decision: "decline", label: "Deny" },
 								{ decision: "accept", label: "Allow for 1 hour" },
@@ -76,7 +77,7 @@ async function parked(harness: Harness, head: number, callId: string): Promise<b
 	return false;
 }
 
-async function setup(commands?: readonly HostCommand[]) {
+async function setup(commands?: readonly HostCommand[], requestKind?: ApprovalRequestKind) {
 	const f = await makeThreads({ projects: [{ id: "p" }] });
 	const thread = await createNamed(f.threads, f.harness, f.model)({ threadId: "t", projectId: "p" });
 	const scratch = await mkdtemp(join(tmpdir(), "pi-durable-t3-approvals-"));
@@ -84,16 +85,16 @@ async function setup(commands?: readonly HostCommand[]) {
 	const bridge = new Bridge(bridgeConfig({ stateDir: scratch, registry: f.registry, ...(commands === undefined ? {} : { commands }) }), quietLog, f.threads, f.model.models);
 	const current = { current: bridge as Bridge | undefined };
 	const decided: ApprovalOutcome[] = [];
-	const extension = guarded(current, decided);
+	const extension = guarded(current, decided, requestKind);
 	f.tools.install(extension);
 	bridge.start();
 	onTestFinished(() => bridge.close());
 	await bridge.loaded();
 	let sent = 0;
 	const command = (fields: Record<string, unknown>, on: Bridge = bridge) => dispatchCommand(on, { commandId: `cmd-${++sent}`, threadId: "t", ...fields } as never, { createdBy: "user", creationSource: "web" }, quietLog);
-	const card = (status: string, on: Bridge = bridge) =>
+	const card = (status: string, on: Bridge = bridge, kind = "permission") =>
 		on.waitFor("t", (projection) => {
-			const request = (projection.runtimeRequests as unknown as Request[]).find((candidate) => candidate.kind === "permission" && candidate.status === status);
+			const request = (projection.runtimeRequests as unknown as Request[]).find((candidate) => candidate.kind === kind && candidate.status === status);
 			const item = (projection.turnItems as unknown as Card[]).find((candidate) => candidate.type === "approval_request" && candidate.requestId === request?.id);
 			return request === undefined || item === undefined ? undefined : { request, item, projection };
 		}, 10_000);
@@ -152,6 +153,30 @@ it("shows T3's approval card in the run while the call is parked, and the decisi
 	expect(decidedCard!.item.status).toBe("completed");
 	expect(bridge.threadShell("t").pendingRuntimeRequest).toBeNull();
 	await expect(command({ type: "runtime-request.respond", requestId: waiting!.request.id, decision: "accept" })).rejects.toThrow("is no longer pending");
+});
+
+it("shows T3's App access approval card for an mcp-elicitation ask, without the full-access explanation", { timeout: 60_000 }, async () => {
+	const { f, bridge, thread, command, card, result, decided } = await setup(undefined, "mcp-elicitation");
+	f.model.respond(call("call-1"), fauxAssistantMessage("Allowed."));
+	await bridge.sendMessage({ threadId: "t", commandId: "c1", messageId: "m1", text: "Use the app.", mode: "start" });
+	const waiting = await card("pending", bridge, "mcp-elicitation");
+	expect(waiting!.request).toMatchObject({ kind: "mcp-elicitation", responseCapability: { type: "live", supportsFeedback: true } });
+	expect(waiting!.item).toMatchObject({
+		status: "waiting",
+		requestKind: "mcp-elicitation",
+		prompt: "ssh max@nas.lan",
+		appName: "nas",
+		options: [
+			{ decision: "decline", label: "Deny" },
+			{ decision: "accept", label: "Allow for 1 hour" },
+			{ decision: "acceptForSession", label: "Allow in this thread" },
+		],
+	});
+	expect(waiting!.item.fullAccessOverride).toBeUndefined();
+	await command({ type: "runtime-request.respond", requestId: waiting!.request.id, decision: "accept" });
+	await idle(f.harness, thread.head);
+	expect(decided).toEqual([{ decision: "accept" }]);
+	expect(await result("call-1")).toBe("ran");
 });
 
 it("takes a message typed meanwhile as a decline with its text, and ends unanswered on Stop", { timeout: 60_000 }, async () => {

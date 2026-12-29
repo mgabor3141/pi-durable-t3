@@ -217,7 +217,9 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   until then with the `sleep` your gate returns, which parks the call: the card waits, holding no process, until the
   user answers or the run is stopped, also across a restart (the same card, the same request). The gate runs again on
   every wake and decides from what this returns then, so keep its side effects idempotent. A message the user types
-  meanwhile declines it, as feedback; calls of one thread that ask with the same `key` share one card.
+  meanwhile declines it, as feedback; calls of one thread that ask with the same `key` share one card. `requestKind` is
+  `"permission"` (the default, a check of the host's own) or `"mcp-elicitation"` (T3's "App access approval" card of
+  an external MCP server asking for access; it carries no full-access explanation).
 - `threadOrigin(threadId)` (on the attachment): `threadOf` by thread id, for walking up to a thread's parent.
 - `routes` (an `attachT3` option, `HostRoute`): HTTP routes of your own under `/host/` on the host's listener, such as
   an OAuth callback. They are public, so they check their callers.

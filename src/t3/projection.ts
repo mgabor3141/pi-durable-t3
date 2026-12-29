@@ -1114,11 +1114,11 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 				title: card.appName ?? "Approval",
 				type: "approval_request",
 				requestId: id(card.requestId),
-				requestKind: "permission",
+				requestKind: card.requestKind,
 				prompt: card.prompt,
 				...(card.reason === undefined ? {} : { reason: card.reason }),
-				// Every thread here is full-access: the card is a check the host makes of its own, which T3 explains.
-				fullAccessOverride: "provider_check",
+				// Every thread here is full-access: a permission card is a check the host makes of its own, which T3 explains.
+				...(card.requestKind === "permission" ? { fullAccessOverride: "provider_check" } : {}),
 				...(card.appName === undefined ? {} : { appName: card.appName }),
 				options: card.options,
 			} as Any);
@@ -1127,7 +1127,7 @@ function projectRunItems(b: Build, shownIn: ReadonlyMap<RunDraft, ShownExchange[
 				nodeId: id(nodeId),
 				providerTurnId: id(turnId),
 				nativeRequestRef: null,
-				kind: "permission",
+				kind: card.requestKind,
 				status: card.status,
 				// The asking tool waits for the decision; a message typed meanwhile is its feedback.
 				responseCapability: { type: "live", providerSessionId: id(`ps-${threadId}`), supportsFeedback: true },

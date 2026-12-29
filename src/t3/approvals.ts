@@ -19,6 +19,9 @@ import { messageOf } from "../host-errors.ts";
 /** T3's decisions (`ProviderApprovalDecision`). */
 export type ApprovalDecision = "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel";
 
+/** T3's approval card kinds this host shows: a check of its own, or an external MCP app's access request (`mcp-elicitation`). */
+export type ApprovalRequestKind = "permission" | "mcp-elicitation";
+
 /** A button of the card: its decision, in the host's words (`ProviderApprovalOption`). */
 export interface ApprovalOption {
 	readonly decision: ApprovalDecision;
@@ -37,6 +40,8 @@ export interface ApprovalAsk {
 	readonly reason?: string;
 	/** A name above it, as T3 shows the app a request comes from. */
 	readonly appName?: string;
+	/** T3's card: default `permission` (the host's own check); `mcp-elicitation` is T3's "App access approval". */
+	readonly requestKind?: ApprovalRequestKind;
 	readonly options: readonly ApprovalOption[];
 }
 
@@ -49,6 +54,7 @@ export interface ApprovalOutcome {
 /** A card as a thread shows it: waiting, or how it ended. */
 export interface ShownApproval {
 	readonly requestId: string;
+	readonly requestKind: ApprovalRequestKind;
 	readonly prompt: string;
 	readonly reason?: string;
 	readonly appName?: string;
@@ -68,7 +74,7 @@ const Decision = defineSignal({ name: "t3.approval", version: 1, schema: obj({ d
 /** The memo a card is kept under in its call's task, by key. */
 const MEMO = "t3.approval:";
 /** What the memo keeps: the card as first asked, and when. */
-type Memo = { readonly prompt: string; readonly reason?: string; readonly appName?: string; readonly options: readonly ApprovalOption[]; readonly at: number };
+type Memo = { readonly prompt: string; readonly reason?: string; readonly appName?: string; readonly requestKind?: ApprovalRequestKind; readonly options: readonly ApprovalOption[]; readonly at: number };
 /** A task's state, as far as a card reads it. */
 type TaskState = { readonly status: string; readonly signals?: readonly { readonly signal: string; readonly key: string }[]; readonly checkpoint?: { readonly phase?: string } };
 /** How many cards that ended a thread keeps showing. */
@@ -114,7 +120,7 @@ export class ApprovalRequests {
 		if (state?.kind === "value") return { decision: state.value.decision, ...(state.value.feedback === undefined ? {} : { feedback: state.value.feedback }) };
 		if (this.#deps.threadOf(api.conversationId) === undefined) throw new Error(`conversation ${api.conversationId} is no thread's: there is no card to ask on`);
 		// The card as first asked: a gate that runs again (a restart, a registry change) shows the same one.
-		const card: Memo = { prompt: ask.prompt, ...(ask.reason === undefined ? {} : { reason: ask.reason }), ...(ask.appName === undefined ? {} : { appName: ask.appName }), options: ask.options, at: api.now() };
+		const card: Memo = { prompt: ask.prompt, ...(ask.reason === undefined ? {} : { reason: ask.reason }), ...(ask.appName === undefined ? {} : { appName: ask.appName }), requestKind: ask.requestKind ?? "permission", options: ask.options, at: api.now() };
 		await api.memo(`${MEMO}${ask.key}`, card as never, context);
 		return { sleep: { signals: [Decision.key(ask.key)] } };
 	}
@@ -191,7 +197,7 @@ export class ApprovalRequests {
 		if (input === undefined) return undefined;
 		return {
 			asleep: { threadId, taskId, key },
-			card: { requestId, prompt: memo.prompt, ...(memo.reason === undefined ? {} : { reason: memo.reason }), ...(memo.appName === undefined ? {} : { appName: memo.appName }), options: memo.options, at: memo.at, after: Number(input.assistant), status: "pending" },
+			card: { requestId, requestKind: memo.requestKind ?? "permission", prompt: memo.prompt, ...(memo.reason === undefined ? {} : { reason: memo.reason }), ...(memo.appName === undefined ? {} : { appName: memo.appName }), options: memo.options, at: memo.at, after: Number(input.assistant), status: "pending" },
 			state: record.state as TaskState,
 		};
 	}
