@@ -1,6 +1,6 @@
-// The slash commands this host answers itself: `/context`, `/undo`, `/redo`, `/tree`, `/continue` (and T3's Resume,
-// which is the last one), and the integrator's own (`HostCommand`). All but `/continue` are shown in the thread and
-// kept nowhere (`ShownExchange`).
+// The slash commands this host answers itself: `/context`, `/id`, `/undo`, `/redo`, `/tree`, `/continue` (and T3's
+// Resume, which is the last one), and the integrator's own (`HostCommand`). All but `/continue` are shown in the thread
+// and kept nowhere (`ShownExchange`).
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -42,6 +42,7 @@ export class ThreadCommands {
 		// `/reload`: the next request renders the system prompt afresh (`Threads.reload`); it starts no turn.
 		else if (text === "/reload") await this.#bridge.store.reload(threadId, messageId);
 		else if (text === "/context") await this.context(threadId, messageId, state, head);
+		else if (text === "/id") this.id(threadId, messageId, state);
 		else if (undo !== null) await this.undo(threadId, messageId, state, head, undo[1]?.trim() ?? "");
 		else if (text === "/redo") await this.redo(threadId, messageId, state, head);
 		// `/tree`: every line the thread has had, as a tree to move in (`thread-navigator.ts`).
@@ -92,6 +93,11 @@ export class ThreadCommands {
 			...(meta.model === null ? {} : { model: modelSlug(meta.model) }),
 		});
 		this.show(threadId, state, { messageId, command: "/context", answer });
+	}
+
+	/** `/id`: the thread id, in an ephemeral answer row whose title and output are the id alone. */
+	id(threadId: string, messageId: string, state: ThreadView): void {
+		this.show(threadId, state, { messageId, command: "/id", answer: threadId });
 	}
 
 	/** Show a command the host answered itself (`ShownExchange`); one sent again replaces its earlier answer. */

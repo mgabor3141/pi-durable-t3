@@ -143,7 +143,7 @@ Releasing (bumping T3 or pi, versions, the npm release on a `v*` tag): [`.agents
   then the run that ends does what it says before the messages behind it go on: the context is compacted, or the next
   message's request renders the system prompt again. Without the extension, with no run to wait behind, or sent any
   other way, each is answered at once. It relies on pi-durable placing queued messages one at a time (`followUpMode`,
-  the default). The other commands (`/context`, `/undo`, `/redo`, `/tree`, `/continue`) are answered when they arrive.
+  the default). The other commands (`/context`, `/id`, `/undo`, `/redo`, `/tree`, `/continue`) are answered when they arrive.
 - `t3.promptProcessing()` (an extension to install on the Harness's registry): a provider request that is reading its
   prompt shows a quiet `dynamic_tool` row ("Reading 200K tokens... 15%") in the thread's active run 5 seconds after the
   first nonzero upstream `prompt_progress` report (a 0% report shows nothing, so short reads never flash), updating as
