@@ -2,7 +2,9 @@
 // updates with `acceptShellDeltas`, HTTP `resumable`, `snapshot-required`, omissions and `getThreadFamily`.
 import { expect, it, onTestFinished, vi } from "vitest";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { OrchestrationV2ShellHttpSnapshot, OrchestrationV2ShellStreamItem, OrchestrationV2ThreadFamily } from "@t3tools/contracts";
 import type { OrchestrationV2ShellSnapshot, OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import { attachT3, mintPairingCode } from "../src/bridge.ts";
 import { diffThreadShell, ShellWireTransform, trimShellSnapshot } from "../src/t3/shell-stream.ts";
@@ -149,6 +151,10 @@ it("resumes the shell by cursor, replays changes, patches live rows, answers HTT
 	expect(staleBody.resumable).toBeUndefined();
 	expect(staleBody.eventLogId).toBeTypeOf("string");
 	expect(staleBody.projectIdentities).toBeTypeOf("string");
+	const compactRes = await fetch(`http://127.0.0.1:${port}/api/orchestration/shell?compactShell=1&compactIds=1&omitIdleSubagents=1`, { headers });
+	expect(compactRes.status).toBe(200);
+	const compactBody = Schema.decodeUnknownSync(OrchestrationV2ShellHttpSnapshot as Any)(await compactRes.json()) as Any;
+	expect(compactBody.threads.some((thread: Any) => thread.id === threadId)).toBe(true);
 
 	// A cursor that cannot be replayed with `httpSnapshotFallback` gets only `snapshot-required`.
 	const wsD = await connectWs(port, token);
@@ -162,8 +168,25 @@ it("resumes the shell by cursor, replays changes, patches live rows, answers HTT
 	await until("snapshot-required", () => items(wsD, shellD).length > 0);
 	expect(items(wsD, shellD).map((item) => item.kind)).toEqual(["snapshot-required"]);
 
+	// Mobile's opted-in subscribe (compactShell, compactIds, acceptShellDeltas, omitIdleSubagents) decodes cleanly.
+	const wsE = await connectWs(port, token);
+	sockets.push(wsE);
+	const shellE = await wsE.open("orchestration.subscribeShell", {
+		requestCompletionMarker: true,
+		omitIdleSubagents: true,
+		compactShell: true,
+		compactIds: true,
+		acceptShellDeltas: true,
+	});
+	await until("mobile shell synchronized", () => items(wsE, shellE).some((item) => item.kind === "synchronized"));
+	const decodedE = items(wsE, shellE).map((item) => Schema.decodeUnknownSync(OrchestrationV2ShellStreamItem as Any)(item) as Any);
+	expect(decodedE[0]).toMatchObject({ kind: "snapshot" });
+	expect(decodedE[0].snapshot.threads.some((thread: Any) => thread.id === threadId)).toBe(true);
+	expect(decodedE.some((item: Any) => item.kind === "synchronized")).toBe(true);
+
 	// The thread family serves active threads sharing the root.
-	const family = exitValue(await wsA.call("orchestration.getThreadFamily", { threadId }), "getThreadFamily") as { snapshotSequence: number; threads: Any[] };
+	const familyEncoded = exitValue(await wsA.call("orchestration.getThreadFamily", { threadId, compactShell: true, compactIds: true }), "getThreadFamily");
+	const family = Schema.decodeUnknownSync(OrchestrationV2ThreadFamily as Any)(familyEncoded) as { snapshotSequence: number; threads: Any[] };
 	expect(Array.isArray(family.threads)).toBe(true);
 	expect(family.threads.some((thread) => thread.id === threadId)).toBe(true);
 	expect(exitValue(await wsA.call("orchestration.getThreadFamily", { threadId: "unknown-thread" }), "getThreadFamily")).toMatchObject({ threads: [] });
